@@ -5,6 +5,7 @@ import { AgentInfoResponse } from '../agentInfo/agentInfo.model';
 import stackServiceType from '../swarm/stackServiceType/stackServiceType';
 import parseImage from '../parseImage/parseImage';
 import getVersionByChannel from '../releaseChannel/getVersionByChannel';
+import channelForService from '../releaseChannel/channelForService/channelForService';
 import { CanUpdateContainers } from './canUpdateContainers.model';
 
 const getWindowsYearFromTag = (tag: string): '2019' | '2022' | null => {
@@ -133,15 +134,19 @@ const canUpdateContainers: CanUpdateContainers = async (
   );
 
   // Collect agent versions
+  // Core Hub and the agents share one channel: Core Hub's override, if any
   const agentVersions = agentsAndCoreHub.map(info => ({
     id: info.id,
-    version: getVersionByChannel(info.agentInfo, releaseChannel),
+    version: getVersionByChannel(
+      info.agentInfo,
+      channelForService(releaseChannel, info.id, info.type).channel,
+    ),
   }));
 
   // Include core-hub version in the agent consistency
   const coreHubVersion = getVersionByChannel(
     coreHubVersionInfo,
-    releaseChannel,
+    channelForService(releaseChannel, '', 'core-hub').channel,
   );
 
   const allAgentVersions = coreHubVersion
@@ -172,7 +177,11 @@ const canUpdateContainers: CanUpdateContainers = async (
       agentVersion: allAgentVersions[0]?.version ?? null,
       modules: modules.map(info => ({
         id: info.id,
-        version: getVersionByChannel(info.agentInfo, releaseChannel) ?? null,
+        version:
+          getVersionByChannel(
+            info.agentInfo,
+            channelForService(releaseChannel, info.id, info.type).channel,
+          ) ?? null,
       })),
       skipped: failures.map(f => ({ id: f.id, reason: f.reason })),
     },

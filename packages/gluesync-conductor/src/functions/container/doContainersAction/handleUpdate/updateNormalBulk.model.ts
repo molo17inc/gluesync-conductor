@@ -1,6 +1,6 @@
 import type Docker from 'dockerode';
 import { RawComposeFile } from '../../../../models/composeFile.model';
-import { ReleaseChannelTypes } from '../../../../models/conductor.model';
+import { ReleaseChannelChoice } from '../../../../models/conductor.model';
 import {
   NotResumed,
   PipelineMaintenance,
@@ -51,6 +51,6 @@ export type UpdateNormalBulk = (
   action: (id: string) => Promise<any>,
   composeJson: RawComposeFile,
   requestIds: readonly string[],
-  releaseChannel: ReleaseChannelTypes,
+  releaseChannel: ReleaseChannelChoice,
   options?: UpdateNormalBulkOptions,
 ) => Promise<UpdateNormalBulkResult>;

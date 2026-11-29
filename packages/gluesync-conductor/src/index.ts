@@ -57,6 +57,7 @@ import { restoreSelfUpdateConfig } from './helpers/swarm/restoreUpdateConfig/res
 import migrateRoutes from './routes/migrate';
 import envRoutes from './routes/env';
 import disasterRecoveryRoutes from './routes/disasterRecovery';
+import updateChannelsRoutes from './routes/updateChannels';
 import updateModeEmitter from './plugins/updateModeEmitter';
 import {
   resumePipelinesAfterRestart,
@@ -545,6 +546,7 @@ const startServer = async (): Promise<void> => {
   await server.register(migrateRoutes);
   await server.register(envRoutes);
   await server.register(disasterRecoveryRoutes);
+  await server.register(updateChannelsRoutes);
 
   await server.ready();
   await server.listen({ host, port });
