@@ -1,4 +1,5 @@
 import { ContainerInfo } from 'dockerode';
+import { getUpdateProgress } from '../../../helpers/updateProgress/updateProgress';
 
 import { LabelPrefix } from '../../../models/composeFile.model';
 import {
@@ -168,11 +169,14 @@ const handler: ListContainersHandler = async (req, reply) => {
           ) as NonNullable<typeof service>,
         }));
 
+    const update = getUpdateProgress();
+
     reply.code(200).send({
       success: true,
       data: {
         containers: redactedContainers,
         systemInfo,
+        ...(update && { update }),
       },
     });
   } catch (error) {
