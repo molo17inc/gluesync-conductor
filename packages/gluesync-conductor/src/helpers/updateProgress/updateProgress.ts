@@ -18,7 +18,7 @@ export type PullPhase = 'Pulling' | 'Pulled' | 'Failed';
 export type PullBytes = Readonly<{
   // Compressed bytes downloaded so far, over the layers whose size is known
   downloadedBytes: number;
-  // Compressed size of the layers being downloaded (grows as layers start)
+  // Compressed size of the image's new layers, 0 until every one is known
   totalBytes: number;
   layersDone: number;
   layersTotal: number;
@@ -193,8 +193,12 @@ export const formatDuration = (ms: number): string => {
 };
 
 const bytesPart = (pull: PullProgress): string => {
-  if (!pull.detailed || pull.totalBytes === 0) {
+  if (!pull.detailed || pull.downloadedBytes === 0) {
     return '';
+  }
+  // Not every layer has a size yet: what has come so far, no percentage
+  if (pull.totalBytes === 0) {
+    return `: ${formatBytes(pull.downloadedBytes)} so far, ${pull.layersDone} of ${pull.layersTotal} layers`;
   }
   const percent = Math.floor((pull.downloadedBytes / pull.totalBytes) * 100);
   return `: ${formatBytes(pull.downloadedBytes)} of ${formatBytes(pull.totalBytes)} (${percent}%), ${pull.layersDone} of ${pull.layersTotal} layers`;

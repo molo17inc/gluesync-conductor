@@ -70,6 +70,22 @@ describe('updateProgress', () => {
     assert.equal('startedAt' in (progress?.pull ?? {}), false);
   });
 
+  it('shows the bytes so far, with no percentage, while a layer size is unknown', () => {
+    beginUpdate([CORE_HUB], T0);
+    startPull(CORE_HUB, 'molo17/gluesync-core-hub:2.3.3.0', T0);
+    reportPullBytes(CORE_HUB, {
+      downloadedBytes: 26_940_000,
+      totalBytes: 0,
+      layersDone: 23,
+      layersTotal: 27,
+    });
+
+    assert.equal(
+      getUpdateProgress(T0 + 5_000)?.pull?.summary,
+      'Pulling molo17/gluesync-core-hub:2.3.3.0: 26.9 MB so far, 23 of 27 layers, for 5s',
+    );
+  });
+
   it('records the duration and size once pulled, with every layer done', () => {
     beginUpdate([CORE_HUB], T0);
     startPull(CORE_HUB, 'molo17/gluesync-core-hub:2.3.3.0', T0);

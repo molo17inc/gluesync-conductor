@@ -104,6 +104,28 @@ describe('applyPullEvent', () => {
     });
   });
 
+  it('gives no total while a layer still to download has no size', () => {
+    const started = replay([
+      { status: 'Pulling fs layer', id: 'config' },
+      { status: 'Pulling fs layer', id: 'big' },
+      {
+        status: 'Downloading',
+        id: 'config',
+        progressDetail: { current: 2990, total: 2990 },
+      },
+    ]);
+
+    assert.equal(pullBytes(started).totalBytes, 0);
+    assert.equal(pullBytes(started).downloadedBytes, 2990);
+
+    const allKnown = applyPullEvent(started, {
+      status: 'Downloading',
+      id: 'big',
+      progressDetail: { current: 10, total: 50_000_000 },
+    });
+    assert.equal(pullBytes(allKnown).totalBytes, 50_002_990);
+  });
+
   it('ignores the statuses about the whole image', () => {
     const layers = replay([
       { status: 'Digest: sha256:abc' },

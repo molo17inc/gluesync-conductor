@@ -34,7 +34,7 @@ const PULL_SCHEMA = {
     totalBytes: {
       type: 'number',
       description:
-        'Compressed size of the layers known so far; it grows as layers start.',
+        'Compressed size of the new layers; 0 until Docker has given the size of every layer still to download, so no percentage is shown before then.',
     },
     layersDone: { type: 'number' },
     layersTotal: { type: 'number' },

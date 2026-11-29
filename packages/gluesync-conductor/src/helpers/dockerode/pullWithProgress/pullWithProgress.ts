@@ -64,11 +64,18 @@ export const applyPullEvent = (
   return set(layer);
 };
 
+/**
+ * Bytes and layers so far. Docker gives a layer's size only once its download
+ * starts (three at a time by default), so the total is 0, meaning not known,
+ * while a layer still to download has no size: a total of the started layers
+ * alone showed 100% of a few KB, then fell back to 49%.
+ */
 export const pullBytes = (layers: ReadonlyMap<string, Layer>): PullBytes => {
   const all = [...layers.values()];
+  const sizesKnown = all.every(l => l.done || l.total > 0);
   return {
     downloadedBytes: all.reduce((sum, l) => sum + l.current, 0),
-    totalBytes: all.reduce((sum, l) => sum + l.total, 0),
+    totalBytes: sizesKnown ? all.reduce((sum, l) => sum + l.total, 0) : 0,
     layersDone: all.filter(l => l.done).length,
     layersTotal: all.length,
   };
