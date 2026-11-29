@@ -23,9 +23,10 @@ const isImageStatus = (status: string): boolean =>
   /^(Pulling from|Digest:|Status:)/.test(status);
 
 /**
- * The layers after one event of Docker's pull stream. Only the download is
+ * The layers after one event of the pull stream. Only the download is
  * counted: extraction is quick next to it and Docker reports it in other
- * units. A layer the host already has is done with no bytes.
+ * units. A layer is done once downloaded: Podman says "Download complete" and
+ * never "Pull complete". A layer the host already has is done with no bytes.
  */
 export const applyPullEvent = (
   layers: ReadonlyMap<string, Layer>,
@@ -48,14 +49,15 @@ export const applyPullEvent = (
       total,
     });
   }
-  if (
-    status === 'Download complete' ||
-    status === 'Verifying Checksum' ||
-    status === 'Extracting'
-  ) {
+  if (status === 'Verifying Checksum') {
     return set({ ...layer, current: layer.total });
   }
-  if (status === 'Pull complete' || status === 'Already exists') {
+  if (
+    status === 'Download complete' ||
+    status === 'Extracting' ||
+    status === 'Pull complete' ||
+    status === 'Already exists'
+  ) {
     return set({ ...layer, current: layer.total, done: true });
   }
   // "Pulling fs layer", "Waiting": a layer to download, size not known yet

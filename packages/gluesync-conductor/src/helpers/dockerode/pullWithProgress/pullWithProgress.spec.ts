@@ -79,6 +79,31 @@ describe('applyPullEvent', () => {
     });
   });
 
+  it("counts a layer done once downloaded, as Podman never says 'Pull complete'", () => {
+    const layers = replay([
+      { status: 'Pulling fs layer', id: 'a' },
+      { status: 'Pulling fs layer', id: 'b' },
+      {
+        status: 'Downloading',
+        id: 'a',
+        progressDetail: { current: 600, total: 800 },
+      },
+      { status: 'Download complete', id: 'a' },
+      {
+        status: 'Downloading',
+        id: 'b',
+        progressDetail: { current: 10, total: 100 },
+      },
+    ]);
+
+    assert.deepEqual(pullBytes(layers), {
+      downloadedBytes: 810,
+      totalBytes: 900,
+      layersDone: 1,
+      layersTotal: 2,
+    });
+  });
+
   it('ignores the statuses about the whole image', () => {
     const layers = replay([
       { status: 'Digest: sha256:abc' },
