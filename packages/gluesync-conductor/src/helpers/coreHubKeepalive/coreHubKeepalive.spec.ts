@@ -100,7 +100,40 @@ describe('coreHubKeepalive', () => {
     );
   });
 
-  it('stops renewing after two renewals in a row, and renews again once the token works', async () => {
+  it('after two renewals in a row stops renewing until the token works, or 12 checks passed', async () => {
+    const asked: Array<boolean | undefined> = [];
+    const answer = (renew?: boolean): SessionTouch =>
+      renew === false ? 'refused' : 'renewed';
+    const api = {
+      touchSession: async (options?: Readonly<{ renew?: boolean }>) => {
+        asked.push(options?.renew);
+        return answer(options?.renew);
+      },
+    };
+    const { lines, logger } = recorder();
+    const keepalive = startCoreHubKeepalive({ api, logger, intervalMs: 0 });
+
+    // Core Hub refuses every token: 2 renewals, 12 checks without, 2 again
+    await Array.from({ length: 16 }).reduce(
+      (previous: Promise<void>) => previous.then(() => keepalive.tick()),
+      Promise.resolve(),
+    );
+
+    assert.deepEqual(asked, [
+      true,
+      true,
+      ...Array.from({ length: 12 }, () => false),
+      true,
+      true,
+    ]);
+    assert.equal(
+      lines.filter(l => /stops renewing/.test(l.msg)).length,
+      1,
+      'one warning per pause, not one per check',
+    );
+  });
+
+  it('a working token ends the pause at once', async () => {
     const asked: Array<boolean | undefined> = [];
     const answers: SessionTouch[] = [
       'renewed',
@@ -115,16 +148,19 @@ describe('coreHubKeepalive', () => {
         return answers[asked.length - 1];
       },
     };
-    const { lines, logger } = recorder();
-    const keepalive = startCoreHubKeepalive({ api, logger, intervalMs: 0 });
+    const keepalive = startCoreHubKeepalive({
+      api,
+      logger: recorder().logger,
+      intervalMs: 0,
+    });
 
     await answers.reduce(
       (previous: Promise<void>) => previous.then(() => keepalive.tick()),
       Promise.resolve(),
     );
 
-    assert.deepEqual(asked, [true, true, false, true, true]);
-    assert.match(lines[2].msg, /refused 2 new module tokens in a row/);
+    // The check that finds the token working is itself sent without renewal
+    assert.deepEqual(asked, [true, true, false, false, true]);
   });
 
   it('a tick while one is running does nothing', async () => {
