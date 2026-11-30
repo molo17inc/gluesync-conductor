@@ -3,7 +3,8 @@ export type MonitoringTarget = 'grafana' | 'prometheus';
 type ServiceRef = Readonly<{
   service: string;
   target: MonitoringTarget;
-  router: string;
+  // Every router of the service whose rule serves the target's path
+  routers: ReadonlyArray<string>;
 }>;
 
 export type PlannedService = ServiceRef &
@@ -15,6 +16,12 @@ export type PlannedService = ServiceRef &
         missingEnv: ReadonlyArray<string>;
       }>
   );
+
+// Per service, what its env_file(s) set, later files winning: compose gives
+// `environment` precedence over these
+export type EnvFileValues = Readonly<
+  Record<string, Readonly<Record<string, string>>>
+>;
 
 export type MonitoringGatePlan = Readonly<{
   // Where Traefik asks Core Hub whether the session is valid

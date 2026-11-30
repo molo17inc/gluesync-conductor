@@ -201,6 +201,52 @@ describe('healMonitoringGate', () => {
     );
   });
 
+  it('reads the env_file(s) next to the compose file: SSL_ENABLED and anonymous settings set there are honoured', async () => {
+    const withEnvFiles = structuredClone(PRE_GATE) as any;
+    withEnvFiles.services['gluesync-core-hub'].env_file = [
+      { path: '.env', required: false },
+      { path: 'missing.env', required: false },
+    ];
+    withEnvFiles.services.grafana.env_file = '.env';
+    writeFileSync(composePath(r), YAML.stringify(withEnvFiles));
+    writeFileSync(
+      path.join(r.dir, '.env'),
+      'SSL_ENABLED=false\nGF_AUTH_ANONYMOUS_ENABLED=false\n',
+    );
+
+    const outcome = await load(r)({ reason: 'startup' });
+    assert.equal(outcome.action, 'add');
+    const { grafana } = onDisk(r).services;
+    assert.ok(
+      grafana.labels.includes(
+        'traefik.http.middlewares.grafana-auth.forwardauth.address=http://gluesync-core-hub:1717/authentication/me',
+      ),
+    );
+    assert.deepEqual(grafana.environment, [
+      'GF_SECURITY_ADMIN_USER=admin',
+      'GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer',
+    ]);
+  });
+
+  it('warns that recreating Grafana loses what was made in its UI when its data dir is on no volume', async () => {
+    await load(r)({ reason: 'startup' });
+    assert.ok(
+      r.logs.some(
+        l =>
+          l.startsWith('warn') &&
+          l.includes('grafana') &&
+          l.includes('/var/lib/grafana'),
+      ),
+    );
+
+    const persisted = structuredClone(PRE_GATE) as any;
+    persisted.services.grafana.volumes = ['grafana-data:/var/lib/grafana'];
+    writeFileSync(composePath(r), YAML.stringify(persisted));
+    r.logs = [];
+    await load(r)({ reason: 'startup' });
+    assert.ok(!r.logs.some(l => l.includes('/var/lib/grafana')));
+  });
+
   it('never throws: an unexpected error is logged as a failed heal', async () => {
     writeFileSync(composePath(r), ': not yaml : [');
     const outcome = await load(r)({ reason: 'startup' });

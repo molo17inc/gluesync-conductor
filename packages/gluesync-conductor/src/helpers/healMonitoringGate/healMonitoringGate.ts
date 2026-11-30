@@ -1,5 +1,5 @@
 import { copyFile, mkdir, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import { getDocker } from '../../utils/docker/getDocker';
 import { getLogger } from '../../utils/logger';
@@ -16,7 +16,9 @@ import {
   recreateService,
 } from '../healProxyErrorPages/healProxyErrorPages';
 import { getDecidedOrchestrator } from '../orchestrator/getOrchestrator/getOrchestrator';
+import parseEnvFile from '../swarm/parseEnvFile/parseEnvFile';
 import type {
+  EnvFileValues,
   HealMonitoringGate,
   HealMonitoringGateOutcome,
   PlannedService,
@@ -24,6 +26,8 @@ import type {
 import {
   WIRING_IN_PLACE,
   applyMonitoringGate,
+  envFilePaths,
+  keepsGrafanaData,
   planMonitoringGate,
 } from './monitoringGateWiring';
 
@@ -56,6 +60,40 @@ const restoreCompose = async (backupDir: string): Promise<void> => {
     await readFile(join(backupDir, 'docker-compose.yml')),
   );
   await refreshLastGoodFrom(composeFilePath());
+};
+
+// A file that cannot be read (missing, say) sets nothing
+const readEnvFileValues = async (
+  file: string,
+): Promise<Readonly<Record<string, string>>> => {
+  try {
+    return parseEnvFile(await readFile(file, 'utf8'));
+  } catch {
+    return {};
+  }
+};
+
+// What each service's env_file(s) set, relative paths from the compose
+// file's folder, as compose reads them
+const readEnvFiles = async (
+  compose: Awaited<ReturnType<typeof readComposeFile>>,
+): Promise<EnvFileValues> => {
+  const folder = dirname(composeFilePath());
+  return Object.fromEntries(
+    await Promise.all(
+      Object.entries(compose.services ?? {}).map(async ([name, service]) => {
+        const files = await Promise.all(
+          envFilePaths(service?.env_file).map(file =>
+            readEnvFileValues(resolve(folder, file)),
+          ),
+        );
+        return [
+          name,
+          files.reduce((all, values) => ({ ...all, ...values }), {}),
+        ] as const;
+      }),
+    ),
+  );
 };
 
 const skipped = (reason: string): HealMonitoringGateOutcome => ({
@@ -130,7 +168,11 @@ const run: HealMonitoringGate = async ({ reason: trigger }) => {
     return skipped(`no ${coreHub} service`);
   }
 
-  const plan = planMonitoringGate(compose, coreHub);
+  const plan = planMonitoringGate(
+    compose,
+    coreHub,
+    await readEnvFiles(compose),
+  );
   plan.services
     .filter(s => s.action === 'skip')
     .forEach(s =>
@@ -149,6 +191,22 @@ const run: HealMonitoringGate = async ({ reason: trigger }) => {
     logger.info({ trigger }, `${LOG} nothing to change: ${reason}`);
     return { action: 'none', reason };
   }
+
+  // The recreate is needed for the new environment, but a container without
+  // a volume on its data dir starts from an empty one
+  plan.services
+    .filter(
+      s =>
+        s.action === 'add' &&
+        s.target === 'grafana' &&
+        !keepsGrafanaData(compose.services?.[s.service]),
+    )
+    .forEach(s =>
+      logger.warn(
+        { trigger, service: s.service },
+        `${LOG} ${s.service} keeps its data dir (/var/lib/grafana) on no volume: recreating it loses what was made in the Grafana UI and not provisioned from files (dashboards, users, the admin password changed there, preferences); the provisioned dashboards and data sources come back`,
+      ),
+    );
 
   const backupDir = await backupCompose();
   logger.info(
@@ -183,15 +241,23 @@ const run: HealMonitoringGate = async ({ reason: trigger }) => {
 
 /**
  * Puts Grafana and Prometheus behind a Core Hub session, as the kits ship them
- * from v0.0.302: a Traefik forwardAuth middleware on their routers asks Core
- * Hub (GET /authentication/me) whether the browser's session is valid, and
- * Grafana gets anonymous Viewer access, which it only ever gets together with
- * that gate. Only what is missing is added, a router with a middleware of the
- * customer's own is left alone, and the label
- * `com.molo17.conductor.monitoring-gate=false` opts a service out. The compose
+ * from v0.0.302: a Traefik forwardAuth middleware on every router that serves
+ * /grafana or /prometheus asks Core Hub (GET /authentication/me) whether the
+ * browser's session is valid, and Grafana gets anonymous Viewer access, which
+ * it only ever gets together with that gate. The check fails closed: while
+ * Core Hub is down or unreachable, Traefik answers Grafana and Prometheus
+ * requests with an error (500) instead of letting them through. Only what is
+ * missing is added (a setting in the service's env_file counts as present,
+ * and Core Hub's SSL_ENABLED is read from `environment`, then its env_file).
+ * A service is left alone, with a warning, when any of its routers has a
+ * middleware of the customer's own, when it publishes a port on the host or
+ * uses network_mode: host (it is reachable around the gate), and when the
+ * label `com.molo17.conductor.monitoring-gate=false` opts it out. The compose
  * file is backed up first; the changed services are recreated, and a failed
- * recreate puts the file back. Compose mode only (Docker and Podman, Linux and
- * Windows). Runs one at a time with the proxy heals and never throws.
+ * recreate puts the file back. Grafana's recreate loses what was made in its
+ * UI unless /var/lib/grafana is on a volume, which the kits do not ship: the
+ * log says so. Compose mode only (Docker and Podman, Linux and Windows). Runs
+ * one at a time with the proxy heals and never throws.
  */
 const healMonitoringGate: HealMonitoringGate = options =>
   oneAtATime(
