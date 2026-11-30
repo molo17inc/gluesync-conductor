@@ -20,6 +20,7 @@ import { settings } from 'gluesync-sdk-client';
 
 import { getGluesyncSdkClient } from '../gluesyncSdkClient';
 import { reportManagedEnvironment } from '../helpers/containerRuntime/managedEnvironment';
+import startCoreHubKeepalive from '../helpers/coreHubKeepalive/coreHubKeepalive';
 import { getDocker } from '../utils/docker/getDocker';
 import { getLogger } from '../utils/logger';
 
@@ -173,7 +174,12 @@ async function gluesyncPlugin(
     retryCell.set('timer', timer);
   };
 
+  // Core Hub ends the module token's session after 72 hours unused, with the
+  // WebSocket still up: touch it every few minutes (GS-1499)
+  const keepalive = startCoreHubKeepalive();
+
   fastify.addHook('onClose', (_instance: unknown, hookDone: () => void) => {
+    keepalive.stop();
     retryCell.set('stopped', true);
     const timer = retryCell.get('timer');
     if (timer && typeof timer !== 'boolean') {

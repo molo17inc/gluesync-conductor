@@ -36,6 +36,8 @@ const load = (
   const state = {
     initializeCalls: 0,
     shutdownCalls: 0,
+    keepaliveStarts: 0,
+    keepaliveStops: 0,
     reportedFor: [] as unknown[],
   };
   const warns: { data: any; msg: string }[] = [];
@@ -78,6 +80,18 @@ const load = (
           return environmentKnown;
         },
       },
+      [path.resolve(__dirname, '../helpers/coreHubKeepalive/coreHubKeepalive')]:
+        {
+          default: () => {
+            state.keepaliveStarts += 1;
+            return {
+              tick: async () => undefined,
+              stop: () => {
+                state.keepaliveStops += 1;
+              },
+            };
+          },
+        },
       [path.resolve(__dirname, '../utils/docker/getDocker')]: {
         getDocker: () => ({}),
       },
@@ -141,6 +155,8 @@ describe('gluesync plugin', () => {
     assert.ok(
       messages().includes('Gluesync SDK client connection closed successfully'),
     );
+    assert.equal(state.keepaliveStarts, 1, 'the Core Hub keepalive starts');
+    assert.equal(state.keepaliveStops, 1, 'and stops with the server');
   });
 
   it('reports the managed environment and connects only once it is known', async () => {

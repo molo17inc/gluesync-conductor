@@ -15,9 +15,10 @@ declare module 'gluesync-sdk' {
 
   export class GluesyncClient {
     constructor(options: GluesyncClientOptions);
-    connect(): Promise<void>;
+    connect(): Promise<string>;
     disconnect(): Promise<void>;
     on(event: string, callback: Function): void;
+    removeAllListeners(event?: string): this;
     host: string;
     port: number;
     useSSL: boolean;
