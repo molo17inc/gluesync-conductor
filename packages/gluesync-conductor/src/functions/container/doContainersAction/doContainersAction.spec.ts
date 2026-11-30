@@ -103,6 +103,7 @@ const load = (options: Options = {}) => {
     swarmStackRestarts: [] as Call[],
     pinned: 0,
     order: [] as string[],
+    proxyHeals: [] as unknown[],
   };
   const log =
     (level: string) =>
@@ -134,6 +135,12 @@ const load = (options: Options = {}) => {
           update: actions.update ?? (async () => 'updated'),
           restart: actions.restart ?? (async () => 'restarted'),
         };
+      },
+    },
+    [helper('healProxyErrorPages/healProxyErrorPages')]: {
+      default: async (heal: unknown) => {
+        calls.proxyHeals.push(heal);
+        return { action: 'none', reason: 'stubbed' };
       },
     },
     [helper('composeFile/readComposeFile/readComposeFile')]: {
@@ -867,6 +874,48 @@ describe('doContainersAction update', () => {
     assert.deepEqual(composeForBulk, {
       services: { 'gluesync-core-hub': { image: 'molo17/core:2.3.2.1' } },
     });
+  });
+
+  it('wires the error pages of the new proxy image before the update recreates the proxy, not after', async () => {
+    const loaded = load({
+      compose: {
+        services: {
+          'reverse-proxy': { image: 'molo17/traefik:3.6.2' },
+          grafana: { image: 'molo17/grafana:13' },
+        },
+      },
+    });
+    await run(loaded, { action: 'update', ids: ['reverse-proxy'] });
+
+    const [withHook] = loaded.calls.createActions[1] as [
+      { beforeRecreate?: (id: string) => Promise<void> },
+    ];
+    // The heal after the update runs as before
+    assert.deepEqual(loaded.calls.proxyHeals, [{ reason: 'update' }]);
+
+    await withHook.beforeRecreate?.('grafana');
+    assert.equal(loaded.calls.proxyHeals.length, 1);
+
+    await withHook.beforeRecreate?.('reverse-proxy');
+    assert.deepEqual(loaded.calls.proxyHeals.at(-1), {
+      reason: 'update',
+      recreate: false,
+    });
+  });
+
+  it('passes no hook before the recreate on Swarm', async () => {
+    const loaded = load({
+      orchestrator: { mode: 'swarm', isManager: true, namespace: 'gs' },
+      compose: {
+        services: { 'reverse-proxy': { image: 'molo17/traefik:3.6.2' } },
+      },
+    });
+    await run(loaded, { action: 'update', ids: ['reverse-proxy'] });
+
+    const [options] = loaded.calls.createActions[1] as [
+      { beforeRecreate?: unknown },
+    ];
+    assert.equal(options.beforeRecreate, undefined);
   });
 
   it('updates anyway when the reconcile fails', async () => {

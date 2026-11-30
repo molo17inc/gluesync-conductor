@@ -286,6 +286,55 @@ describe('createActions', () => {
     assert.equal(stable.length, 0);
   });
 
+  it('runs beforeRecreate once the image is pulled and before the recreate', async () => {
+    const { createActions, calls } = load();
+    const seen: string[] = [];
+
+    await createActions({
+      docker,
+      beforeRecreate: async id => {
+        seen.push(`${id} after ${calls.length} compose calls`);
+      },
+    }).update('reverse-proxy');
+
+    assert.deepEqual(seen, ['reverse-proxy after 1 compose calls']);
+    assert.deepEqual(calls, [
+      'pullAll --include-deps reverse-proxy',
+      'upAll --remove-orphans reverse-proxy',
+    ]);
+  });
+
+  it('does not run beforeRecreate when the pull failed, nor recreate when it failed', async () => {
+    const pullFails = load({ failing: new Set(['pullAll']) });
+    const seen: string[] = [];
+    await assert.rejects(
+      pullFails
+        .createActions({
+          docker,
+          beforeRecreate: async id => {
+            seen.push(id);
+          },
+        })
+        .update('reverse-proxy'),
+      /pullAll broke/,
+    );
+    assert.deepEqual(seen, []);
+
+    const hookFails = load();
+    await assert.rejects(
+      hookFails
+        .createActions({
+          docker,
+          beforeRecreate: async () => {
+            throw new Error('traefik.yml not writable');
+          },
+        })
+        .update('reverse-proxy'),
+      /traefik.yml not writable/,
+    );
+    assert.deepEqual(hookFails.calls, ['pullAll --include-deps reverse-proxy']);
+  });
+
   it('self-updates the conductor with its previous image to roll back to', async () => {
     const { createActions, calls, stable, reboots, updateModes } = load();
     const result = await createActions({
