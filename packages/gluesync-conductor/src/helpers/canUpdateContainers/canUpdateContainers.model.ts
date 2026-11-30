@@ -1,5 +1,5 @@
 import { RawComposeFile } from '../../models/composeFile.model';
-import { ReleaseChannelTypes } from '../../models/conductor.model';
+import { ReleaseChannelChoice } from '../../models/conductor.model';
 
 export type CanUpdateContainersOptions = Readonly<{
   // The stack file has no type label to add: a service without one is typed
@@ -10,7 +10,7 @@ export type CanUpdateContainersOptions = Readonly<{
 export type CanUpdateContainers = (
   containerIds: ReadonlyArray<string>,
   composeJson: RawComposeFile,
-  releaseChannel: ReleaseChannelTypes,
+  releaseChannel: ReleaseChannelChoice,
   options?: CanUpdateContainersOptions,
 ) => Promise<{
   success: boolean;

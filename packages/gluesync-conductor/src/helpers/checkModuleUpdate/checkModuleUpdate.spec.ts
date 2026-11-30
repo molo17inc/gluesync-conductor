@@ -155,9 +155,10 @@ describe('checkModuleUpdate for the Conductor itself', () => {
 
     assert.equal(result?.needsUpdate, false);
     assert.equal(result?.availableVersion, '0.13.2');
+    // The downgrade guard answers first, on every orchestrator
     assert.match(
       result?.refusal ?? '',
-      /0\.13\.2 is not newer than the running 0\.14\.0/,
+      /0\.13\.2 on the ga channel is older than the running 0\.14\.0/,
     );
   });
 
@@ -185,11 +186,12 @@ describe('checkModuleUpdate for the Conductor itself', () => {
     });
   });
 
-  it('does not guard another service in swarm mode', async () => {
+  it('does not apply the Swarm guard to another service', async () => {
     const { docker } = fakeSwarmDocker({
       services: [
+        // A dev build: the Swarm guard would refuse it for the Conductor
         buildService('gluesync-chronos', {
-          image: 'molo17/gluesync-chronos:9.9.9',
+          image: 'molo17/gluesync-chronos:swarm-dev',
         }),
       ],
     });
@@ -221,5 +223,69 @@ describe('checkModuleUpdate for the Conductor itself', () => {
 
     assert.equal(result?.needsUpdate, true);
     assert.equal(result?.refusal, undefined);
+  });
+});
+
+describe('checkModuleUpdate: per-component channel and downgrade guard', () => {
+  const compose = { listContainers: async () => [] };
+  const stack = {
+    services: {
+      'gluesync-chronos': { image: 'molo17/gluesync-chronos:0.3.6' },
+    },
+  };
+
+  beforeEach(() => {
+    process.env.CONDUCTOR_ORCHESTRATOR = 'compose';
+    resetOrchestratorCache();
+  });
+
+  it("reads the service's override channel", async () => {
+    published.set('chronos', '0.3.6');
+    const result = await checkModuleUpdate(
+      compose as never,
+      stack,
+      {
+        channel: 'ga',
+        overrides: { 'gluesync-chronos': 'beta' },
+        allowDowngrade: [],
+      },
+      'gluesync-chronos',
+    );
+
+    // The stub's beta is 0.3.0-beta: older than the running 0.3.6
+    assert.equal(result?.availableVersion, '0.3.0-beta');
+    assert.equal(result?.needsUpdate, false);
+    assert.match(
+      result?.refusal ?? '',
+      /gluesync-chronos: 0\.3\.0-beta on the beta channel is older than the running 0\.3\.6/,
+    );
+  });
+
+  it('refuses an older GA on compose too', async () => {
+    published.set('chronos', '0.2.5');
+    const result = await checkModuleUpdate(
+      compose as never,
+      stack,
+      'ga',
+      'gluesync-chronos',
+    );
+
+    assert.equal(result?.needsUpdate, false);
+    assert.match(result?.refusal ?? '', /older than the running 0\.3\.6/);
+  });
+
+  it('takes the older version when the caller allowed it', async () => {
+    const result = await checkModuleUpdate(
+      compose as never,
+      stack,
+      { channel: 'beta', overrides: {}, allowDowngrade: ['gluesync-chronos'] },
+      'gluesync-chronos',
+    );
+
+    assert.deepEqual(result, {
+      needsUpdate: true,
+      id: 'gluesync-chronos',
+      availableVersion: '0.3.0-beta',
+    });
   });
 });

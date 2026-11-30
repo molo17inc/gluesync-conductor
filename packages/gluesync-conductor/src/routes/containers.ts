@@ -383,6 +383,12 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
             enum: releaseChannelTypes,
             description: `Specify release channel between : (${releaseChannelTypes.map(channel => `${channel}`)})`,
           },
+          allowDowngrade: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              "Update only: services that may move to an older version than the one they run. A channel offering an older version (a beta catalog row behind GA) is otherwise refused for that service, with the reason in its item, and the rest of the update goes on. Core Hub's id also covers the agents.",
+          },
         },
       },
       response: {
@@ -509,6 +515,7 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
         action: ContainerActions;
         ids: ReadonlyArray<string>;
         releaseChannel?: string;
+        allowDowngrade?: ReadonlyArray<string>;
       };
 
       const normalizedReleaseChannel = normalizeReleaseChannel(
