@@ -2,6 +2,11 @@ import fetchAgentInfo from '../agentInfo/agentInfo';
 import { isImageNotPublished } from '../agentInfo/agentInfo.errors';
 import parseImage from '../parseImage/parseImage';
 import getVersionByChannel from '../releaseChannel/getVersionByChannel';
+import channelForService, {
+  downgradeAllowed,
+} from '../releaseChannel/channelForService/channelForService';
+import compareReleaseVersions from '../releaseChannel/compareReleaseVersions/compareReleaseVersions';
+import { downgradeRefusal } from '../releaseChannel/planComponentUpdate/planComponentUpdate';
 import getCurrentVersion from '../getCurrentVersion/getCurrentVersion';
 import { CheckModuleUpdate } from './checkModuleUpdate.model';
 import waitForDockerDaemon from '../dockerode/waitForDockerDaemon/waitForDockerDaemon';
@@ -86,7 +91,9 @@ const checkModuleUpdate: CheckModuleUpdate = async (
     return { needsUpdate: false, id: serviceName, availableVersion: null };
   }
 
-  const availableVersion = getVersionByChannel(info, releaseChannel);
+  // The component's own channel when it has an override (dev mode)
+  const { channel } = channelForService(releaseChannel, serviceName);
+  const availableVersion = getVersionByChannel(info, channel);
 
   // `image:${TAG}` has no version to compare while nothing runs
   const wantsUpdate =
@@ -94,14 +101,24 @@ const checkModuleUpdate: CheckModuleUpdate = async (
     !(interpolatedTag && !currentVersion) &&
     currentVersion !== availableVersion;
 
+  // A channel offering an older version than the running one (a beta row left
+  // behind GA) is never taken silently: only when the caller asked for it
+  const downgrade =
+    wantsUpdate &&
+    compareReleaseVersions(currentVersion, availableVersion) === 'older' &&
+    !downgradeAllowed(releaseChannel, serviceName)
+      ? downgradeRefusal(serviceName, channel, currentVersion, availableVersion)
+      : null;
+
   // The catalog's Conductor may predate Swarm support: a Swarm Conductor never
   // moves to a version that is not newer than itself
   const refusal =
-    wantsUpdate &&
+    downgrade ??
+    (wantsUpdate &&
     shortImageName === 'conductor' &&
     (await getOrchestrator(docker)).mode === 'swarm'
       ? conductorUpdateRefusal(currentTag, availableVersion)
-      : null;
+      : null);
 
   if (refusal) {
     logger.warn({ service: serviceName, refusal }, '[checkModuleUpdate]');

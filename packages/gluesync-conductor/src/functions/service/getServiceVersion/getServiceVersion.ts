@@ -23,6 +23,11 @@ import buildOutboundErrorReply from '../../../diagnosis/buildOutboundErrorReply'
 import normalizeUpstreamErrorBody from '../../../helpers/normalizeUpstreamErrorBody/normalizeUpstreamErrorBody';
 import buildLocalErrorReply from '../../../diagnosis/buildLocalErrorReply';
 import { getDisasterRecoveryUpdateBlock } from '../../../helpers/disasterRecovery/disasterRecovery';
+import resolveUpdateChannels from '../../../helpers/releaseChannel/resolveUpdateChannels/resolveUpdateChannels';
+import isCoreHubDevModeOn from '../../../helpers/devMode/coreHubDevMode';
+import channelForService from '../../../helpers/releaseChannel/channelForService/channelForService';
+import compareReleaseVersions from '../../../helpers/releaseChannel/compareReleaseVersions/compareReleaseVersions';
+import planComponentUpdate from '../../../helpers/releaseChannel/planComponentUpdate/planComponentUpdate';
 
 const logger = getLogger();
 
@@ -73,6 +78,17 @@ const handler: GetServiceVersionHandler = async (req, reply) => {
     })();
 
     const swarm = (await getOrchestrator(req.server.docker)).mode === 'swarm';
+
+    // Per-component channels: only while Core Hub's dev mode is on
+    const { selection } = await resolveUpdateChannels(
+      channel,
+      await readComposeFile({ raw: true }),
+      () =>
+        isCoreHubDevModeOn({
+          authorization: req.headers.authorization,
+          cookie: req.headers.cookie,
+        }),
+    );
 
     // Compose reads the label the Conductor wrote at startup. Swarm never
     // writes it, so a stack service without one is typed from its image.
@@ -133,7 +149,14 @@ const handler: GetServiceVersionHandler = async (req, reply) => {
         ),
       ]);
 
-      const expectedVersion = getVersionByChannel(svcInfo, channel);
+      const expectedVersion = getVersionByChannel(
+        svcInfo,
+        channelForService(
+          selection,
+          serviceId,
+          String(serviceTypeOf(serviceId, svc) ?? ''),
+        ).channel,
+      );
       if (!expectedVersion) {
         return false;
       }
@@ -146,8 +169,10 @@ const handler: GetServiceVersionHandler = async (req, reply) => {
         return false;
       }
 
+      // An older version on the channel is no update to push for
       return (
         expectedVersion !== versionToCheck &&
+        compareReleaseVersions(versionToCheck, expectedVersion) !== 'older' &&
         !isConductorDowngrade(svc.image, versionToCheck, expectedVersion)
       );
     };
@@ -263,15 +288,24 @@ const handler: GetServiceVersionHandler = async (req, reply) => {
       normalizeVersion(currentVersion) || normalizeVersion(fallbackVersion);
 
     // Offered versions that would be a downgrade are left out, so no client
-    // derives an update (or a changelog) from them
+    // derives an update (or a changelog) from them: a catalog row behind the
+    // running version is reported in `downgrade` instead
     const offered = (version: string | undefined): string | undefined =>
-      isConductorDowngrade(service.image, actualCurrentVersion, version)
+      isConductorDowngrade(service.image, actualCurrentVersion, version) ||
+      compareReleaseVersions(actualCurrentVersion, version) === 'older'
         ? undefined
         : version;
 
-    const expectedVersion = offered(
-      getVersionByChannel(serviceInfo, channel) ?? undefined,
-    );
+    // This service's own channel (its override in dev mode) and what it offers
+    const plan = planComponentUpdate({
+      id,
+      type: String(serviceTypeOf(id, service) ?? ''),
+      running: actualCurrentVersion,
+      catalog: serviceInfo,
+      choice: selection,
+    });
+
+    const expectedVersion = offered(plan.target ?? undefined);
 
     const changelogData = await (async () => {
       if (!expectedVersion) {
@@ -314,6 +348,19 @@ const handler: GetServiceVersionHandler = async (req, reply) => {
         latestVersionAlpha: offered(serviceInfo?.latestVersionAlpha),
         latestVersionBeta: offered(serviceInfo?.latestVersionBeta),
         latestVersionGA: offered(serviceInfo?.latestVersionGA),
+        // The channel this service's version is read from, and why: the
+        // deployment's, its own override, or Core Hub's (agents)
+        releaseChannel: plan.channel,
+        channelSource: plan.channelSource,
+        ...(plan.decision === 'downgrade-blocked' && plan.target
+          ? {
+              downgrade: {
+                version: plan.target,
+                channel: plan.channel,
+                reason: plan.reason,
+              },
+            }
+          : {}),
         mandatoryUpdate: mandatoryUpdateResult.mandatoryUpdate,
         servicesToUpdate: mandatoryUpdateResult.servicesToUpdate,
         ...updateBlock,

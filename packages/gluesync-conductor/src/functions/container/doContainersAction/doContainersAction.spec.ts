@@ -1871,22 +1871,26 @@ describe('doContainersAction on Docker Swarm', () => {
         );
       });
 
-      it('is never applied on compose', async () => {
-        const loaded = load({ modules: refused });
+      // On compose checkModuleUpdate only refuses a downgrade nobody asked
+      // for: that refusal is reported the same way
+      it('is reported on compose too', async () => {
+        const loaded = load({
+          modules: refused,
+          bulk: {
+            orderedIds: ['grafana'],
+            results: [{ status: 'fulfilled', value: 'grafana updated' }],
+          },
+        });
         const reply = await run(loaded, {
           action: 'update',
           ids: ['gluesync-conductor', 'grafana'],
         });
 
-        assert.deepEqual(loaded.calls.bulk[0][2], [
-          'gluesync-conductor',
-          'grafana',
+        assert.deepEqual(loaded.calls.bulk[0][2], ['grafana']);
+        assert.deepEqual(body(reply).data.containers, [
+          { id: 'grafana', status: 'OK', message: 'grafana updated' },
+          refusedItem,
         ]);
-        assert.ok(
-          body(reply).data.containers.every(
-            ({ status }: { status: string }) => status === 'OK',
-          ),
-        );
       });
     });
 

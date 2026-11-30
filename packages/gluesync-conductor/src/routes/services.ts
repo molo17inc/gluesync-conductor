@@ -487,7 +487,25 @@ const serviceRoutes = async (fastify: Readonly<FastifyInstance>) => {
                   description:
                     'Why the update is blocked (only with updateBlocked)',
                 },
-                releaseChannel: { type: 'string' },
+                releaseChannel: {
+                  type: 'string',
+                  description:
+                    "The channel this service's version is read from: the requested one, or the service's own override while Core Hub's dev mode is on",
+                },
+                channelSource: {
+                  type: 'string',
+                  enum: ['deployment', 'override', 'core-hub'],
+                },
+                downgrade: {
+                  type: 'object',
+                  description:
+                    'The channel offers an older version than the running one. It is left out of latestVersion*, and an update installs it only with allowDowngrade',
+                  properties: {
+                    version: { type: 'string' },
+                    channel: { type: 'string' },
+                    reason: { type: 'string' },
+                  },
+                },
                 changelog: { type: 'string' },
               },
             },

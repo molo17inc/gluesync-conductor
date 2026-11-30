@@ -1,10 +1,10 @@
 import { RawComposeFile } from '../../../../models/composeFile.model';
-import { ReleaseChannelTypes } from '../../../../models/conductor.model';
+import { ReleaseChannelChoice } from '../../../../models/conductor.model';
 
 export type PrepareComposeUpdate = (
   composeJson: RawComposeFile,
   requestIds: readonly string[],
-  releaseChannel: ReleaseChannelTypes,
+  releaseChannel: ReleaseChannelChoice,
   options?: Readonly<{
     swarm?: boolean;
     // Runs once the services to update are known, before the compose/stack

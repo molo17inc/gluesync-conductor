@@ -51,7 +51,12 @@ import buildOutboundErrorReply from '../../../diagnosis/buildOutboundErrorReply'
 import createActionGate from '../../../helpers/actionGate/actionGate';
 import { ActionOutcome } from '../../../helpers/actionGate/actionGate.model';
 import { RawComposeFile } from '../../../models/composeFile.model';
-import { ReleaseChannelTypes } from '../../../models/conductor.model';
+import {
+  ReleaseChannelChoice,
+  ReleaseChannelTypes,
+} from '../../../models/conductor.model';
+import resolveUpdateChannels from '../../../helpers/releaseChannel/resolveUpdateChannels/resolveUpdateChannels';
+import isCoreHubDevModeOn from '../../../helpers/devMode/coreHubDevMode';
 import { getDecidedOrchestrator } from '../../../helpers/orchestrator/getOrchestrator/getOrchestrator';
 import {
   Orchestrator,
@@ -166,7 +171,7 @@ const normalizeVersion = (v: string): string =>
 const coreHubNeedsMigration = async (
   req: Readonly<Request>,
   composeJson: Readonly<RawComposeFile>,
-  releaseChannel: ReleaseChannelTypes,
+  releaseChannel: ReleaseChannelChoice,
 ): Promise<boolean> => {
   const CORE_HUB_NAME = process.env.CORE_HUB_NAME || 'gluesync-core-hub';
   try {
@@ -178,9 +183,7 @@ const coreHubNeedsMigration = async (
     );
     const semVerVersion = normalizeVersion(coreHubInfo?.availableVersion || '');
 
-    req.log.debug(
-      `[update-handler] Core-hub latest ${releaseChannel}: ${semVerVersion}`,
-    );
+    req.log.debug(`[update-handler] Core-hub latest: ${semVerVersion}`);
 
     return semver.gte(semVerVersion, MIN_CORE_HUB_VERSION);
   } catch (error) {
@@ -205,7 +208,7 @@ const migrationFlowNeeded = async (): Promise<boolean> => {
 
 const runMigration = async (
   requestIds: Ids,
-  releaseChannel: ReleaseChannelTypes,
+  releaseChannel: ReleaseChannelChoice,
   docker: Readonly<Docker>,
 ): Promise<Outcome> => {
   logger.debug('[update-handler] Entering MIGRATION FLOW');
@@ -478,7 +481,7 @@ type UpdateBranchArgs = Readonly<{
   composeJson: RawComposeFile;
   wantedIds: Ids;
   bulkIds: Ids;
-  releaseChannel: ReleaseChannelTypes;
+  releaseChannel: ReleaseChannelChoice;
   swarm: boolean;
   namespace?: string;
   docker: Readonly<Docker>;
@@ -561,7 +564,7 @@ const withPipelines = (
 const performUpdate = async (
   req: Readonly<Request>,
   requestIds: Ids,
-  releaseChannel: ReleaseChannelTypes,
+  deploymentChannel: ReleaseChannelTypes,
   orchestrator: Readonly<Orchestrator>,
 ): Promise<Outcome> => {
   const swarm = orchestrator.mode === 'swarm';
@@ -585,6 +588,38 @@ const performUpdate = async (
   }
 
   const composeJson = await readComposeFile({ raw: true });
+
+  // Per-component channels (saved in the compose file, used only while Core
+  // Hub's dev mode is on) and the services the caller allowed to go back to an
+  // older version
+  const { selection, overridesIgnored } = await resolveUpdateChannels(
+    deploymentChannel,
+    composeJson,
+    () =>
+      isCoreHubDevModeOn({
+        authorization: req.headers.authorization,
+        cookie: req.headers.cookie,
+      }),
+    req.body.allowDowngrade ?? [],
+  );
+
+  if (overridesIgnored) {
+    req.log.warn(
+      '[update-handler] per-component release channels are saved but Core Hub dev mode is off: every component follows the deployment channel',
+    );
+  } else if (Object.keys(selection.overrides).length > 0) {
+    req.log.info(
+      { overrides: selection.overrides },
+      '[update-handler] per-component release channels (dev mode)',
+    );
+  }
+
+  // Without overrides or allowed downgrades, the plain channel as before
+  const releaseChannel: ReleaseChannelChoice =
+    Object.keys(selection.overrides).length === 0 &&
+    selection.allowDowngrade.length === 0
+      ? selection.channel
+      : selection;
 
   // A site of a disaster-recovery pair is upgraded with Gluesync Control, one
   // site at a time: an in-place update here would migrate the databases of the
@@ -652,8 +687,10 @@ const performUpdate = async (
 
   logger.debug('[update-handler] Entering  NORMAL UPDATE FLOW');
 
+  // A refused Conductor (a downgrade nobody asked for, or on Swarm a version
+  // that is not newer) is reported, the rest goes on
   const { refusedItems, wantedIds, nothingToUpdate } = splitConductorRefusal(
-    swarm ? conductorInfo?.refusal : undefined,
+    conductorInfo?.refusal,
     requestIds,
   );
 
