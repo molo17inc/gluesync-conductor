@@ -37,14 +37,17 @@ const tagOf = async service => (await running(service))?.tag ?? null;
 const pipelinesState = async () => (await corehub.admin('/__sandbox/pipelines')).json ?? { pipelines: [], events: [] };
 
 // mode: updated | refused | rollback | restart, what pipelineChecks expects
-export const seedPipelines = async (ctx, it, { mode, chaos = null }) => {
+// legacyCoreHub: Core Hub answers like one before 2.3.2, without /system/conditions
+export const seedPipelines = async (ctx, it, { mode, chaos = null, legacyCoreHub = false }) => {
   it.pipelines = { mode, coreHubBefore: await tagOf(CORE_HUB) };
   await corehub.admin('/__sandbox/pipelines', {
     pipelines: SEED.map(p => ({ configurationCompleted: true, isInMaintenanceMode: false, ...p })),
+    legacyCoreHub,
   });
   await corehub.chaos({ pipelines: chaos });
   const withChaos = chaos ? ' with chaos ' + JSON.stringify(chaos) : '';
-  it.notes.push(`seeded pipelines ${SEED.map(p => p.id).join(', ')}${withChaos}`);
+  const legacy = legacyCoreHub ? ', Core Hub without /system/conditions (redirects it to the UI, as before 2.3.2)' : '';
+  it.notes.push(`seeded pipelines ${SEED.map(p => p.id).join(', ')}${withChaos}${legacy}`);
 };
 
 // The conductor and Chronos stay where they are, so the first round is the bulk update with Core Hub
@@ -304,7 +307,7 @@ const tokenExpiredSteps = pm => {
 // refused token
 const keepaliveSteps = pm => {
   const refused = eventsOf(pm, 'token-refused');
-  const byKeepalive = refused.filter(e => e.path === '/system/conditions');
+  const byKeepalive = refused.filter(e => e.path === '/system/conditions' || e.path === '/authentication/me');
   const firstEntered = eventsOf(pm, 'entered')[0]?.ts ?? null;
   const duringUpdate = firstEntered ? refused.filter(e => e.ts >= firstEntered) : [];
   const conductors = pm.modules.filter(m => m.tag === 'conductor');

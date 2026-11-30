@@ -41,8 +41,16 @@ const sdkRenewToken = async (): Promise<string | null> => {
 const isUnauthorized = (error: unknown): boolean =>
   axios.isAxiosError(error) && error.response?.status === 401;
 
-const isNotFound = (error: unknown): boolean =>
-  axios.isAxiosError(error) && error.response?.status === 404;
+// A Core Hub before 2.3.2 has no /system/conditions and answers it with a
+// redirect to its web UI (the 404 handler in CoreHub.kt sends every path it
+// does not count as API to /ui/v2). Followed, the redirect ends on the UI page,
+// served without authentication: a 200 that extends no session.
+const isMissingRoute = (error: unknown): boolean => {
+  const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+  return (
+    status === 404 || (status !== undefined && status >= 300 && status < 400)
+  );
+};
 
 // What Core Hub's authentication answers a token it does not accept
 // (GluesyncJwtAuthentication.kt). /authentication/me also answers 401 to a
@@ -50,8 +58,8 @@ const isNotFound = (error: unknown): boolean =>
 const TOKEN_REFUSED_TEXT = 'Invalid authorization token';
 
 // In-memory, open to every role, no log line (SystemRoutes.kt, Core Hub
-// 2.3.2 and later); an older Core Hub answers 404 and /authentication/me is
-// used instead
+// 2.3.2 and later); an older Core Hub answers 404 or a redirect to its UI, and
+// /authentication/me is used instead
 const SESSION_PATH = '/system/conditions';
 const SESSION_FALLBACK_PATH = '/authentication/me';
 
@@ -155,12 +163,17 @@ const createCoreHubPipelinesApi = (
     url: string,
     jwt: string,
     timeout: number,
+    redirects: 'follow' | 'refuse' = 'follow',
   ): Promise<unknown> => {
     const headers = { Authorization: `Bearer ${jwt}` };
+    const config =
+      redirects === 'refuse'
+        ? { headers, timeout, maxRedirects: 0 }
+        : { headers, timeout };
     const response =
       method === 'get'
-        ? await client.get(url, { headers, timeout })
-        : await client.post(url, undefined, { headers, timeout });
+        ? await client.get(url, config)
+        : await client.post(url, undefined, config);
     return response.data;
   };
 
@@ -214,13 +227,13 @@ const createCoreHubPipelinesApi = (
   // session behind it, whatever the route then answers.
   const tokenRefused = async (base: string, jwt: string): Promise<boolean> => {
     try {
-      await send('get', `${base}${SESSION_PATH}`, jwt, readTimeout);
+      await send('get', `${base}${SESSION_PATH}`, jwt, readTimeout, 'refuse');
       return false;
     } catch (error) {
       if (isUnauthorized(error)) {
         return refusedByCoreHub(error);
       }
-      if (!isNotFound(error)) {
+      if (!isMissingRoute(error)) {
         throw error;
       }
     }

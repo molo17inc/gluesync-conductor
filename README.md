@@ -335,7 +335,7 @@ To update a Core Hub that is down (and so cannot pause anything), set `UPDATE_PI
 | `UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS` | `300` | How long Core Hub has to answer and the running pipelines to report maintenance mode before the update is refused (503 when Core Hub never answered, 409 when a drain did not finish) |
 | `UPDATE_MAINTENANCE_RESUME_TIMEOUT_SECONDS` | `300` | How long the Conductor keeps trying to resume them (Core Hub restarting, the SDK reconnecting) before it leaves them in the file for later |
 | `UPDATE_PIPELINE_MAINTENANCE` | `true` | `false` turns the whole behaviour off, for example to update a Core Hub that is down |
-| `COREHUB_KEEPALIVE_INTERVAL_SECONDS` | `300` | How often the Conductor reads Core Hub's `GET /system/conditions` (`/authentication/me` on a Core Hub without it) with its module token. The read keeps the session behind the token alive, and a token Core Hub refuses is renewed with a new handshake at once. `0` turns it off |
+| `COREHUB_KEEPALIVE_INTERVAL_SECONDS` | `300` | How often the Conductor reads Core Hub's `GET /system/conditions` (`/authentication/me` on a Core Hub before 2.3.2, which redirects the path to its web UI) with its module token. The read keeps the session behind the token alive, and a token Core Hub refuses is renewed with a new handshake at once. `0` turns it off |
 
 Core Hub's item in the reply carries two more fields (nothing else changes):
 

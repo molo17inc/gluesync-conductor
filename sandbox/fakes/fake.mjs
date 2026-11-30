@@ -163,8 +163,14 @@ const startCoreHub = async () => {
     });
   };
 
-  // GET /system/conditions (SystemRoutes.kt): any valid token, what the conductor's keepalive reads
+  // GET /system/conditions (SystemRoutes.kt): any valid token, what the conductor's keepalive reads.
+  // A Core Hub before 2.3.2 (seeded with legacyCoreHub) has no such route: its 404 handler
+  // redirects every path it does not count as API to the web UI (CoreHub.kt StatusPages)
   const systemConditions = (req, res, p) => {
+    if (state.legacyCoreHub) {
+      res.writeHead(302, { location: '/ui/v2' });
+      return res.end();
+    }
     const caller = callerOf(req);
     if (!caller) return refuseToken(req, res, p);
     state.stats.sessionTouches = (state.stats.sessionTouches || 0) + 1;
@@ -297,7 +303,15 @@ const startCoreHub = async () => {
     if (mode === 'hang') return; // never answer
     if (mode === 'slow') await sleep(chaos.delayMs || 8000);
     if (mode === 'garbage') return send(res, 200, '<html>not json</html>');
-    const session = sessionFor(tokenFrom(req));
+    // A module token goes through Core Hub's authentication first (which extends its session),
+    // then gets 401 because no user has the module's name
+    const token = tokenFrom(req);
+    if (token?.startsWith('mod-')) {
+      if (!state.moduleTokens[token]) return refuseToken(req, res, '/authentication/me');
+      state.stats.sessionTouches = (state.stats.sessionTouches || 0) + 1;
+      return send(res, 401, { message: 'Your session has expired or your user no longer exists. Please log in again.' });
+    }
+    const session = sessionFor(token);
     if (!session) return send(res, 401, { error: 'Not authenticated' });
     if (mode === 'norole') return send(res, 200, { username: session.username });
     return send(res, 200, { username: session.username, role: session.role });
@@ -359,6 +373,7 @@ const startCoreHub = async () => {
     if (p === '/__sandbox/pipelines' && req.method === 'POST') {
       const body = await readBody(req);
       if (Array.isArray(body.pipelines)) state.pipelines = body.pipelines;
+      state.legacyCoreHub = body.legacyCoreHub === true;
       state.pipelineEvents = [];
       persist();
       return send(res, 200, { pipelines: state.pipelines });
@@ -373,6 +388,7 @@ const startCoreHub = async () => {
     if (p === '/authentication/logout' && req.method === 'POST') return logout(req, res);
     if (p === '/authentication/me') return authMe(req, res);
     if (p === '/system/conditions' && req.method === 'GET') return systemConditions(req, res, p);
+    if (p === '/ui/v2' || p.startsWith('/ui/v2/')) return send(res, 200, '<!doctype html><title>Gluesync</title>');
     if (p.startsWith('/__sandbox/')) return sandboxAdmin(req, res, p);
     if (p === '/pipelines' || p.startsWith('/pipelines/')) return pipelines(req, res, p);
     return noRoute(req, res, p);
