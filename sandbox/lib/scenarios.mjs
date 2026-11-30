@@ -51,7 +51,10 @@ import {
   DRAIN_REFUSED_TEXT,
   ENTER_REFUSED_TEXT,
   UNREACHABLE_REFUSED_TEXT,
+  expireModuleTokens,
+  waitKeepaliveRenewal,
   killConductorWhilePaused,
+  releasePinAfterFirstRound,
   releasePipelineRefusal,
   pinConductorAndChronos,
   seedPipelines,
@@ -701,6 +704,31 @@ export const PROFILES = [
       await seedPipelines(ctx, it, { mode: 'unreachable', chaos: { noAnswer: true } });
     },
     releaseRefusal: releasePipelineRefusal,
+    after: collectPipelines,
+  },
+  {
+    name: 'pipelines-module-token-expired',
+    description:
+      "Core Hub forgets the conductor's module token while the WebSocket stays up, as the real one does after 72 hours without a REST call (GS-1499). Conductor and Chronos are held back so round 1 is the bulk update with Core Hub on the old connection: the pipeline list gets 401, the conductor must get a new token with a new handshake, then pause, update and resume as usual, and Core Hub must end up with one conductor connection.",
+    plan: () => ({ expect: 'updated', pipelines: true }),
+    before: async (ctx, it) => {
+      await pinConductorAndChronos(ctx, it);
+      await seedPipelines(ctx, it, { mode: 'token-expired' });
+      await expireModuleTokens(ctx, it);
+    },
+    beforeRound: releasePinAfterFirstRound,
+    after: collectPipelines,
+  },
+  {
+    name: 'pipelines-module-token-keepalive',
+    description:
+      "Core Hub forgets the conductor's module token and nobody clicks: the conductor's keepalive (COREHUB_KEEPALIVE_INTERVAL_SECONDS=15 in the kit) reads /system/conditions, gets 401 and renews the token with a new handshake by itself. The update that follows never meets a refused token, and Core Hub ends up with one conductor connection.",
+    plan: () => ({ expect: 'updated', pipelines: true }),
+    before: async (ctx, it) => {
+      await seedPipelines(ctx, it, { mode: 'keepalive' });
+      await expireModuleTokens(ctx, it);
+      await waitKeepaliveRenewal(ctx, it);
+    },
     after: collectPipelines,
   },
   {

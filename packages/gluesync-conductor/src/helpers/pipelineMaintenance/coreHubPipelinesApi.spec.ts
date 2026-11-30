@@ -26,7 +26,8 @@ const axiosError = (reply: Reply) =>
       : { status: reply.status, data: reply.data },
   });
 
-const load = (replies: Record<string, Reply>) => {
+// One reply for every request to that path, or one per request, in order
+const load = (replies: Record<string, Reply | Reply[]>) => {
   const requests: Request[] = [];
   const answer = async (
     method: string,
@@ -34,7 +35,9 @@ const load = (replies: Record<string, Reply>) => {
     config: Readonly<{ headers: Record<string, string>; timeout: number }>,
   ) => {
     requests.push({ method, url, ...config });
-    const reply = replies[`${method} ${new URL(url).pathname}`] ?? {
+    const key = `${method} ${new URL(url).pathname}`;
+    const planned = replies[key];
+    const reply = (Array.isArray(planned) ? planned.shift() : planned) ?? {
       status: 404,
     };
     if (reply.network || (reply.status ?? 200) >= 400) {
@@ -64,8 +67,35 @@ const load = (replies: Record<string, Reply>) => {
 const connected = {
   baseUrl: () => 'https://corehub:1717/',
   token: () => 'module-jwt',
+  renewToken: async (): Promise<string | null> => null,
   timeoutMs: 1000,
   commandTimeoutMs: 5000,
+};
+
+const expired = {
+  status: 401,
+  data: {
+    message:
+      'Invalid authorization token, please retry or make a new login in order to obtain a fresh token',
+  },
+};
+
+// The SDK's token: renewToken() replaces it, as a new handshake does
+const sdk = (renewed: string | null) => {
+  const cell = new Map<string, string | null>([['token', 'module-jwt']]);
+  const renewals: string[] = [];
+  return {
+    renewals,
+    options: {
+      ...connected,
+      token: () => cell.get('token') ?? null,
+      renewToken: async () => {
+        renewals.push('renew');
+        cell.set('token', renewed);
+        return renewed;
+      },
+    },
+  };
 };
 
 describe('coreHubPipelinesApi', () => {
@@ -235,6 +265,200 @@ describe('coreHubPipelinesApi', () => {
 
     assert.ok(error instanceof CoreHubUnreachableError);
     assert.equal(requests.length, 0);
+  });
+
+  it('a refused module token is renewed and the request sent once more', async () => {
+    const { create, requests } = load({
+      'GET /pipelines': [expired, { data: [{ id: 'p1' }] }],
+    });
+    const { options, renewals } = sdk('fresh-jwt');
+
+    const pipelines = await create(options).listPipelines();
+
+    assert.deepEqual(
+      pipelines.map(p => p.id),
+      ['p1'],
+    );
+    assert.equal(renewals.length, 1);
+    assert.deepEqual(
+      requests.map(r => r.headers.Authorization),
+      ['Bearer module-jwt', 'Bearer fresh-jwt'],
+    );
+  });
+
+  it('a maintenance command refused with 401 is sent again with the new token', async () => {
+    const { create, requests } = load({
+      'POST /pipelines/p1/commands/maintenance/enter': [expired, {}],
+    });
+    const { options } = sdk('fresh-jwt');
+
+    await create(options).enterMaintenance('p1');
+
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].headers.Authorization, 'Bearer fresh-jwt');
+    assert.equal(requests[1].timeout, 5000);
+  });
+
+  it('a token another request already renewed is used without a new handshake', async () => {
+    const { create, requests } = load({
+      'GET /pipelines': [expired, { data: [] }],
+    });
+    const cell = new Map([['token', 'module-jwt']]);
+    const renewals: string[] = [];
+    const api = create({
+      ...connected,
+      token: () => cell.get('token') ?? null,
+      renewToken: async () => {
+        renewals.push('renew');
+        return 'never-used';
+      },
+    });
+
+    const listing = api.listPipelines();
+    // The other request renewed it while this one was on its way
+    cell.set('token', 'renewed-elsewhere');
+    await listing;
+
+    assert.equal(renewals.length, 0);
+    assert.equal(requests[1].headers.Authorization, 'Bearer renewed-elsewhere');
+  });
+
+  it('no new token in time is CoreHubUnreachableError: the update waits for Core Hub', async () => {
+    const { create, requests } = load({ 'GET /pipelines': expired });
+    const { options } = sdk(null);
+
+    const error = await create(options)
+      .listPipelines()
+      .catch((e: unknown) => e);
+
+    assert.ok(error instanceof CoreHubUnreachableError);
+    assert.match(
+      error.message,
+      /listing the pipelines: Core Hub refused the module token and gave no new one yet/,
+    );
+    assert.equal(requests.length, 1);
+  });
+
+  it('a new token refused as well is a CoreHubApiError 401, sent only twice', async () => {
+    const { create, requests } = load({ 'GET /pipelines': expired });
+    const { options, renewals } = sdk('fresh-jwt');
+
+    const error = await create(options)
+      .listPipelines()
+      .catch((e: unknown) => e);
+
+    assert.ok(error instanceof CoreHubApiError);
+    assert.equal(error.status, 401);
+    assert.match(error.message, /Invalid authorization token/);
+    assert.equal(renewals.length, 1);
+    assert.equal(requests.length, 2);
+  });
+
+  it('other refusals are not retried', async () => {
+    const { create, requests } = load({ 'GET /pipelines': { status: 403 } });
+    const { options, renewals } = sdk('fresh-jwt');
+
+    const error = await create(options)
+      .listPipelines()
+      .catch((e: unknown) => e);
+
+    assert.ok(error instanceof CoreHubApiError);
+    assert.equal(error.status, 403);
+    assert.equal(renewals.length, 0);
+    assert.equal(requests.length, 1);
+  });
+
+  describe('touchSession', () => {
+    const meRefusal = {
+      status: 401,
+      data: {
+        message:
+          'Your session has expired or your user no longer exists. Please log in again.',
+      },
+    };
+
+    const create500OrDown = async (reply: Reply) => {
+      const { create } = load({ 'GET /system/conditions': reply });
+      return create(connected)
+        .touchSession()
+        .catch((e: unknown) => e);
+    };
+
+    it('reads /system/conditions with the module token: alive', async () => {
+      const { create, requests } = load({
+        'GET /system/conditions': { data: [] },
+      });
+      const { options, renewals } = sdk('fresh-jwt');
+
+      assert.equal(await create(options).touchSession(), 'alive');
+      assert.deepEqual(
+        requests.map(
+          r =>
+            `${r.method} ${new URL(r.url).pathname} ${r.headers.Authorization}`,
+        ),
+        ['GET /system/conditions Bearer module-jwt'],
+      );
+      assert.equal(renewals.length, 0);
+    });
+
+    it('a refused token is renewed at once: renewed', async () => {
+      const { create } = load({ 'GET /system/conditions': expired });
+      const { options, renewals } = sdk('fresh-jwt');
+
+      assert.equal(await create(options).touchSession(), 'renewed');
+      assert.equal(renewals.length, 1);
+    });
+
+    it('a refused token with no new one in time: not-renewed', async () => {
+      const { create } = load({ 'GET /system/conditions': expired });
+      const { options } = sdk(null);
+
+      assert.equal(await create(options).touchSession(), 'not-renewed');
+    });
+
+    it('a Core Hub without /system/conditions is asked /authentication/me', async () => {
+      const { create, requests } = load({
+        'GET /authentication/me': { data: { username: 'admin' } },
+      });
+      const { options, renewals } = sdk('fresh-jwt');
+
+      assert.equal(await create(options).touchSession(), 'alive');
+      assert.deepEqual(
+        requests.map(r => new URL(r.url).pathname),
+        ['/system/conditions', '/authentication/me'],
+      );
+      assert.equal(renewals.length, 0);
+    });
+
+    it("/authentication/me's 401 for a module with no user of its name still means the token works", async () => {
+      const { create } = load({ 'GET /authentication/me': meRefusal });
+      const { options, renewals } = sdk('fresh-jwt');
+
+      assert.equal(await create(options).touchSession(), 'alive');
+      assert.equal(renewals.length, 0);
+    });
+
+    it("/authentication/me's authentication refusal renews the token", async () => {
+      const { create } = load({ 'GET /authentication/me': expired });
+      const { options, renewals } = sdk('fresh-jwt');
+
+      assert.equal(await create(options).touchSession(), 'renewed');
+      assert.equal(renewals.length, 1);
+    });
+
+    it('an unreachable Core Hub is CoreHubUnreachableError, a 500 a CoreHubApiError', async () => {
+      const down = await create500OrDown({
+        network: 'connect ECONNREFUSED 10.0.0.2:1717',
+      });
+      const failing = await create500OrDown({ status: 500 });
+
+      assert.ok(down instanceof CoreHubUnreachableError);
+      assert.ok(failing instanceof CoreHubApiError);
+      assert.match(
+        String((failing as Error).message),
+        /keeping the Core Hub session alive: Core Hub answered 500/,
+      );
+    });
   });
 
   it('a list that is not a list is a CoreHubApiError', async () => {
