@@ -55,6 +55,38 @@ export const pinConductorAndChronos = async (ctx, it) => {
   it.notes.push(`catalog pinned to the running conductor ${pinned['gluesync-conductor']} and chronos ${pinned['gluesync-chronos']}`);
 };
 
+// pipelines-module-token-expired: Core Hub forgets every module token while the WebSockets stay up,
+// as the real one does once a module's session goes unused for 72 hours (GS-1499)
+export const expireModuleTokens = async (ctx, it) => {
+  const r = await corehub.admin('/__sandbox/expire-module-tokens', {});
+  it.notes.push(`module tokens expired at ${now()}: ${JSON.stringify(r.json)}`);
+};
+
+// pipelines-module-token-keepalive: nobody clicks; the conductor's keepalive (every 15 s in the kit)
+// must notice the refused token and get a new one by itself
+export const waitKeepaliveRenewal = async (ctx, it) => {
+  const since = new Date().toISOString();
+  const renewed = await waitFor(
+    'conductor handshake after the tokens expired',
+    async () => (await pipelinesState()).events.find(e => e.op === 'module-handshake' && e.tag === 'conductor' && e.ts > since),
+    { timeoutMs: 90000, intervalMs: 1000 },
+  );
+  it.pipelines.keepaliveRenewedMs = renewed.ok ? renewed.ms : null;
+  it.notes.push(renewed.ok ? `keepalive renewed the module token ${Math.round(renewed.ms / 1000)}s after the expiry` : 'no new conductor handshake within 90s of the expiry');
+};
+
+// Round 1 was the bulk update with Core Hub on the old connection: from round 2 the catalog offers
+// the conductor and Chronos again
+export const releasePinAfterFirstRound = async (ctx, it, { round }) => {
+  if (round !== 2) return;
+  const target = versionsFor(it.index);
+  await backofficeAdmin(
+    '/__sandbox/catalog',
+    catalogFor({ 'gluesync-conductor': target['gluesync-conductor'], 'gluesync-chronos': target['gluesync-chronos'] }),
+  );
+  it.notes.push('round 2: catalog offers the conductor and chronos again');
+};
+
 export const liftPipelineChaos = async (ctx, it) => {
   await corehub.chaos({ pipelines: null });
   it.notes.push(`pipeline chaos lifted at ${now()}`);
@@ -135,6 +167,7 @@ export const collectPipelines = async (ctx, it) => {
   const state = settled.ok ? settled.value : await pipelinesState();
   pm.final = state.pipelines;
   pm.events = state.events.filter(e => e.op !== 'list');
+  pm.modules = (await corehub.admin('/__sandbox/state')).json?.modules ?? [];
   pm.coreHubAfter = await tagOf(CORE_HUB);
   pm.fileAfter = fs.existsSync(pausedFile()) ? fs.readFileSync(pausedFile(), 'utf8') : null;
   const refused = it.api.find(a => a.label === 'update round 1' && a.status >= 400);
@@ -250,6 +283,38 @@ const rolledBackSteps = pm => {
   ];
 };
 
+// The conductor's module token was refused: it must get a new one with a new handshake before it
+// paused anything, then update as usual, and leave one connection to Core Hub, not two
+const tokenExpiredSteps = pm => {
+  const refused = eventsOf(pm, 'token-refused');
+  const firstRefused = refused[0]?.ts ?? null;
+  const firstEntered = eventsOf(pm, 'entered')[0]?.ts ?? null;
+  const renewed = firstRefused
+    ? pm.events.find(e => e.op === 'module-handshake' && e.tag === 'conductor' && e.ts > firstRefused && (!firstEntered || e.ts < firstEntered))
+    : null;
+  const conductors = pm.modules.filter(m => m.tag === 'conductor');
+  return [
+    step('pipelines.token-refused', refused.length > 0, refused.length ? `${refused.length} request(s) refused with 401, first at ${firstRefused} on ${refused[0].version}` : 'no request was refused: the expired token was never used'),
+    step('pipelines.token-renewed', !!renewed, renewed ? `new conductor handshake at ${renewed.ts}, before the first pipeline entered maintenance (${firstEntered})` : 'no conductor handshake between the 401 and the first maintenance command'),
+    step('pipelines.one-module-connection', conductors.length === 1, `conductor connections Core Hub holds at the end: ${conductors.length}`),
+  ];
+};
+
+// The keepalive, not an update, found the refused token and renewed it; the update then never met a
+// refused token
+const keepaliveSteps = pm => {
+  const refused = eventsOf(pm, 'token-refused');
+  const byKeepalive = refused.filter(e => e.path === '/system/conditions');
+  const firstEntered = eventsOf(pm, 'entered')[0]?.ts ?? null;
+  const duringUpdate = firstEntered ? refused.filter(e => e.ts >= firstEntered) : [];
+  const conductors = pm.modules.filter(m => m.tag === 'conductor');
+  return [
+    step('pipelines.keepalive-renewed', byKeepalive.length > 0 && pm.keepaliveRenewedMs !== null, byKeepalive.length ? `keepalive refused ${byKeepalive.length} time(s), new token after ${Math.round((pm.keepaliveRenewedMs ?? 0) / 1000)}s` : 'the keepalive never met the refused token'),
+    step('pipelines.update-token-valid', duringUpdate.length === 0, duringUpdate.length ? `${duringUpdate.length} refused request(s) during the update` : 'no request refused during the update'),
+    step('pipelines.one-module-connection', conductors.length === 1, `conductor connections Core Hub holds at the end: ${conductors.length}`),
+  ];
+};
+
 const restartSteps = pm => {
   const after = pm.killedAt ? pm.events.filter(e => e.ts > pm.killedAt) : [];
   const firstEnterAfter = after.find(e => e.op === 'enter-requested')?.ts ?? '~';
@@ -270,5 +335,7 @@ export const pipelineChecks = it => {
     ...(mode === 'refused' ? refusedSteps(pm) : []),
     ...(mode === 'unreachable' ? unreachableSteps(pm, it) : []),
     ...(mode === 'restart' ? restartSteps(pm) : []),
+    ...(mode === 'token-expired' ? tokenExpiredSteps(pm) : []),
+    ...(mode === 'keepalive' ? keepaliveSteps(pm) : []),
   ];
 };
