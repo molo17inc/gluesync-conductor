@@ -14,6 +14,7 @@ type Request = Readonly<{
   url: string;
   headers: Record<string, string>;
   timeout: number;
+  maxRedirects?: number;
 }>;
 
 type Reply = Readonly<{ data?: unknown; status?: number; network?: string }>;
@@ -32,7 +33,11 @@ const load = (replies: Record<string, Reply | Reply[]>) => {
   const answer = async (
     method: string,
     url: string,
-    config: Readonly<{ headers: Record<string, string>; timeout: number }>,
+    config: Readonly<{
+      headers: Record<string, string>;
+      timeout: number;
+      maxRedirects?: number;
+    }>,
   ) => {
     requests.push({ method, url, ...config });
     const key = `${method} ${new URL(url).pathname}`;
@@ -40,10 +45,19 @@ const load = (replies: Record<string, Reply | Reply[]>) => {
     const reply = (Array.isArray(planned) ? planned.shift() : planned) ?? {
       status: 404,
     };
-    if (reply.network || (reply.status ?? 200) >= 400) {
+    const status = reply.status ?? 200;
+    const redirect = status >= 300 && status < 400;
+    if (
+      reply.network ||
+      status >= 400 ||
+      (redirect && config.maxRedirects === 0)
+    ) {
       throw axiosError(reply);
     }
-    return { status: reply.status ?? 200, data: reply.data };
+    // axios follows a redirect unless told not to: Core Hub's UI page, no auth
+    return redirect
+      ? { status: 200, data: '<!doctype html><title>Gluesync</title>' }
+      : { status, data: reply.data };
   };
   const create = loadWithStubs<{ default: typeof CreateApi }>(
     path.resolve(__dirname, './coreHubPipelinesApi'),
@@ -472,6 +486,21 @@ describe('coreHubPipelinesApi', () => {
         ['/system/conditions', '/authentication/me'],
       );
       assert.equal(renewals.length, 0);
+    });
+
+    it('a Core Hub 2.2 redirects /system/conditions to its UI: not followed, /authentication/me is asked', async () => {
+      const { create, requests } = load({
+        'GET /system/conditions': { status: 302 },
+        'GET /authentication/me': expired,
+      });
+      const { options, renewals } = sdk('fresh-jwt');
+
+      assert.equal(await create(options).touchSession(), 'renewed');
+      assert.deepEqual(
+        requests.map(r => `${new URL(r.url).pathname} ${r.maxRedirects}`),
+        ['/system/conditions 0', '/authentication/me undefined'],
+      );
+      assert.equal(renewals.length, 1);
     });
 
     it("/authentication/me's 401 for a module with no user of its name still means the token works", async () => {

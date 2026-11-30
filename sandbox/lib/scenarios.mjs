@@ -732,6 +732,18 @@ export const PROFILES = [
     after: collectPipelines,
   },
   {
+    name: 'pipelines-module-token-keepalive-corehub-2-2',
+    description:
+      "As pipelines-module-token-keepalive, on a Core Hub before 2.3.2: /system/conditions does not exist and Core Hub redirects it to its web UI. The keepalive must not follow the redirect (the UI page needs no token and extends nothing) but read /authentication/me, get the refusal there and renew the token.",
+    plan: () => ({ expect: 'updated', pipelines: true }),
+    before: async (ctx, it) => {
+      await seedPipelines(ctx, it, { mode: 'keepalive', legacyCoreHub: true });
+      await expireModuleTokens(ctx, it);
+      await waitKeepaliveRenewal(ctx, it);
+    },
+    after: collectPipelines,
+  },
+  {
     name: 'pipelines-corehub-rollback',
     description:
       'The new Core Hub image crashes on start. The conductor rolls Core Hub back and only then resumes the paused pipelines, on the old Core Hub; the failed Core Hub item still lists them as resumed.',
