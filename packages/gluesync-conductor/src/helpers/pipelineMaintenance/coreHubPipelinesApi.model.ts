@@ -7,7 +7,7 @@ export type CoreHubPipeline = Readonly<{
   isInMaintenanceMode: boolean;
 }>;
 
-export type SessionTouch = 'alive' | 'renewed' | 'not-renewed';
+export type SessionTouch = 'alive' | 'renewed' | 'not-renewed' | 'refused';
 
 export type CoreHubPipelinesApi = Readonly<{
   /** `GET /pipelines` */
@@ -20,10 +20,13 @@ export type CoreHubPipelinesApi = Readonly<{
   exitMaintenance: (pipelineId: string) => Promise<void>;
   /**
    * An authenticated read that keeps the module token's session alive; a
-   * refused token is renewed. `alive`: the token works; `renewed`: it was
-   * refused and a new one came; `not-renewed`: refused, and no new one yet.
+   * refused token is renewed unless `renew` is false. `alive`: the token
+   * works; `renewed`: it was refused and a new one came; `not-renewed`:
+   * refused, and no new one yet; `refused`: refused, not renewed on request.
    */
-  touchSession: () => Promise<SessionTouch>;
+  touchSession: (
+    options?: Readonly<{ renew?: boolean }>,
+  ) => Promise<SessionTouch>;
 }>;
 
 // eslint-disable-next-line functional/no-mixed-types -- providers next to settings, like the introspector's config

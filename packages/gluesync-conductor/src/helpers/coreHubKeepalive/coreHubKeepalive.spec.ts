@@ -100,6 +100,33 @@ describe('coreHubKeepalive', () => {
     );
   });
 
+  it('stops renewing after two renewals in a row, and renews again once the token works', async () => {
+    const asked: Array<boolean | undefined> = [];
+    const answers: SessionTouch[] = [
+      'renewed',
+      'renewed',
+      'refused',
+      'alive',
+      'renewed',
+    ];
+    const api = {
+      touchSession: async (options?: Readonly<{ renew?: boolean }>) => {
+        asked.push(options?.renew);
+        return answers[asked.length - 1];
+      },
+    };
+    const { lines, logger } = recorder();
+    const keepalive = startCoreHubKeepalive({ api, logger, intervalMs: 0 });
+
+    await answers.reduce(
+      (previous: Promise<void>) => previous.then(() => keepalive.tick()),
+      Promise.resolve(),
+    );
+
+    assert.deepEqual(asked, [true, true, false, true, true]);
+    assert.match(lines[2].msg, /refused 2 new module tokens in a row/);
+  });
+
   it('a tick while one is running does nothing', async () => {
     const gate = new Map<'open', () => void>();
     const calls: string[] = [];

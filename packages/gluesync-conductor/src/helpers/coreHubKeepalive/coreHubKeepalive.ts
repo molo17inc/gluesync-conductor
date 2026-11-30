@@ -8,6 +8,10 @@ import { getLogger } from '../../utils/logger';
 // Chronos checks every 5 minutes too (CHRONOS_HEALTH_CHECK_INTERVAL_SECONDS)
 export const DEFAULT_KEEPALIVE_SECONDS = 300;
 
+// A new token refused at once again is not fixed by more handshakes: after this
+// many renewals in a row the keepalive only reports, until the token works
+export const MAX_RENEWALS_IN_A_ROW = 2;
+
 // eslint-disable-next-line functional/no-mixed-types -- providers next to settings
 export type CoreHubKeepaliveOptions = Readonly<{
   api?: Pick<CoreHubPipelinesApi, 'touchSession'>;
@@ -51,6 +55,7 @@ const startCoreHubKeepalive = (
   const intervalMs = options.intervalMs ?? keepaliveIntervalMs();
   const logger = options.logger ?? getLogger();
   const cell = new Map<'running', boolean>([['running', false]]);
+  const renewals = new Map<'inARow', number>([['inARow', 0]]);
 
   const tick = async (): Promise<void> => {
     if (cell.get('running')) {
@@ -58,7 +63,11 @@ const startCoreHubKeepalive = (
     }
     cell.set('running', true);
     try {
-      const outcome = await api.touchSession();
+      const inARow = renewals.get('inARow') ?? 0;
+      const outcome = await api.touchSession({
+        renew: inARow < MAX_RENEWALS_IN_A_ROW,
+      });
+      renewals.set('inARow', outcome === 'renewed' ? inARow + 1 : 0);
       if (outcome === 'renewed') {
         logger.info(
           '[corehub-keepalive] Core Hub refused the module token: new token received',
@@ -66,6 +75,11 @@ const startCoreHubKeepalive = (
       } else if (outcome === 'not-renewed') {
         logger.warn(
           '[corehub-keepalive] Core Hub refused the module token and gave no new one yet; trying again at the next check',
+        );
+      } else if (outcome === 'refused') {
+        // Back to 0 above: the next check may renew again
+        logger.warn(
+          `[corehub-keepalive] Core Hub refused ${MAX_RENEWALS_IN_A_ROW} new module tokens in a row; not renewing at this check`,
         );
       }
     } catch (error) {

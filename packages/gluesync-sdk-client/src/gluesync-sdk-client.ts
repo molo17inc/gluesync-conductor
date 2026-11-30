@@ -43,6 +43,11 @@ export class GluesyncSDKClient {
 
   private _renewal: Promise<string | null> | null = null;
 
+  // How long a renewal waits after closing the old connection: CoreHub removes
+  // a module by tag, address and port when its socket closes, so a close it
+  // handles after the new handshake would drop the new connection
+  private static readonly RENEW_SETTLE_MS = 2000;
+
   /**
    * Constructor - private to enforce singleton pattern
    * @param logger Optional logger instance (defaults to console)
@@ -486,6 +491,9 @@ export class GluesyncSDKClient {
     } catch (error) {
       this._log('warn', `Closing the old CoreHub connection: ${error}`);
     }
+    await new Promise(resolve => {
+      setTimeout(resolve, GluesyncSDKClient.RENEW_SETTLE_MS).unref();
+    });
 
     const fresh = this._createClient({
       ...this._clientOptions,
@@ -498,6 +506,13 @@ export class GluesyncSDKClient {
     // left unhandled
     const connecting = (fresh.connect() as Promise<unknown>).then(
       token => {
+        // A later renewal replaced this client: its token is not ours
+        if (this._client !== fresh) {
+          fresh.removeAllListeners();
+          fresh.on('error', () => undefined);
+          fresh.disconnect().catch(() => undefined);
+          return null;
+        }
         if (typeof token === 'string' && token !== '') {
           this._token = token;
           this._isInitialized = true;

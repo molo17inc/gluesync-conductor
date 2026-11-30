@@ -323,6 +323,29 @@ describe('coreHubPipelinesApi', () => {
     assert.equal(requests[1].headers.Authorization, 'Bearer renewed-elsewhere');
   });
 
+  it('no token at all (a connection already under way) starts no second renewal', async () => {
+    const { create, requests } = load({ 'GET /pipelines': expired });
+    const cell = new Map<string, string | null>([['token', 'module-jwt']]);
+    const renewals: string[] = [];
+    const api = create({
+      ...connected,
+      token: () => cell.get('token') ?? null,
+      renewToken: async () => {
+        renewals.push('renew');
+        return null;
+      },
+    });
+
+    const listing = api.listPipelines().catch((e: unknown) => e);
+    // A renewal that timed out left the token empty while it still connects
+    cell.set('token', null);
+    const error = await listing;
+
+    assert.ok(error instanceof CoreHubUnreachableError);
+    assert.equal(renewals.length, 0);
+    assert.equal(requests.length, 1);
+  });
+
   it('no new token in time is CoreHubUnreachableError: the update waits for Core Hub', async () => {
     const { create, requests } = load({ 'GET /pipelines': expired });
     const { options } = sdk(null);
@@ -407,6 +430,27 @@ describe('coreHubPipelinesApi', () => {
 
       assert.equal(await create(options).touchSession(), 'renewed');
       assert.equal(renewals.length, 1);
+    });
+
+    it("a 401 without Core Hub's refusal text (a proxy in front of it) is not a dead token", async () => {
+      const { create } = load({
+        'GET /system/conditions': { status: 401, data: 'Unauthorized' },
+      });
+      const { options, renewals } = sdk('fresh-jwt');
+
+      assert.equal(await create(options).touchSession(), 'alive');
+      assert.equal(renewals.length, 0);
+    });
+
+    it('renew: false reports a refused token without renewing it', async () => {
+      const { create } = load({ 'GET /system/conditions': expired });
+      const { options, renewals } = sdk('fresh-jwt');
+
+      assert.equal(
+        await create(options).touchSession({ renew: false }),
+        'refused',
+      );
+      assert.equal(renewals.length, 0);
     });
 
     it('a refused token with no new one in time: not-renewed', async () => {

@@ -67,6 +67,13 @@ const upstreamText = (data: unknown): string => {
     .join(' - ');
 };
 
+// Only Core Hub's own authentication refusal means the token is dead: a 401
+// from something else (a proxy in front of it) must not start a renewal at
+// every keepalive tick
+const refusedByCoreHub = (error: unknown): boolean =>
+  axios.isAxiosError(error) &&
+  upstreamText(error.response?.data).startsWith(TOKEN_REFUSED_TEXT);
+
 const asApiError = (what: string, error: unknown): Error => {
   if (error instanceof CoreHubUnreachableError) {
     return error;
@@ -158,10 +165,12 @@ const createCoreHubPipelinesApi = (
   };
 
   // A token for the request refused with `rejected`: the current one when
-  // another request already renewed it, a new one otherwise
+  // another request already renewed it, a new one when `rejected` is still
+  // the current one. No token at all means a connection is already under way
+  // (a renewal that timed out, the SDK reconnecting): no second one is started.
   const tokenAfter401 = async (rejected: string): Promise<string | null> => {
     const current = token();
-    if (current && current !== rejected) {
+    if (current !== rejected) {
       return current;
     }
     return renewToken();
@@ -209,7 +218,7 @@ const createCoreHubPipelinesApi = (
       return false;
     } catch (error) {
       if (isUnauthorized(error)) {
-        return true;
+        return refusedByCoreHub(error);
       }
       if (!isNotFound(error)) {
         throw error;
@@ -219,10 +228,8 @@ const createCoreHubPipelinesApi = (
       await send('get', `${base}${SESSION_FALLBACK_PATH}`, jwt, readTimeout);
       return false;
     } catch (error) {
-      if (axios.isAxiosError(error) && isUnauthorized(error)) {
-        return upstreamText(error.response?.data).startsWith(
-          TOKEN_REFUSED_TEXT,
-        );
+      if (isUnauthorized(error)) {
+        return refusedByCoreHub(error);
       }
       throw error;
     }
@@ -271,12 +278,15 @@ const createCoreHubPipelinesApi = (
         commandTimeout,
       );
     },
-    touchSession: async () => {
+    touchSession: async ({ renew = true } = {}) => {
       const what = 'keeping the Core Hub session alive';
       try {
         const { url: base, jwt } = target('');
         if (!(await tokenRefused(base, jwt))) {
           return 'alive';
+        }
+        if (!renew) {
+          return 'refused';
         }
         return (await tokenAfter401(jwt)) ? 'renewed' : 'not-renewed';
       } catch (error) {
