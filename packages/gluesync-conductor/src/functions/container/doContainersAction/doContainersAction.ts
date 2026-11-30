@@ -32,6 +32,11 @@ import pinRunningImages from '../../../helpers/pinRunningImages/pinRunningImages
 import { PinnedImage } from '../../../helpers/pinRunningImages/pinRunningImages.model';
 import migrationWithUpdate from './migrationWithUpdate/migrationWithUpdate';
 import updateNormalBulk from './handleUpdate/updateNormalBulk';
+import {
+  beginUpdate,
+  endUpdate,
+  setUpdateStep,
+} from '../../../helpers/updateProgress/updateProgress';
 import { migrationNeeded } from '../../../helpers/migrationNeeded/migrationNeeded';
 import handleGrafanaEmbeddedDashboard from '../../../helpers/handleGrafanaEmbeddedDashboard/handleGrafanaEmbeddedDashboard';
 import { HandleGrafanaEmbeddedDashboardResult } from '../../../helpers/handleGrafanaEmbeddedDashboard/handleGrafanaEmbeddedDashboard.model';
@@ -645,6 +650,8 @@ const performUpdate = async (
 
   req.log.debug(`Container action update: ${JSON.stringify(results)}`);
 
+  setUpdateStep('Finishing');
+
   const grafanaItems = await recreateGrafanaIfEmbedded(req, orchestrator);
   const proxyItems = await healProxyErrorPagesAfterUpdate(req, orchestrator);
   const courierItems = await healCourierInboundAfterUpdate(req, orchestrator);
@@ -1010,6 +1017,8 @@ const perform = async (req: Readonly<Request>): Promise<Outcome> => {
     }
 
     if (containerAction === 'update') {
+      // Followed by the UI through GET /containers (data.update) while it runs
+      beginUpdate(requestIds);
       // Core Hub on Windows: this Conductor restarts to reach the new Core
       // Hub, once the update is done and has replied, whatever its outcome
       try {
@@ -1020,6 +1029,7 @@ const perform = async (req: Readonly<Request>): Promise<Outcome> => {
           orchestrator,
         );
       } finally {
+        endUpdate();
         if (takeConductorRestart()) {
           rebootConductorAfterReply(
             req,
