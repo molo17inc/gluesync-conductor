@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { afterEach, describe, it } from 'node:test';
+import { afterEach, describe, it, mock } from 'node:test';
 
 import type { SessionTouch } from '../pipelineMaintenance/coreHubPipelinesApi.model';
 import {
@@ -125,24 +125,36 @@ describe('coreHubKeepalive', () => {
   });
 
   it('ticks on its own every interval until stopped', async () => {
-    const { api, calls } = apiAnswering();
-    const keepalive = startCoreHubKeepalive({
-      api,
-      logger: recorder().logger,
-      intervalMs: 10,
-    });
+    // Mocked timers: real ones made this flaky under the full suite's load
+    mock.timers.enable({ apis: ['setInterval'] });
+    try {
+      const { api, calls } = apiAnswering();
+      const keepalive = startCoreHubKeepalive({
+        api,
+        logger: recorder().logger,
+        intervalMs: 1000,
+      });
+      const settle = () =>
+        new Promise(resolve => {
+          setImmediate(resolve);
+        });
 
-    await new Promise(resolve => {
-      setTimeout(resolve, 60);
-    });
-    keepalive.stop();
-    const seen = calls.length;
-    await new Promise(resolve => {
-      setTimeout(resolve, 40);
-    });
+      mock.timers.tick(999);
+      await settle();
+      assert.equal(calls.length, 0, 'nothing before the first interval');
+      mock.timers.tick(1);
+      await settle();
+      mock.timers.tick(1000);
+      await settle();
+      assert.equal(calls.length, 2, 'one tick per interval');
 
-    assert.ok(seen >= 2, `ticked ${seen} times in 60 ms`);
-    assert.equal(calls.length, seen, 'no tick after stop()');
+      keepalive.stop();
+      mock.timers.tick(5000);
+      await settle();
+      assert.equal(calls.length, 2, 'no tick after stop()');
+    } finally {
+      mock.timers.reset();
+    }
   });
 
   it('COREHUB_KEEPALIVE_INTERVAL_SECONDS sets the interval, 0 turns it off, garbage keeps the default', () => {
