@@ -20,6 +20,7 @@ import {
 
 const READ_TIMEOUT_MS = 15_000;
 const COMMAND_TIMEOUT_MS = 10 * 60 * 1000;
+const RENEW_TIMEOUT_MS = 30_000;
 
 const sdkToken = (): string | null => {
   try {
@@ -28,6 +29,31 @@ const sdkToken = (): string | null => {
     return null;
   }
 };
+
+const sdkRenewToken = async (): Promise<string | null> => {
+  try {
+    return await getGluesyncSdkClient(getLogger()).renewToken(RENEW_TIMEOUT_MS);
+  } catch {
+    return null;
+  }
+};
+
+const isUnauthorized = (error: unknown): boolean =>
+  axios.isAxiosError(error) && error.response?.status === 401;
+
+const isNotFound = (error: unknown): boolean =>
+  axios.isAxiosError(error) && error.response?.status === 404;
+
+// What Core Hub's authentication answers a token it does not accept
+// (GluesyncJwtAuthentication.kt). /authentication/me also answers 401 to a
+// module whose token passed, because no user has the module's tag as name.
+const TOKEN_REFUSED_TEXT = 'Invalid authorization token';
+
+// In-memory, open to every role, no log line (SystemRoutes.kt, Core Hub
+// 2.3.2 and later); an older Core Hub answers 404 and /authentication/me is
+// used instead
+const SESSION_PATH = '/system/conditions';
+const SESSION_FALLBACK_PATH = '/authentication/me';
 
 const upstreamText = (data: unknown): string => {
   if (typeof data === 'string') {
@@ -40,6 +66,13 @@ const upstreamText = (data: unknown): string => {
     .filter(part => typeof part === 'string' && part !== '')
     .join(' - ');
 };
+
+// Only Core Hub's own authentication refusal means the token is dead: a 401
+// from something else (a proxy in front of it) must not start a renewal at
+// every keepalive tick
+const refusedByCoreHub = (error: unknown): boolean =>
+  axios.isAxiosError(error) &&
+  upstreamText(error.response?.data).startsWith(TOKEN_REFUSED_TEXT);
 
 const asApiError = (what: string, error: unknown): Error => {
   if (error instanceof CoreHubUnreachableError) {
@@ -84,12 +117,18 @@ const isActive = (raw: unknown): boolean => {
  * `PipelinesRoutes.kt` and `SyncCommandRoutes.kt`, mounted under `/pipelines`).
  * The Conductor authenticates with the token Core Hub gave it in the module
  * handshake (role EXTERNAL_MODULE, which may start and stop replication).
+ *
+ * Core Hub ends that session once it goes unused for its session duration (72
+ * hours by default) while the module WebSocket stays up, so an update days
+ * after the last handshake gets 401. On a 401 the Conductor gets a new token
+ * with a new handshake and sends the request once more, as Chronos does.
  */
 const createCoreHubPipelinesApi = (
   options: CoreHubPipelinesApiOptions = {},
 ): CoreHubPipelinesApi => {
   const baseUrl = options.baseUrl ?? resolveCoreHubUrl;
   const token = options.token ?? sdkToken;
+  const renewToken = options.renewToken ?? sdkRenewToken;
   const verifySsl = options.verifySsl ?? shouldVerifySsl();
   const client: AxiosInstance = axios.create({
     httpsAgent: verifySsl
@@ -108,10 +147,33 @@ const createCoreHubPipelinesApi = (
         'the Conductor is not connected to Core Hub (no module token)',
       );
     }
-    return {
-      url: `${stripTrailingSlashes(base)}${path}`,
-      headers: { Authorization: `Bearer ${jwt}` },
-    };
+    return { url: `${stripTrailingSlashes(base)}${path}`, jwt };
+  };
+
+  const send = async (
+    method: 'get' | 'post',
+    url: string,
+    jwt: string,
+    timeout: number,
+  ): Promise<unknown> => {
+    const headers = { Authorization: `Bearer ${jwt}` };
+    const response =
+      method === 'get'
+        ? await client.get(url, { headers, timeout })
+        : await client.post(url, undefined, { headers, timeout });
+    return response.data;
+  };
+
+  // A token for the request refused with `rejected`: the current one when
+  // another request already renewed it, a new one when `rejected` is still
+  // the current one. No token at all means a connection is already under way
+  // (a renewal that timed out, the SDK reconnecting): no second one is started.
+  const tokenAfter401 = async (rejected: string): Promise<string | null> => {
+    const current = token();
+    if (current !== rejected) {
+      return current;
+    }
+    return renewToken();
   };
 
   const call = async <T>(
@@ -121,12 +183,24 @@ const createCoreHubPipelinesApi = (
     timeout: number,
   ): Promise<T> => {
     try {
-      const { url, headers } = target(path);
-      const response =
-        method === 'get'
-          ? await client.get(url, { headers, timeout })
-          : await client.post(url, undefined, { headers, timeout });
-      return response.data as T;
+      const { url, jwt } = target(path);
+      try {
+        return (await send(method, url, jwt, timeout)) as T;
+      } catch (error) {
+        if (!isUnauthorized(error)) {
+          throw error;
+        }
+        getLogger().warn(
+          `[pipeline-maintenance] ${what}: Core Hub refused the module token, getting a new one`,
+        );
+        const fresh = await tokenAfter401(jwt);
+        if (!fresh) {
+          throw new CoreHubUnreachableError(
+            `${what}: Core Hub refused the module token and gave no new one yet`,
+          );
+        }
+        return (await send(method, url, fresh, timeout)) as T;
+      }
     } catch (error) {
       throw asApiError(what, error);
     }
@@ -135,6 +209,31 @@ const createCoreHubPipelinesApi = (
   const id = encodeURIComponent;
   const readTimeout = options.timeoutMs ?? READ_TIMEOUT_MS;
   const commandTimeout = options.commandTimeoutMs ?? COMMAND_TIMEOUT_MS;
+
+  // Whether Core Hub refused `jwt` itself. Any authenticated call extends the
+  // session behind it, whatever the route then answers.
+  const tokenRefused = async (base: string, jwt: string): Promise<boolean> => {
+    try {
+      await send('get', `${base}${SESSION_PATH}`, jwt, readTimeout);
+      return false;
+    } catch (error) {
+      if (isUnauthorized(error)) {
+        return refusedByCoreHub(error);
+      }
+      if (!isNotFound(error)) {
+        throw error;
+      }
+    }
+    try {
+      await send('get', `${base}${SESSION_FALLBACK_PATH}`, jwt, readTimeout);
+      return false;
+    } catch (error) {
+      if (isUnauthorized(error)) {
+        return refusedByCoreHub(error);
+      }
+      throw error;
+    }
+  };
 
   return {
     listPipelines: async () => {
@@ -178,6 +277,21 @@ const createCoreHubPipelinesApi = (
         `/pipelines/${id(pipelineId)}/commands/maintenance/exit`,
         commandTimeout,
       );
+    },
+    touchSession: async ({ renew = true } = {}) => {
+      const what = 'keeping the Core Hub session alive';
+      try {
+        const { url: base, jwt } = target('');
+        if (!(await tokenRefused(base, jwt))) {
+          return 'alive';
+        }
+        if (!renew) {
+          return 'refused';
+        }
+        return (await tokenAfter401(jwt)) ? 'renewed' : 'not-renewed';
+      } catch (error) {
+        throw asApiError(what, error);
+      }
     },
   };
 };
