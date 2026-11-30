@@ -42,6 +42,7 @@ import upAdoptedServices from './helpers/upAdoptedServices/upAdoptedServices';
 import healProxyErrorPages from './helpers/healProxyErrorPages/healProxyErrorPages';
 import watchProxyStartEvents from './helpers/healProxyErrorPages/watchProxyStartEvents';
 import reconcileRunningImages from './helpers/composeFile/reconcileRunningImages/reconcileRunningImages';
+import healChronosScrape from './helpers/healChronosScrape/healChronosScrape';
 import runStartupHeals from './helpers/startupHeals/runStartupHeals';
 import healCourierInbound from './helpers/healCourierInbound/healCourierInbound';
 import healMonitoringGate from './helpers/healMonitoringGate/healMonitoringGate';
@@ -248,6 +249,15 @@ const prepareForOrchestrator = async (
     );
   } else {
     await healComposeAtStartup(docker, logger);
+    // The Chronos dashboard of the molo17/grafana image needs Prometheus to
+    // scrape Chronos, and kits installed before Chronos had /metrics do not.
+    // Outside the startup gate and not awaited: it changes neither the
+    // compose file nor a service definition (only prometheus.yml, then a
+    // Prometheus restart), and probing Chronos must not keep an update the
+    // user starts waiting on the startup checks.
+    runStartupStep('chronos scrape', healChronosScrape, undefined).catch(
+      () => undefined,
+    );
   }
 };
 
