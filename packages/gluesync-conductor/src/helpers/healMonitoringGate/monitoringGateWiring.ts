@@ -49,7 +49,7 @@ export const routerFor = (
   path: string,
 ): string | undefined =>
   Object.entries(labels)
-    .map(([key, value]) => [key.match(ROUTER_RULE)?.[1], value] as const)
+    .map(([key, value]) => [ROUTER_RULE.exec(key)?.[1], value] as const)
     .find(
       ([router, rule]) => router !== undefined && servesPath(rule, path),
     )?.[0];
