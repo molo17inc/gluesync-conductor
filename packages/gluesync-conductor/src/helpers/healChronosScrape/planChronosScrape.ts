@@ -152,13 +152,72 @@ const planChronosScrape = (
   const end = last.range[1];
   const before = trimTrailingBlanks(prometheusYml.slice(0, end));
   const after = prometheusYml.slice(end);
-  const separator = before.endsWith('\n') ? '' : eol;
+  // The last item's range usually ends past its own line break. When it does
+  // not, that line break is the one right after it: taken over, not doubled.
+  // Any blank line after the last item stays where it is.
+  const ownLineBreak = before.endsWith('\n')
+    ? ''
+    : (/^\r?\n/.exec(after)?.[0] ?? '');
+  const separator = before.endsWith('\n') ? '' : ownLineBreak || eol;
 
   return {
     action: 'add',
     target,
-    text: `${before}${separator}${jobBlock(indent, target, eol)}${eol}${after.replace(/^\r?\n/, '')}`,
+    text: `${before}${separator}${jobBlock(indent, target, eol)}${eol}${after.slice(ownLineBreak.length)}`,
   };
+};
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * Why the planned prometheus.yml must not be written, or undefined when it
+ * may: it parses, and it is the previous file with one more scrape job at the
+ * end of scrape_configs, the `gluesync-chronos` one.
+ */
+export const checkPlannedScrape = (
+  previous: string,
+  planned: string,
+): string | undefined => {
+  const was = parseYamlMapping(previous);
+  const now = parseYamlMapping(planned);
+
+  if (typeof now === 'string') {
+    return `is ${now}`;
+  }
+
+  if (typeof was === 'string') {
+    return `replaces a file that is ${was}`;
+  }
+
+  const wasJson: unknown = was.toJSON();
+  const nowJson: unknown = now.toJSON();
+
+  if (
+    !isRecord(wasJson) ||
+    !isRecord(nowJson) ||
+    !Array.isArray(wasJson.scrape_configs) ||
+    !Array.isArray(nowJson.scrape_configs)
+  ) {
+    return 'has no scrape_configs list';
+  }
+
+  const wasJobs: ReadonlyArray<unknown> = wasJson.scrape_configs;
+  const nowJobs: ReadonlyArray<unknown> = nowJson.scrape_configs;
+
+  const added: unknown = nowJobs.at(-1);
+  const keepsJobs =
+    nowJobs.length === wasJobs.length + 1 &&
+    JSON.stringify(nowJobs.slice(0, -1)) === JSON.stringify(wasJobs);
+
+  if (!keepsJobs || !isRecord(added) || added.job_name !== CHRONOS_JOB_NAME) {
+    return `does not keep the previous scrape jobs and add ${CHRONOS_JOB_NAME} after them`;
+  }
+
+  return JSON.stringify({ ...nowJson, scrape_configs: wasJobs }) ===
+    JSON.stringify(wasJson)
+    ? undefined
+    : 'changes more than scrape_configs';
 };
 
 export default planChronosScrape;

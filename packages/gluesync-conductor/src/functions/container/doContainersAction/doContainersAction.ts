@@ -42,7 +42,11 @@ import handleGrafanaEmbeddedDashboard from '../../../helpers/handleGrafanaEmbedd
 import { HandleGrafanaEmbeddedDashboardResult } from '../../../helpers/handleGrafanaEmbeddedDashboard/handleGrafanaEmbeddedDashboard.model';
 import healProxyErrorPages from '../../../helpers/healProxyErrorPages/healProxyErrorPages';
 import { findProxyServiceName } from '../../../helpers/healTraefikConf/healTraefikConf';
-import healChronosScrape from '../../../helpers/healChronosScrape/healChronosScrape';
+import healChronosScrape, {
+  CHRONOS_PROBE_ATTEMPTS,
+  CHRONOS_PROBE_DELAY_MS,
+  HealChronosScrapeOutcome,
+} from '../../../helpers/healChronosScrape/healChronosScrape';
 import healCourierInbound from '../../../helpers/healCourierInbound/healCourierInbound';
 import { getLogger } from '../../../utils/logger';
 import describeFailure from '../../../helpers/describeFailure/describeFailure';
@@ -50,6 +54,7 @@ import buildDiagnosis from '../../../diagnosis/buildDiagnosis';
 import buildLocalErrorReply from '../../../diagnosis/buildLocalErrorReply';
 import buildOutboundErrorReply from '../../../diagnosis/buildOutboundErrorReply';
 import createActionGate from '../../../helpers/actionGate/actionGate';
+import enterWhenFree from '../../../helpers/actionGate/enterWhenFree';
 import { ActionOutcome } from '../../../helpers/actionGate/actionGate.model';
 import { RawComposeFile } from '../../../models/composeFile.model';
 import { ReleaseChannelTypes } from '../../../models/conductor.model';
@@ -141,6 +146,47 @@ export const enterContainerAction = (
   key: Readonly<{ action: string; ids: ReadonlyArray<string> }>,
   perform: () => Promise<Outcome>,
 ) => gate.enter(key, perform);
+
+/**
+ * Runs `perform` as a container action of its own, `action` with no ids,
+ * waiting for the lock when another action holds it, and returns its value.
+ */
+export const runAsContainerActionWhenFree = async <T>(
+  action: string,
+  perform: () => Promise<T>,
+): Promise<T> => {
+  const settled = new Map<'result', PromiseSettledResult<T>>();
+
+  await enterWhenFree(enterContainerAction, { action, ids: [] }, async () => {
+    // Started on the next tick: the gate records the action only once this returns
+    const [result] = await Promise.allSettled([
+      Promise.resolve().then(perform),
+    ]);
+    settled.set('result', result);
+    return ok({ success: true, data: { containers: [] } });
+  });
+
+  const result = settled.get('result');
+
+  if (result?.status === 'fulfilled') {
+    return result.value;
+  }
+
+  throw result?.reason ?? new Error(`${action} did not run`);
+};
+
+/**
+ * The Chronos scrape heal on its own (startup, or after an update's reply):
+ * Chronos is probed outside the lock, the change of prometheus.yml and the
+ * Prometheus restart wait for it.
+ */
+export const healChronosScrapeWhenFree = (
+  attempts?: number,
+): Promise<HealChronosScrapeOutcome> =>
+  healChronosScrape(
+    perform => runAsContainerActionWhenFree('chronos-scrape', perform),
+    attempts,
+  );
 
 // One reply item per settled action, in the order the ids were given.
 const toItems = (
@@ -389,7 +435,10 @@ const COREHUB_RECREATE_MESSAGE: Readonly<Record<string, string>> = {
     'Core Hub still lacks the Courier route labels after a recreate; not tried again yet.',
 };
 
-// An update can bring a Chronos that serves /metrics: make Prometheus scrape it
+// An update can bring a Chronos that serves /metrics: make Prometheus scrape it.
+// One try here, under the update's own lock, so the reply waits no longer than
+// for a single probe. A Chronos the update just recreated may not answer yet:
+// the other tries run after the reply, each change under the lock again.
 const healChronosScrapeAfterUpdate = async (
   orchestrator: Readonly<Orchestrator>,
 ): Promise<ReadonlyArray<DoContainersActionItem>> => {
@@ -397,7 +446,15 @@ const healChronosScrapeAfterUpdate = async (
     return [];
   }
 
-  const outcome = await healChronosScrape();
+  const outcome = await healChronosScrape(perform => perform(), 1);
+
+  if (outcome.action === 'no-metrics') {
+    setTimeout(() => {
+      healChronosScrapeWhenFree(CHRONOS_PROBE_ATTEMPTS - 1).catch(
+        () => undefined,
+      );
+    }, CHRONOS_PROBE_DELAY_MS).unref();
+  }
 
   return outcome.action === 'add' && outcome.prometheus
     ? [

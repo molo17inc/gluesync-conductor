@@ -42,7 +42,6 @@ import upAdoptedServices from './helpers/upAdoptedServices/upAdoptedServices';
 import healProxyErrorPages from './helpers/healProxyErrorPages/healProxyErrorPages';
 import watchProxyStartEvents from './helpers/healProxyErrorPages/watchProxyStartEvents';
 import reconcileRunningImages from './helpers/composeFile/reconcileRunningImages/reconcileRunningImages';
-import healChronosScrape from './helpers/healChronosScrape/healChronosScrape';
 import runStartupHeals from './helpers/startupHeals/runStartupHeals';
 import healCourierInbound from './helpers/healCourierInbound/healCourierInbound';
 import { takeConductorRestart } from './helpers/conductorRestartAfterUpdate/conductorRestartAfterUpdate';
@@ -50,6 +49,7 @@ import { findProxyServiceName } from './helpers/healTraefikConf/healTraefikConf'
 import { readComposeFile } from './helpers/composeFile/readComposeFile/readComposeFile';
 import {
   enterContainerAction,
+  healChronosScrapeWhenFree,
   isContainerActionRunning,
 } from './functions/container/doContainersAction/doContainersAction';
 import awaitDecidedOrchestrator from './helpers/orchestrator/awaitDecidedOrchestrator/awaitDecidedOrchestrator';
@@ -241,13 +241,15 @@ const prepareForOrchestrator = async (
     await healComposeAtStartup(docker, logger);
     // The Chronos dashboard of the molo17/grafana image needs Prometheus to
     // scrape Chronos, and kits installed before Chronos had /metrics do not.
-    // Outside the startup gate and not awaited: it changes neither the
-    // compose file nor a service definition (only prometheus.yml, then a
-    // Prometheus restart), and probing Chronos must not keep an update the
-    // user starts waiting on the startup checks.
-    runStartupStep('chronos scrape', healChronosScrape, undefined).catch(
-      () => undefined,
-    );
+    // Not awaited and after the startup gate: Chronos, just started, may take
+    // a few tries to answer, and probing it must not keep an update the user
+    // starts waiting. The change of prometheus.yml and the Prometheus restart
+    // take the container-action lock, so they never overlap an update.
+    runStartupStep(
+      'chronos scrape',
+      () => healChronosScrapeWhenFree(),
+      undefined,
+    ).catch(() => undefined);
   }
 };
 

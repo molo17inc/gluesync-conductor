@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { afterEach, describe, it } from 'node:test';
+import { afterEach, describe, it, mock } from 'node:test';
 import { AxiosError } from 'axios';
 
 import { ComposeFileCorruptError } from '../../../helpers/composeFile/ensureValidCompose/composeFile.errors';
@@ -55,6 +55,17 @@ type Options = {
   availableBytes?: number;
   // Compose unless told otherwise; `null` is "Docker not answering"
   orchestrator?: unknown;
+  // What the Chronos scrape heal returns, one per call
+  chronosScrape?: Array<{
+    action: string;
+    reason: string;
+    prometheus?: string;
+  }>;
+};
+
+type ChronosScrapeCall = {
+  attempts?: number;
+  exclusive: (perform: () => Promise<unknown>) => Promise<unknown>;
 };
 
 const ENV_KEYS = ['IS_WINDOWS', 'HELPER_IMAGE_BASE', 'CORE_HUB_NAME'];
@@ -104,6 +115,7 @@ const load = (options: Options = {}) => {
     pinned: 0,
     order: [] as string[],
     proxyHeals: [] as unknown[],
+    chronosScrape: [] as ChronosScrapeCall[],
   };
   const log =
     (level: string) =>
@@ -126,6 +138,11 @@ const load = (options: Options = {}) => {
       key: { action: string; ids: readonly string[] },
       perform: () => Promise<{ statusCode: number; body: unknown }>,
     ) => { kind: string; outcome: Promise<unknown> };
+    runAsContainerActionWhenFree: (
+      action: string,
+      perform: () => Promise<unknown>,
+    ) => Promise<unknown>;
+    isContainerActionRunning: () => boolean;
   }>(here('./doContainersAction'), {
     [helper('dockerode/createActions/createActions')]: {
       default: (...args: unknown[]) => {
@@ -135,6 +152,22 @@ const load = (options: Options = {}) => {
           update: actions.update ?? (async () => 'updated'),
           restart: actions.restart ?? (async () => 'restarted'),
         };
+      },
+    },
+    [helper('healChronosScrape/healChronosScrape')]: {
+      CHRONOS_PROBE_ATTEMPTS: 6,
+      CHRONOS_PROBE_DELAY_MS: 5000,
+      default: async (
+        exclusive: ChronosScrapeCall['exclusive'],
+        attempts?: number,
+      ) => {
+        calls.chronosScrape.push({ exclusive, attempts });
+        return (
+          options.chronosScrape?.shift() ?? {
+            action: 'none',
+            reason: 'stubbed',
+          }
+        );
       },
     },
     [helper('healProxyErrorPages/healProxyErrorPages')]: {
@@ -314,6 +347,8 @@ const load = (options: Options = {}) => {
     handler: subject.default,
     calls,
     enter: subject.enterContainerAction,
+    whenFree: subject.runAsContainerActionWhenFree,
+    isRunning: subject.isContainerActionRunning,
   };
 };
 
@@ -605,6 +640,64 @@ describe('doContainersAction action gate', () => {
   });
 });
 
+describe('doContainersAction runAsContainerActionWhenFree', () => {
+  it('runs the work under the container-action lock and returns its value', async () => {
+    const loaded = load();
+    const value = await loaded.whenFree('chronos-scrape', async () =>
+      loaded.isRunning(),
+    );
+
+    assert.equal(value, true);
+    assert.equal(loaded.isRunning(), false);
+  });
+
+  it('waits for a running action before it runs the work', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      const loaded = load();
+      const order: string[] = [];
+      const held = { release: () => {} };
+      const running = loaded.enter(
+        { action: 'update', ids: [] },
+        () =>
+          new Promise(resolve => {
+            held.release = () => {
+              order.push('update done');
+              resolve({ statusCode: 200, body: {} });
+            };
+          }),
+      );
+      const waiting = loaded.whenFree('chronos-scrape', async () => {
+        order.push('work');
+        return 'done';
+      });
+
+      await new Promise(setImmediate);
+      assert.deepEqual(order, []);
+      held.release();
+      await running.outcome;
+      mock.timers.tick(1000);
+
+      assert.equal(await waiting, 'done');
+      assert.deepEqual(order, ['update done', 'work']);
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  it('rethrows what the work throws and lets the lock go', async () => {
+    const loaded = load();
+
+    await assert.rejects(
+      loaded.whenFree('chronos-scrape', async () => {
+        throw new Error('boom');
+      }),
+      /boom/,
+    );
+    assert.equal(loaded.isRunning(), false);
+  });
+});
+
 describe('doContainersAction restart', () => {
   it('restarts the whole stack on Linux once the reply has gone out', async () => {
     const loaded = load();
@@ -874,6 +967,61 @@ describe('doContainersAction update', () => {
     assert.deepEqual(composeForBulk, {
       services: { 'gluesync-core-hub': { image: 'molo17/core:2.3.2.1' } },
     });
+  });
+
+  it('makes Prometheus scrape Chronos with one try under the update, and says so', async () => {
+    const loaded = load({
+      chronosScrape: [
+        {
+          action: 'add',
+          reason: 'scraping gluesync-chronos:1717',
+          prometheus: 'prometheus',
+        },
+      ],
+    });
+    const reply = await run(loaded, { action: 'update', ids: [] });
+
+    assert.equal(loaded.calls.chronosScrape.length, 1);
+    const [inline] = loaded.calls.chronosScrape;
+    assert.equal(inline.attempts, 1);
+    // The update holds the lock already: the change runs right away
+    assert.equal(await inline.exclusive(async () => 'ran'), 'ran');
+    assert.deepEqual(
+      body(reply).data.containers.find(
+        (c: { id: string }) => c.id === 'prometheus',
+      ),
+      {
+        id: 'prometheus',
+        status: 'OK',
+        message:
+          'Prometheus now scrapes Chronos metrics (scraping gluesync-chronos:1717).',
+      },
+    );
+  });
+
+  it('tries Chronos again after the reply, under the lock, when it did not answer yet', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      const loaded = load({
+        chronosScrape: [
+          { action: 'no-metrics', reason: 'gluesync-chronos does not serve' },
+        ],
+      });
+      const reply = await run(loaded, { action: 'update', ids: [] });
+
+      assert.equal(reply.statusCode, 200);
+      assert.equal(loaded.calls.chronosScrape.length, 1);
+
+      mock.timers.tick(5000);
+      await new Promise(setImmediate);
+
+      assert.equal(loaded.calls.chronosScrape.length, 2);
+      const later = loaded.calls.chronosScrape[1];
+      assert.equal(later.attempts, 5);
+      assert.equal(await later.exclusive(async () => loaded.isRunning()), true);
+    } finally {
+      mock.timers.reset();
+    }
   });
 
   it('wires the error pages of the new proxy image before the update recreates the proxy, not after', async () => {
