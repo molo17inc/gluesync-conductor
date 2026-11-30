@@ -49,6 +49,7 @@ import { findProxyServiceName } from './helpers/healTraefikConf/healTraefikConf'
 import { readComposeFile } from './helpers/composeFile/readComposeFile/readComposeFile';
 import {
   enterContainerAction,
+  healChronosScrapeWhenFree,
   isContainerActionRunning,
 } from './functions/container/doContainersAction/doContainersAction';
 import awaitDecidedOrchestrator from './helpers/orchestrator/awaitDecidedOrchestrator/awaitDecidedOrchestrator';
@@ -238,6 +239,17 @@ const prepareForOrchestrator = async (
     );
   } else {
     await healComposeAtStartup(docker, logger);
+    // The Chronos dashboard of the molo17/grafana image needs Prometheus to
+    // scrape Chronos, and kits installed before Chronos had /metrics do not.
+    // Not awaited and after the startup gate: Chronos, just started, may take
+    // a few tries to answer, and probing it must not keep an update the user
+    // starts waiting. The change of prometheus.yml and the Prometheus restart
+    // take the container-action lock, so they never overlap an update.
+    runStartupStep(
+      'chronos scrape',
+      () => healChronosScrapeWhenFree(),
+      undefined,
+    ).catch(() => undefined);
   }
 };
 
