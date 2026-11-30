@@ -44,6 +44,7 @@ import watchProxyStartEvents from './helpers/healProxyErrorPages/watchProxyStart
 import reconcileRunningImages from './helpers/composeFile/reconcileRunningImages/reconcileRunningImages';
 import runStartupHeals from './helpers/startupHeals/runStartupHeals';
 import healCourierInbound from './helpers/healCourierInbound/healCourierInbound';
+import healMonitoringGate from './helpers/healMonitoringGate/healMonitoringGate';
 import { takeConductorRestart } from './helpers/conductorRestartAfterUpdate/conductorRestartAfterUpdate';
 import { findProxyServiceName } from './helpers/healTraefikConf/healTraefikConf';
 import { readComposeFile } from './helpers/composeFile/readComposeFile/readComposeFile';
@@ -158,6 +159,14 @@ const healProxyErrorPagesAtStartup = async (
   await runStartupStep(
     'courier inbound',
     () => healCourierInbound({ reason: 'startup' }),
+    undefined,
+  );
+
+  // Grafana and Prometheus behind a Core Hub session, as the kits ship them:
+  // only what is missing is added
+  await runStartupStep(
+    'monitoring gate',
+    () => healMonitoringGate({ reason: 'startup' }),
     undefined,
   );
 
