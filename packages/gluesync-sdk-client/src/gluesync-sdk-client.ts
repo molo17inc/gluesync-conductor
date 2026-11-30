@@ -504,26 +504,7 @@ export class GluesyncSDKClient {
     this._client = fresh;
     // Settles even after the timeout below: a late failure is logged, never
     // left unhandled
-    const connecting = (fresh.connect() as Promise<unknown>).then(
-      token => {
-        // A later renewal replaced this client: its token is not ours
-        if (this._client !== fresh) {
-          fresh.removeAllListeners();
-          fresh.on('error', () => undefined);
-          fresh.disconnect().catch(() => undefined);
-          return null;
-        }
-        if (typeof token === 'string' && token !== '') {
-          this._token = token;
-          this._isInitialized = true;
-        }
-        return this._token;
-      },
-      error => {
-        this._log('error', `New handshake with CoreHub failed: ${error}`);
-        return null;
-      },
-    );
+    const connecting = this._connectRenewed(fresh, 0);
     const timeout = new Promise<null>(resolve => {
       setTimeout(() => resolve(null), timeoutMs).unref();
     });
@@ -540,15 +521,66 @@ export class GluesyncSDKClient {
   };
 
   /**
-   * Shutdown the Gluesync client
+   * Connect the client a renewal created and take its token. The SDK retries
+   * a connection by itself, except after a license or SSL error: then this
+   * tries again with a backoff (up to 30 s), so the Conductor never stays
+   * without a connection after its old one was closed. Settles once with the
+   * token, or null when a later renewal or shutdown replaced this client.
+   */
+  private readonly _connectRenewed = async (
+    fresh: GluesyncClient,
+    attempt: number,
+  ): Promise<string | null> => {
+    const discard = (): null => {
+      fresh.removeAllListeners();
+      fresh.on('error', () => undefined);
+      fresh.disconnect().catch(() => undefined);
+      return null;
+    };
+    try {
+      const token: unknown = await fresh.connect();
+      // A later renewal or shutdown replaced this client: its token is not ours
+      if (this._client !== fresh) {
+        return discard();
+      }
+      if (typeof token === 'string' && token !== '') {
+        this._token = token;
+        this._isInitialized = true;
+      }
+      return this._token;
+    } catch (error) {
+      if (this._client !== fresh) {
+        return discard();
+      }
+      const delayMs = Math.min(30000, 1000 * 2 ** Math.min(attempt, 5));
+      this._log(
+        'error',
+        `New handshake with CoreHub failed: ${error}; trying again in ${delayMs} ms`,
+      );
+      await new Promise(resolve => {
+        setTimeout(resolve, delayMs).unref();
+      });
+      return this._client === fresh
+        ? this._connectRenewed(fresh, attempt + 1)
+        : null;
+    }
+  };
+
+  /**
+   * Shutdown the Gluesync client. A client still connecting is stopped too
+   * (the SDK's disconnect() ends its retries), so nothing reconnects after
+   * the server closed.
    */
   public shutdown = async (): Promise<void> => {
-    if (this._client && (this._client as any).isConnected) {
-      this._log('info', 'Disconnecting from CoreHub...');
-      await this._client.disconnect();
-      this._isInitialized = false;
-      this._token = null;
+    const client = this._client;
+    if (!client) {
+      return;
     }
+    this._client = null;
+    this._isInitialized = false;
+    this._token = null;
+    this._log('info', 'Disconnecting from CoreHub...');
+    await client.disconnect();
   };
 
   /**
