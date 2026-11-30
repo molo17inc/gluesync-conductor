@@ -416,8 +416,9 @@ type ConductorRefusalSplit = Readonly<{
   nothingToUpdate: boolean;
 }>;
 
-// Swarm only (compose never sets a refusal): the Conductor is not moved to a
-// version that is not newer than itself, the rest of the request goes on
+// The Conductor is not moved to an older version nobody asked for (Compose and
+// Swarm), nor on Swarm to a version that is not newer than itself: it gets an
+// ERROR item with the reason, and the rest of the request goes on
 const splitConductorRefusal = (
   conductorRefusal: string | undefined,
   requestIds: Ids,

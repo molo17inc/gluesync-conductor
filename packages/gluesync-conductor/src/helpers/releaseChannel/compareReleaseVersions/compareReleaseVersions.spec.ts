@@ -17,6 +17,17 @@ describe('compareReleaseVersions', () => {
     assert.equal(compareReleaseVersions('0.14.6', '0.14.2.6'), 'older');
   });
 
+  it('cannot order X.Y.Z against X.Y.Z.N: the fourth number is used both ways', () => {
+    // beta-v0.14.2.6 was cut before release-v0.14.2: the GA must not be blocked
+    assert.equal(compareReleaseVersions('0.14.2.6', '0.14.2'), 'unordered');
+    assert.equal(compareReleaseVersions('0.14.0.4', '0.14.0'), 'unordered');
+    // alpha-v0.14.6.1 was cut after release-v0.14.6
+    assert.equal(compareReleaseVersions('0.14.6', '0.14.6.1'), 'unordered');
+    // Two builds with a fourth number are still ordered by it
+    assert.equal(compareReleaseVersions('0.14.6.1', '0.14.6.2'), 'newer');
+    assert.equal(compareReleaseVersions('0.14.6.2', '0.14.6.1'), 'older');
+  });
+
   it('moves a GA install to a beta build of the next version', () => {
     assert.equal(
       compareReleaseVersions('2.3.2.4', '2.3.3.0.66c2d05a26'),
@@ -42,12 +53,25 @@ describe('compareReleaseVersions', () => {
       compareReleaseVersions('0.14.0.814e5b87', '0.14.0.0a1b2c3d'),
       'unordered',
     );
+    // A hash that reads like a word with a counter is still a hash
+    assert.equal(
+      compareReleaseVersions('2.3.3.0.ab12345678', '2.3.3.0.ab98765432'),
+      'unordered',
+    );
+    assert.equal(
+      compareReleaseVersions('2.3.3.0.ab98765432', '2.3.3.0.ab12345678'),
+      'unordered',
+    );
   });
 
   it('orders the Grafana dashboard tags', () => {
     assert.equal(
       compareReleaseVersions('13.0.14.dashboard3', '13.0.14.dashboard4'),
       'newer',
+    );
+    assert.equal(
+      compareReleaseVersions('13.0.14.dashboard4', '13.0.14.dashboard3'),
+      'older',
     );
     // The beta row of 29 Nov: a develop build of the GA dashboards
     assert.equal(

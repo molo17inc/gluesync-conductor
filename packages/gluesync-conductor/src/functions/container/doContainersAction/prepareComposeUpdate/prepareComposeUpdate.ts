@@ -21,7 +21,10 @@ type Skip = Readonly<{ id: string; reason: string }>;
  * The services whose new version would be older than the one they run (the
  * compose file names the running tags: reconcileRunningImages ran first), and
  * that the caller did not allow to go back. Core Hub and the agents move
- * together, so when one of them is refused, all of them are.
+ * together, so when one of them is refused, all of them are: one agent that
+ * runs a newer build than the target holds back Core Hub and every other
+ * agent. Each of them gets its own ERROR item naming the refused service, the
+ * rest of the update (the modules) goes on.
  */
 const refusedDowngrades = (
   ids: readonly string[],
@@ -87,7 +90,7 @@ const refusedDowngrades = (
         .filter(id => !isModule(id) && !refused.some(r => r.id === id))
         .map(id => ({
           id,
-          reason: `${id} runs Core Hub's version, and ${groupRefused.reason}`,
+          reason: `${id} runs Core Hub's version and is held back with ${groupRefused.id}, which is refused: ${groupRefused.reason}`,
         }))
     : [];
 

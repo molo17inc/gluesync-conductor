@@ -291,6 +291,53 @@ describe('prepareComposeUpdate: downgrade guard', () => {
     assert.deepEqual(edited[0].ids, ['custom']);
   });
 
+  it('holds back Core Hub and every agent when one agent is refused, naming it', async () => {
+    const twoAgents = {
+      services: {
+        'gluesync-core-hub': {
+          image: 'molo17/gluesync-core-hub:2.3.3.0',
+          labels: ['com.molo17.conductor.type=core-hub'],
+        },
+        // Ahead of the GA row: it would go back
+        'mssql-agent': {
+          image: 'molo17/gluesync-mssql-cdc:2.3.4.0',
+          labels: ['com.molo17.conductor.type=agent'],
+        },
+        'oracle-agent': {
+          image: 'molo17/gluesync-oracle-xstream:2.3.3.0',
+          labels: ['com.molo17.conductor.type=agent'],
+        },
+        'gluesync-chronos': {
+          image: 'molo17/gluesync-chronos:0.3.6',
+          labels: ['com.molo17.conductor.type=module'],
+        },
+      },
+    } as unknown as RawComposeFile;
+    const { prepare } = load(
+      ok({
+        agentVersion: '2.3.3.1',
+        modules: [{ id: 'gluesync-chronos', version: '0.3.7' }],
+        skipped: [],
+      }),
+    );
+    const result = await prepare(
+      twoAgents,
+      ['gluesync-core-hub', 'mssql-agent', 'oracle-agent', 'gluesync-chronos'],
+      'ga',
+    );
+
+    assert.deepEqual(
+      result.skipped.map(s => s.id),
+      ['mssql-agent', 'gluesync-core-hub', 'oracle-agent'],
+    );
+    assert.match(
+      result.skipped.find(s => s.id === 'gluesync-core-hub')?.reason ?? '',
+      /held back with mssql-agent, which is refused: mssql-agent: 2\.3\.3\.1 on the ga channel is older than the running 2\.3\.4\.0/,
+    );
+    // The modules are not held back
+    assert.deepEqual(result.effectiveIds, ['gluesync-chronos']);
+  });
+
   it('takes an older version the caller asked for', async () => {
     const { prepare } = load(beta);
     const result = await prepare(stack, ids, {

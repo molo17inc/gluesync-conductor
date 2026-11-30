@@ -55,6 +55,19 @@ or `gs-auth` cookie, so it is the same switch the UI shows. Any answer other tha
 | `POST /containers` `{ "action": "update", ..., "allowDowngrade": ["gluesync-chronos"] }` | Lets the listed services move to an older version. Without it, a service whose channel offers an older version is left out with an `ERROR` item that gives the reason, and the rest of the update goes on. |
 | `GET /services/:id/version/:releaseChannel` | Uses the service's own channel when it has an override, and adds `releaseChannel`, `channelSource` and, for an older offer, `downgrade { version, channel, reason }`. A version older than the running one no longer appears in `latestVersion*`, so the UI does not offer it as an update, and `servicesToUpdate` does not list it. |
 
+**Core Hub and the agents are held back together.** They always run one
+version, so when one of them is refused, none of them moves: an agent running a
+newer build than the channel offers (say `2.3.4.0` while GA offers `2.3.3.1`)
+holds back Core Hub and every other agent on "update all". The reply is still
+`success: true`, and the refusal is only in the items: the refused service has
+an `ERROR` item with the reason, and Core Hub and each other agent an `ERROR`
+item `<id> runs Core Hub's version and is held back with <refused id>, which is
+refused: <reason>`. The modules (Chronos, Grafana, ...) are updated as usual.
+To move all of them, list Core Hub's id in `allowDowngrade`. A client must read
+the items, not only `success`, to tell that Core Hub did not move. The reply
+has no top-level field for it: adding one changes the response schema (and
+`openapi.json`), which this change leaves as it is.
+
 Example: Chronos from beta, everything else on GA. With dev mode on,
 `PUT /update-channels {"overrides":{"gluesync-chronos":"beta"}}`, then the
 usual "update all" with `releaseChannel: "ga"`.
@@ -66,13 +79,21 @@ usual "update all" with `releaseChannel: "ga"`.
 
 - The leading numbers are compared first, and a missing number counts as 0:
   `0.14.2.6 < 0.14.6` and `2.3.3 == 2.3.3.0`.
+- Except for a fourth number on top of the same three: `X.Y.Z` against
+  `X.Y.Z.N` (N not 0) is `unordered`, because the fourth number is used both
+  ways. The Conductor's `beta-v0.14.2.1` to `.6` came before
+  `release-v0.14.2`, while `alpha-v0.14.6.1` came after `release-v0.14.6`.
+  So moving from beta `0.14.2.6` to GA `0.14.2` goes ahead. Two versions that
+  both carry a fourth number are still ordered by it: `0.14.6.1 < 0.14.6.2`.
 - With equal numbers, a version that carries extra build markers after the
   other's suffix is the earlier build. Build markers are commit hashes and
   `develop`, `dev`, `snapshot`, `alpha`, `beta`, `rc` and `mrN`. So
   `2.3.3.0.66c2d05a26 < 2.3.3.0` and
   `13.0.14.dashboard3.develop < 13.0.14.dashboard3`.
 - Suffixes of the same shape are ordered by their counter:
-  `dashboard3 < dashboard4`.
+  `dashboard3 < dashboard4`. A commit hash is never read as a counter, even
+  when it looks like one: `2.3.3.0.ab12345678` against `2.3.3.0.ab98765432` is
+  `unordered`.
 - The image variant suffix (`-debian`, `-alpine`) and a leading `v` are
   ignored.
 - Anything else is `unordered`. Such an update goes ahead as before, and the

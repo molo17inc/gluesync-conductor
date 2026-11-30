@@ -356,6 +356,17 @@ Core Hub endpoints used (gluesync-kotlin `corehub/src/main/kotlin/com/molo17/glu
 | `GET /pipelines/{id}/entities-status` (`isSyncActive`, `isMigrationActive`) | `PipelinesRoutes.kt`, `EntityStatus` in commons-model |
 | `POST /pipelines/{id}/commands/maintenance/enter` and `/exit` | `SyncCommandRoutes.kt` `maintenanceRoutes`, mounted by `RestRoutes.kt` `commandRoutes` |
 
+## Updates: release channels and the downgrade guard
+
+An update never moves a service to an older version than the one it runs unless
+the request lists it in `allowDowngrade`; a refused service gets an `ERROR`
+item with the reason, and the rest of the update goes on (the reply stays
+`success: true`). Core Hub and the agents move together: one refused agent
+holds back Core Hub and every other agent, each with an `ERROR` item naming
+the refused service, so read the items, not only `success`. In dev mode each
+component can follow its own release channel. Details, and how versions are
+ordered: [docs/release-channels.md](packages/gluesync-conductor/docs/release-channels.md).
+
 ## Docker Labels
 
 Gluesync Conductor uses Docker labels to identify and track containers. The following labels are used:

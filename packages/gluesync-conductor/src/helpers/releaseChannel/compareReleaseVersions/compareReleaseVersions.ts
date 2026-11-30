@@ -6,7 +6,8 @@ const COMMIT = /^[0-9a-f]{7,40}$/;
 const NUMBER = /^\d+$/;
 // Tokens that mark a build of a version made before its release
 const PRERELEASE = /^(develop|dev|snapshot|alpha\d*|beta\d*|rc\d*|mr\d+)$/;
-// `dashboard3`: a word with a counter, ordered by the counter
+// `dashboard3`: a word with a counter, ordered by the counter (a commit hash
+// such as `ab12345678` has the same shape, and is checked for first)
 const COUNTED = /^([a-z]+)(\d+)$/;
 
 type Parsed = Readonly<{
@@ -43,6 +44,27 @@ const compareNumbers = (
   );
 
   return index === undefined ? 0 : Math.sign((a[index] ?? 0) - (b[index] ?? 0));
+};
+
+/**
+ * `X.Y.Z` against `X.Y.Z.N` (N not 0): the fourth number is used both ways.
+ * The Conductor's `beta-v0.14.2.1..6` came before `release-v0.14.2`, while
+ * `alpha-v0.14.6.1` came after `release-v0.14.6`, so neither is known to be
+ * the newer one. `X.Y.Z.N` against `X.Y.Z.M` is still ordered by N.
+ */
+const onlyFourthNumberApart = (
+  a: ReadonlyArray<number>,
+  b: ReadonlyArray<number>,
+): boolean => {
+  const shorter = a.length <= b.length ? a : b;
+  const longer = shorter === a ? b : a;
+
+  return (
+    shorter.length === 3 &&
+    longer.length === 4 &&
+    longer[3] !== 0 &&
+    shorter.every((n, i) => longer[i] === n)
+  );
 };
 
 const isBuildMarker = (token: string): boolean =>
@@ -92,6 +114,11 @@ const compareRest = (
   }
 
   const [a, b] = differing[0];
+  // Two commit builds of one version: a hash says nothing about which came
+  // first, even when it reads like a word with a counter (`ab12345678`)
+  if (COMMIT.test(a) || COMMIT.test(b)) {
+    return null;
+  }
   const ca = COUNTED.exec(a);
   const cb = COUNTED.exec(b);
 
@@ -116,6 +143,10 @@ const compareReleaseVersions: CompareReleaseVersions = (running, target) => {
   const pb = parse(b);
 
   if (pa.numbers.length === 0 || pb.numbers.length === 0) {
+    return 'unordered';
+  }
+
+  if (onlyFourthNumberApart(pa.numbers, pb.numbers)) {
     return 'unordered';
   }
 
