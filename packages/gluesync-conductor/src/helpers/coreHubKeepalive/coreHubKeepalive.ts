@@ -9,8 +9,11 @@ import { getLogger } from '../../utils/logger';
 export const DEFAULT_KEEPALIVE_SECONDS = 300;
 
 // A new token refused at once again is not fixed by more handshakes: after this
-// many renewals in a row the keepalive only reports, until the token works
+// many renewals in a row the keepalive stops renewing until a check finds the
+// token working, or RETRY_AFTER_SKIPPED_CHECKS checks have passed (an hour at
+// the default interval). A request that gets a 401 still renews on its own.
 export const MAX_RENEWALS_IN_A_ROW = 2;
+export const RETRY_AFTER_SKIPPED_CHECKS = 12;
 
 // eslint-disable-next-line functional/no-mixed-types -- providers next to settings
 export type CoreHubKeepaliveOptions = Readonly<{
@@ -55,7 +58,10 @@ const startCoreHubKeepalive = (
   const intervalMs = options.intervalMs ?? keepaliveIntervalMs();
   const logger = options.logger ?? getLogger();
   const cell = new Map<'running', boolean>([['running', false]]);
-  const renewals = new Map<'inARow', number>([['inARow', 0]]);
+  const renewals = new Map<'inARow' | 'skipped', number>([
+    ['inARow', 0],
+    ['skipped', 0],
+  ]);
 
   const tick = async (): Promise<void> => {
     if (cell.get('running')) {
@@ -67,7 +73,17 @@ const startCoreHubKeepalive = (
       const outcome = await api.touchSession({
         renew: inARow < MAX_RENEWALS_IN_A_ROW,
       });
-      renewals.set('inARow', outcome === 'renewed' ? inARow + 1 : 0);
+      const skipped =
+        outcome === 'refused' ? (renewals.get('skipped') ?? 0) + 1 : 0;
+      const retry = skipped >= RETRY_AFTER_SKIPPED_CHECKS;
+      const nextInARow = (): number => {
+        if (outcome === 'renewed') {
+          return inARow + 1;
+        }
+        return outcome === 'refused' && !retry ? inARow : 0;
+      };
+      renewals.set('inARow', nextInARow());
+      renewals.set('skipped', retry ? 0 : skipped);
       if (outcome === 'renewed') {
         logger.info(
           '[corehub-keepalive] Core Hub refused the module token: new token received',
@@ -76,10 +92,9 @@ const startCoreHubKeepalive = (
         logger.warn(
           '[corehub-keepalive] Core Hub refused the module token and gave no new one yet; trying again at the next check',
         );
-      } else if (outcome === 'refused') {
-        // Back to 0 above: the next check may renew again
+      } else if (outcome === 'refused' && skipped === 1) {
         logger.warn(
-          `[corehub-keepalive] Core Hub refused ${MAX_RENEWALS_IN_A_ROW} new module tokens in a row; not renewing at this check`,
+          `[corehub-keepalive] Core Hub refused ${MAX_RENEWALS_IN_A_ROW} new module tokens in a row; the keepalive stops renewing for ${RETRY_AFTER_SKIPPED_CHECKS} checks or until the token works`,
         );
       }
     } catch (error) {
