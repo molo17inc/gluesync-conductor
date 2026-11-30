@@ -41,6 +41,7 @@ import { migrationNeeded } from '../../../helpers/migrationNeeded/migrationNeede
 import handleGrafanaEmbeddedDashboard from '../../../helpers/handleGrafanaEmbeddedDashboard/handleGrafanaEmbeddedDashboard';
 import { HandleGrafanaEmbeddedDashboardResult } from '../../../helpers/handleGrafanaEmbeddedDashboard/handleGrafanaEmbeddedDashboard.model';
 import healProxyErrorPages from '../../../helpers/healProxyErrorPages/healProxyErrorPages';
+import { findProxyServiceName } from '../../../helpers/healTraefikConf/healTraefikConf';
 import healCourierInbound from '../../../helpers/healCourierInbound/healCourierInbound';
 import { getLogger } from '../../../utils/logger';
 import describeFailure from '../../../helpers/describeFailure/describeFailure';
@@ -354,6 +355,32 @@ const healProxyErrorPagesAfterUpdate = async (
   ];
 };
 
+// The error pages wiring follows the reverse-proxy image. Brought in line once
+// the new image is pulled and before the update recreates the proxy, the
+// proxy is recreated once: the heal after the update then finds nothing to
+// do. A second recreate cut the requests that came back through the new proxy
+// (the UI's retry of the update, 2026-11-30).
+const wireProxyBeforeRecreate =
+  (proxy: string | null) =>
+  async (id: string): Promise<void> => {
+    if (id !== proxy) {
+      return;
+    }
+
+    const outcome = await healProxyErrorPages({
+      reason: 'update',
+      recreate: false,
+    });
+
+    // Files written (a backup was taken)
+    if (outcome.backupDir) {
+      logger.info(
+        { service: id, action: outcome.action, reason: outcome.reason },
+        '[update-handler] error pages wiring changed before the reverse-proxy is recreated',
+      );
+    }
+  };
+
 const COREHUB_RECREATE_MESSAGE: Readonly<Record<string, string>> = {
   recreated: 'Core Hub recreated to apply the Courier route labels.',
   failed: 'Recreating Core Hub to apply the Courier route labels failed.',
@@ -585,6 +612,11 @@ const performUpdate = async (
         service?.image,
       ]),
     ),
+    ...(!swarm && {
+      beforeRecreate: wireProxyBeforeRecreate(
+        findProxyServiceName(composeJson),
+      ),
+    }),
   }).update;
 
   const conductorInfo = await checkModuleUpdate(

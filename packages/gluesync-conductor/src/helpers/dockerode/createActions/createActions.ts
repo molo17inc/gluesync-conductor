@@ -184,6 +184,7 @@ const composeActions = ({
   docker,
   filename = dkrComposeFile,
   previousImages = {},
+  beforeRecreate,
 }: Parameters<CreateActions>[0]): Record<ContainerActions, ContainerAction> => {
   const logger = getLogger();
 
@@ -263,6 +264,8 @@ const composeActions = ({
       if (windowsCoreHub) {
         requestConductorRestart();
       }
+
+      await beforeRecreate?.(id);
 
       await runCmd(upAll, id, filename, ['--remove-orphans']);
 

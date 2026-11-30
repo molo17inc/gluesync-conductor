@@ -345,7 +345,46 @@ const applyAndRecreate = async ({
     : { ...plan, recreated: proxy, backupDir };
 };
 
-const run: HealProxyErrorPages = async ({ reason }) => {
+const writeFilesOnly = async ({
+  plan,
+  proxy,
+  traefikPath,
+  trigger,
+  before,
+  next,
+}: Readonly<{
+  plan: ProxyErrorPagesPlan;
+  proxy: string;
+  traefikPath: string;
+  trigger: string;
+  before: ProxyHealFiles;
+  next: ProxyHealFiles;
+}>): Promise<HealProxyErrorPagesOutcome> => {
+  if (
+    plan.action === 'none' ||
+    (next.traefikYamlText === before.traefikYamlText &&
+      isDeepStrictEqual(next.composeJson, before.composeJson))
+  ) {
+    logNothingToChange(trigger, plan.reason);
+    return { action: 'none', reason: plan.reason };
+  }
+
+  const { backupDir } = await commitProxyFiles({
+    log: LOG,
+    action: plan.action,
+    reason: plan.reason,
+    trigger,
+    proxy,
+    traefikPath,
+    before,
+    next,
+    recreate: false,
+  });
+
+  return { ...plan, backupDir };
+};
+
+const run: HealProxyErrorPages = async ({ reason, recreate = true }) => {
   const logger = getLogger();
   const orchestrator = await getDecidedOrchestrator(getDocker());
 
@@ -391,6 +430,19 @@ const run: HealProxyErrorPages = async ({ reason }) => {
     proxy,
     isWindows,
   );
+
+  // The update recreates the proxy right after: only the files are brought in
+  // line, so it starts with the wiring of its new image (one recreate, not two)
+  if (!recreate) {
+    return writeFilesOnly({
+      plan,
+      proxy,
+      traefikPath,
+      trigger: reason,
+      before: { traefikYamlText, composeJson: compose },
+      next,
+    });
+  }
 
   if (plan.action === 'none' && plan.reason === WIRING_IN_PLACE) {
     const drift = await healDrift(proxy, isWindows, reason);
