@@ -29,6 +29,12 @@ import { redactService } from '../../../helpers/redactedServices/redactedService
 import getOrchestrator from '../../../helpers/orchestrator/getOrchestrator/getOrchestrator';
 import listSwarmContainers from '../../../helpers/swarm/listSwarmContainers/listSwarmContainers';
 
+// The update running, for the UI to follow (GET /containers -> data.update)
+const runningUpdate = (): Pick<ListContainersSuccessResponse, 'update'> => {
+  const update = getUpdateProgress();
+  return update ? { update } : {};
+};
+
 const handler: ListContainersHandler = async (req, reply) => {
   try {
     const { type } = castObject<ListContainersParams>(req.query);
@@ -169,14 +175,12 @@ const handler: ListContainersHandler = async (req, reply) => {
           ) as NonNullable<typeof service>,
         }));
 
-    const update = getUpdateProgress();
-
     reply.code(200).send({
       success: true,
       data: {
         containers: redactedContainers,
         systemInfo,
-        ...(update && { update }),
+        ...runningUpdate(),
       },
     });
   } catch (error) {
