@@ -32,10 +32,21 @@ import pinRunningImages from '../../../helpers/pinRunningImages/pinRunningImages
 import { PinnedImage } from '../../../helpers/pinRunningImages/pinRunningImages.model';
 import migrationWithUpdate from './migrationWithUpdate/migrationWithUpdate';
 import updateNormalBulk from './handleUpdate/updateNormalBulk';
+import {
+  beginUpdate,
+  endUpdate,
+  setUpdateStep,
+} from '../../../helpers/updateProgress/updateProgress';
 import { migrationNeeded } from '../../../helpers/migrationNeeded/migrationNeeded';
 import handleGrafanaEmbeddedDashboard from '../../../helpers/handleGrafanaEmbeddedDashboard/handleGrafanaEmbeddedDashboard';
 import { HandleGrafanaEmbeddedDashboardResult } from '../../../helpers/handleGrafanaEmbeddedDashboard/handleGrafanaEmbeddedDashboard.model';
 import healProxyErrorPages from '../../../helpers/healProxyErrorPages/healProxyErrorPages';
+import { findProxyServiceName } from '../../../helpers/healTraefikConf/healTraefikConf';
+import healChronosScrape, {
+  CHRONOS_PROBE_ATTEMPTS,
+  CHRONOS_PROBE_DELAY_MS,
+  HealChronosScrapeOutcome,
+} from '../../../helpers/healChronosScrape/healChronosScrape';
 import healCourierInbound from '../../../helpers/healCourierInbound/healCourierInbound';
 import { getLogger } from '../../../utils/logger';
 import describeFailure from '../../../helpers/describeFailure/describeFailure';
@@ -43,9 +54,15 @@ import buildDiagnosis from '../../../diagnosis/buildDiagnosis';
 import buildLocalErrorReply from '../../../diagnosis/buildLocalErrorReply';
 import buildOutboundErrorReply from '../../../diagnosis/buildOutboundErrorReply';
 import createActionGate from '../../../helpers/actionGate/actionGate';
+import enterWhenFree from '../../../helpers/actionGate/enterWhenFree';
 import { ActionOutcome } from '../../../helpers/actionGate/actionGate.model';
 import { RawComposeFile } from '../../../models/composeFile.model';
-import { ReleaseChannelTypes } from '../../../models/conductor.model';
+import {
+  ReleaseChannelChoice,
+  ReleaseChannelTypes,
+} from '../../../models/conductor.model';
+import resolveUpdateChannels from '../../../helpers/releaseChannel/resolveUpdateChannels/resolveUpdateChannels';
+import isCoreHubDevModeOn from '../../../helpers/devMode/coreHubDevMode';
 import { getDecidedOrchestrator } from '../../../helpers/orchestrator/getOrchestrator/getOrchestrator';
 import {
   Orchestrator,
@@ -135,6 +152,47 @@ export const enterContainerAction = (
   perform: () => Promise<Outcome>,
 ) => gate.enter(key, perform);
 
+/**
+ * Runs `perform` as a container action of its own, `action` with no ids,
+ * waiting for the lock when another action holds it, and returns its value.
+ */
+export const runAsContainerActionWhenFree = async <T>(
+  action: string,
+  perform: () => Promise<T>,
+): Promise<T> => {
+  const settled = new Map<'result', PromiseSettledResult<T>>();
+
+  await enterWhenFree(enterContainerAction, { action, ids: [] }, async () => {
+    // Started on the next tick: the gate records the action only once this returns
+    const [result] = await Promise.allSettled([
+      Promise.resolve().then(perform),
+    ]);
+    settled.set('result', result);
+    return ok({ success: true, data: { containers: [] } });
+  });
+
+  const result = settled.get('result');
+
+  if (result?.status === 'fulfilled') {
+    return result.value;
+  }
+
+  throw result?.reason ?? new Error(`${action} did not run`);
+};
+
+/**
+ * The Chronos scrape heal on its own (startup, or after an update's reply):
+ * Chronos is probed outside the lock, the change of prometheus.yml and the
+ * Prometheus restart wait for it.
+ */
+export const healChronosScrapeWhenFree = (
+  attempts?: number,
+): Promise<HealChronosScrapeOutcome> =>
+  healChronosScrape(
+    perform => runAsContainerActionWhenFree('chronos-scrape', perform),
+    attempts,
+  );
+
 // One reply item per settled action, in the order the ids were given.
 const toItems = (
   ids: Ids,
@@ -160,7 +218,7 @@ const normalizeVersion = (v: string): string =>
 const coreHubNeedsMigration = async (
   req: Readonly<Request>,
   composeJson: Readonly<RawComposeFile>,
-  releaseChannel: ReleaseChannelTypes,
+  releaseChannel: ReleaseChannelChoice,
 ): Promise<boolean> => {
   const CORE_HUB_NAME = process.env.CORE_HUB_NAME || 'gluesync-core-hub';
   try {
@@ -172,9 +230,7 @@ const coreHubNeedsMigration = async (
     );
     const semVerVersion = normalizeVersion(coreHubInfo?.availableVersion || '');
 
-    req.log.debug(
-      `[update-handler] Core-hub latest ${releaseChannel}: ${semVerVersion}`,
-    );
+    req.log.debug(`[update-handler] Core-hub latest: ${semVerVersion}`);
 
     return semver.gte(semVerVersion, MIN_CORE_HUB_VERSION);
   } catch (error) {
@@ -199,7 +255,7 @@ const migrationFlowNeeded = async (): Promise<boolean> => {
 
 const runMigration = async (
   requestIds: Ids,
-  releaseChannel: ReleaseChannelTypes,
+  releaseChannel: ReleaseChannelChoice,
   docker: Readonly<Docker>,
 ): Promise<Outcome> => {
   logger.debug('[update-handler] Entering MIGRATION FLOW');
@@ -349,11 +405,69 @@ const healProxyErrorPagesAfterUpdate = async (
   ];
 };
 
+// The error pages wiring follows the reverse-proxy image. Brought in line once
+// the new image is pulled and before the update recreates the proxy, the
+// proxy is recreated once: the heal after the update then finds nothing to
+// do. A second recreate cut the requests that came back through the new proxy
+// (the UI's retry of the update, 2026-11-30).
+const wireProxyBeforeRecreate =
+  (proxy: string | null) =>
+  async (id: string): Promise<void> => {
+    if (id !== proxy) {
+      return;
+    }
+
+    const outcome = await healProxyErrorPages({
+      reason: 'update',
+      recreate: false,
+    });
+
+    // Files written (a backup was taken)
+    if (outcome.backupDir) {
+      logger.info(
+        { service: id, action: outcome.action, reason: outcome.reason },
+        '[update-handler] error pages wiring changed before the reverse-proxy is recreated',
+      );
+    }
+  };
+
 const COREHUB_RECREATE_MESSAGE: Readonly<Record<string, string>> = {
   recreated: 'Core Hub recreated to apply the Courier route labels.',
   failed: 'Recreating Core Hub to apply the Courier route labels failed.',
   cooldown:
     'Core Hub still lacks the Courier route labels after a recreate; not tried again yet.',
+};
+
+// An update can bring a Chronos that serves /metrics: make Prometheus scrape it.
+// One try here, under the update's own lock, so the reply waits no longer than
+// for a single probe. A Chronos the update just recreated may not answer yet:
+// the other tries run after the reply, each change under the lock again.
+const healChronosScrapeAfterUpdate = async (
+  orchestrator: Readonly<Orchestrator>,
+): Promise<ReadonlyArray<DoContainersActionItem>> => {
+  if (orchestrator.mode !== 'compose') {
+    return [];
+  }
+
+  const outcome = await healChronosScrape(perform => perform(), 1);
+
+  if (outcome.action === 'no-metrics') {
+    setTimeout(() => {
+      healChronosScrapeWhenFree(CHRONOS_PROBE_ATTEMPTS - 1).catch(
+        () => undefined,
+      );
+    }, CHRONOS_PROBE_DELAY_MS).unref();
+  }
+
+  return outcome.action === 'add' && outcome.prometheus
+    ? [
+        {
+          id: outcome.prometheus,
+          status: 'OK',
+          message: `Prometheus now scrapes Chronos metrics (${outcome.reason}).`,
+        },
+      ]
+    : [];
 };
 
 // The Courier inbound port 8090 of the kits (see healCourierInbound), added
@@ -413,8 +527,9 @@ type ConductorRefusalSplit = Readonly<{
   nothingToUpdate: boolean;
 }>;
 
-// Swarm only (compose never sets a refusal): the Conductor is not moved to a
-// version that is not newer than itself, the rest of the request goes on
+// The Conductor is not moved to an older version nobody asked for (Compose and
+// Swarm), nor on Swarm to a version that is not newer than itself: it gets an
+// ERROR item with the reason, and the rest of the request goes on
 const splitConductorRefusal = (
   conductorRefusal: string | undefined,
   requestIds: Ids,
@@ -446,7 +561,7 @@ type UpdateBranchArgs = Readonly<{
   composeJson: RawComposeFile;
   wantedIds: Ids;
   bulkIds: Ids;
-  releaseChannel: ReleaseChannelTypes;
+  releaseChannel: ReleaseChannelChoice;
   swarm: boolean;
   namespace?: string;
   docker: Readonly<Docker>;
@@ -529,7 +644,7 @@ const withPipelines = (
 const performUpdate = async (
   req: Readonly<Request>,
   requestIds: Ids,
-  releaseChannel: ReleaseChannelTypes,
+  deploymentChannel: ReleaseChannelTypes,
   orchestrator: Readonly<Orchestrator>,
 ): Promise<Outcome> => {
   const swarm = orchestrator.mode === 'swarm';
@@ -553,6 +668,38 @@ const performUpdate = async (
   }
 
   const composeJson = await readComposeFile({ raw: true });
+
+  // Per-component channels (saved in the compose file, used only while Core
+  // Hub's dev mode is on) and the services the caller allowed to go back to an
+  // older version
+  const { selection, overridesIgnored } = await resolveUpdateChannels(
+    deploymentChannel,
+    composeJson,
+    () =>
+      isCoreHubDevModeOn({
+        authorization: req.headers.authorization,
+        cookie: req.headers.cookie,
+      }),
+    req.body.allowDowngrade ?? [],
+  );
+
+  if (overridesIgnored) {
+    req.log.warn(
+      '[update-handler] per-component release channels are saved but Core Hub dev mode is off: every component follows the deployment channel',
+    );
+  } else if (Object.keys(selection.overrides).length > 0) {
+    req.log.info(
+      { overrides: selection.overrides },
+      '[update-handler] per-component release channels (dev mode)',
+    );
+  }
+
+  // Without overrides or allowed downgrades, the plain channel as before
+  const releaseChannel: ReleaseChannelChoice =
+    Object.keys(selection.overrides).length === 0 &&
+    selection.allowDowngrade.length === 0
+      ? selection.channel
+      : selection;
 
   // A site of a disaster-recovery pair is upgraded with Gluesync Control, one
   // site at a time: an in-place update here would migrate the databases of the
@@ -580,6 +727,11 @@ const performUpdate = async (
         service?.image,
       ]),
     ),
+    ...(!swarm && {
+      beforeRecreate: wireProxyBeforeRecreate(
+        findProxyServiceName(composeJson),
+      ),
+    }),
   }).update;
 
   const conductorInfo = await checkModuleUpdate(
@@ -615,8 +767,10 @@ const performUpdate = async (
 
   logger.debug('[update-handler] Entering  NORMAL UPDATE FLOW');
 
+  // A refused Conductor (a downgrade nobody asked for, or on Swarm a version
+  // that is not newer) is reported, the rest goes on
   const { refusedItems, wantedIds, nothingToUpdate } = splitConductorRefusal(
-    swarm ? conductorInfo?.refusal : undefined,
+    conductorInfo?.refusal,
     requestIds,
   );
 
@@ -645,9 +799,12 @@ const performUpdate = async (
 
   req.log.debug(`Container action update: ${JSON.stringify(results)}`);
 
+  setUpdateStep('Finishing');
+
   const grafanaItems = await recreateGrafanaIfEmbedded(req, orchestrator);
   const proxyItems = await healProxyErrorPagesAfterUpdate(req, orchestrator);
   const courierItems = await healCourierInboundAfterUpdate(req, orchestrator);
+  const chronosScrapeItems = await healChronosScrapeAfterUpdate(orchestrator);
   const pruneOutcome = swarm
     ? skipPruneOnSwarm()
     : await pruneImages(req.server.docker);
@@ -662,6 +819,7 @@ const performUpdate = async (
         ...grafanaItems,
         ...proxyItems,
         ...courierItems,
+        ...chronosScrapeItems,
       ],
     },
   });
@@ -1010,6 +1168,8 @@ const perform = async (req: Readonly<Request>): Promise<Outcome> => {
     }
 
     if (containerAction === 'update') {
+      // Followed by the UI through GET /containers (data.update) while it runs
+      beginUpdate(requestIds);
       // Core Hub on Windows: this Conductor restarts to reach the new Core
       // Hub, once the update is done and has replied, whatever its outcome
       try {
@@ -1020,6 +1180,7 @@ const perform = async (req: Readonly<Request>): Promise<Outcome> => {
           orchestrator,
         );
       } finally {
+        endUpdate();
         if (takeConductorRestart()) {
           rebootConductorAfterReply(
             req,

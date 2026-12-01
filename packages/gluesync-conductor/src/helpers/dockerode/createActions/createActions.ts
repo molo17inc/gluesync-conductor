@@ -1,3 +1,4 @@
+import type Docker from 'dockerode';
 import {
   rm,
   kill,
@@ -35,6 +36,13 @@ import {
 } from '../../containerRuntime/composeEnv';
 import { HELPER_IMAGE_CLI } from '../../containerRuntime/helperImages';
 import { requestConductorRestart } from '../../conductorRestartAfterUpdate/conductorRestartAfterUpdate';
+import describeFailure from '../../describeFailure/describeFailure';
+import pullWithProgress from '../pullWithProgress/pullWithProgress';
+import {
+  finishPull,
+  isTrackingUpdate,
+  startPull,
+} from '../../updateProgress/updateProgress';
 
 const dkrComposeFile = process.env.DKR_COMPOSE_FILE || 'docker-compose.yml';
 const CONDUCTOR_SERVICE = process.env.CONDUCTOR_NAME || 'gluesync-conductor';
@@ -126,10 +134,57 @@ export const runCmd: RunCmd = async (
   return final.out.trim() || final.err.trim();
 };
 
+const serviceImage = async (id: string): Promise<string | undefined> => {
+  try {
+    return (await readComposeFile({ raw: true })).services?.[id]?.image;
+  } catch {
+    return undefined;
+  }
+};
+
+const imageSize = async (
+  docker: Readonly<Docker>,
+  image: string,
+): Promise<number | undefined> => {
+  try {
+    return (await docker.getImage(image).inspect()).Size;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * `docker compose pull` of a service being updated. While an update is
+ * followed (GET /containers -> data.update), the image is first pulled
+ * through the Docker API, whose stream gives the bytes downloaded per layer;
+ * compose then finds it on the host. Outside an update, compose alone.
+ */
+const pullForUpdate = async (
+  docker: Readonly<Docker>,
+  id: string,
+  pull: () => Promise<unknown>,
+): Promise<void> => {
+  const image = isTrackingUpdate() ? await serviceImage(id) : undefined;
+  if (!image) {
+    await pull();
+    return;
+  }
+  startPull(id, image);
+  await pullWithProgress(docker, id, image);
+  try {
+    await pull();
+  } catch (error) {
+    finishPull(id, { ok: false, error: describeFailure(error) });
+    throw error;
+  }
+  finishPull(id, { ok: true, sizeBytes: await imageSize(docker, image) });
+};
+
 const composeActions = ({
   docker,
   filename = dkrComposeFile,
   previousImages = {},
+  beforeRecreate,
 }: Parameters<CreateActions>[0]): Record<ContainerActions, ContainerAction> => {
   const logger = getLogger();
 
@@ -166,7 +221,9 @@ const composeActions = ({
         Math.min(dockerWaitMs(), PREFLIGHT_MAX_MS),
       );
 
-      await runCmd(pullAll, id, filename, ['--include-deps']);
+      await pullForUpdate(docker, id, () =>
+        runCmd(pullAll, id, filename, ['--include-deps']),
+      );
 
       if (id === CONDUCTOR_SERVICE) {
         logger.info(
@@ -207,6 +264,8 @@ const composeActions = ({
       if (windowsCoreHub) {
         requestConductorRestart();
       }
+
+      await beforeRecreate?.(id);
 
       await runCmd(upAll, id, filename, ['--remove-orphans']);
 

@@ -38,6 +38,16 @@ export class GluesyncSDKClient {
 
   private _extraHeaders: () => Readonly<Record<string, string>> = () => ({});
 
+  // Options of the last client created, for the one renewToken() creates
+  private _clientOptions: Record<string, unknown> | null = null;
+
+  private _renewal: Promise<string | null> | null = null;
+
+  // How long a renewal waits after closing the old connection: CoreHub removes
+  // a module by tag, address and port when its socket closes, so a close it
+  // handles after the new handshake would drop the new connection
+  private static readonly RENEW_SETTLE_MS = 2000;
+
   /**
    * Constructor - private to enforce singleton pattern
    * @param logger Optional logger instance (defaults to console)
@@ -251,21 +261,15 @@ export class GluesyncSDKClient {
       this._log('info', `Security config: ${securityConfig}`);
       this._log('info', `SSL enabled: ${useSSL}`);
 
-      this._client = new GluesyncClient({
+      this._client = this._createClient({
         host: host || undefined, // undefined will trigger UDP discovery
         port: port || 1717, // Use default port 1717 if null
         licenseFilePath,
         moduleTag: settings.moduleTag,
-        extraHeaders: () => this._extraHeaders(),
         ssl: useSSL, // Property name is 'ssl' in the actual implementation
         securityConfig: securityConfig || undefined,
         verifySsl: process.env.SSL_SKIP_VERIFY?.toLowerCase() !== 'true', // Skip SSL verification if requested
-      } as any); // Use type assertion to bypass type checking
-
-      // Set up event handlers
-      this._client.on('connected', this._onConnected);
-      this._client.on('disconnected', this._onDisconnected);
-      this._client.on('error', this._onError);
+      });
       this._log(
         'info',
         'Security config file not found, using environment variables',
@@ -359,9 +363,8 @@ export class GluesyncSDKClient {
                 );
 
                 // Create new client with different discovery port
-                this._client = new GluesyncClient({
+                this._client = this._createClient({
                   moduleTag: settings.moduleTag,
-                  extraHeaders: () => this._extraHeaders(),
                   licenseFilePath:
                     settings.licenseFile || '/opt/gluesync/data/gs-license.dat',
                   securityConfig: securityConfig || undefined,
@@ -369,12 +372,7 @@ export class GluesyncSDKClient {
                   verifySsl:
                     process.env.SSL_SKIP_VERIFY?.toLowerCase() !== 'true',
                   discoveryPortRange: randomPortOffset,
-                } as any);
-
-                // Set up event handlers
-                this._client.on('connected', this._onConnected);
-                this._client.on('disconnected', this._onDisconnected);
-                this._client.on('error', this._onError);
+                });
 
                 this._log(
                   'info',
@@ -430,15 +428,159 @@ export class GluesyncSDKClient {
   };
 
   /**
-   * Shutdown the Gluesync client
+   * A client with the event handlers set; its options are kept for the client
+   * renewToken() creates.
+   */
+  private readonly _createClient = (
+    options: Readonly<Record<string, unknown>>,
+  ): GluesyncClient => {
+    this._clientOptions = { ...options };
+    const client = new GluesyncClient({
+      ...options,
+      extraHeaders: () => this._extraHeaders(),
+    } as any); // Use type assertion to bypass type checking
+    client.on('connected', this._onConnected);
+    client.on('disconnected', this._onDisconnected);
+    client.on('error', this._onError);
+    return client;
+  };
+
+  /**
+   * Get a new module token from CoreHub with a new handshake, for when CoreHub
+   * refuses the current one. CoreHub ends a module's session after it goes
+   * unused for its session duration (72 hours by default), while the
+   * WebSocket stays up and keeps the old token.
+   *
+   * The old client is stopped for good and a new one connects to the same
+   * CoreHub: reconnecting the old client would let the late close of its
+   * socket start a second reconnection next to the new handshake. Calls made
+   * while a renewal runs share it.
+   *
+   * @param timeoutMs How long to wait for the new token
+   * @returns The new token, or null if no client was set up yet or CoreHub
+   * did not answer in time (the new client keeps trying in the background,
+   * as at startup)
+   */
+  public renewToken = (timeoutMs: number): Promise<string | null> => {
+    if (!this._renewal) {
+      this._renewal = this._renew(timeoutMs).finally(() => {
+        this._renewal = null;
+      });
+    }
+    return this._renewal;
+  };
+
+  private readonly _renew = async (
+    timeoutMs: number,
+  ): Promise<string | null> => {
+    const old = this._client;
+    if (!old || !this._clientOptions) {
+      return null;
+    }
+    // The CoreHub found by discovery, so the new client does not look again
+    const knownHost: unknown = (old as any).host;
+    this._log('warn', 'CoreHub refused the module token: new handshake');
+
+    old.removeAllListeners();
+    // An error event with no listener would throw
+    old.on('error', () => undefined);
+    this._token = null;
+    this._isInitialized = false;
+    try {
+      await old.disconnect();
+    } catch (error) {
+      this._log('warn', `Closing the old CoreHub connection: ${error}`);
+    }
+    await new Promise(resolve => {
+      setTimeout(resolve, GluesyncSDKClient.RENEW_SETTLE_MS).unref();
+    });
+
+    const fresh = this._createClient({
+      ...this._clientOptions,
+      ...(typeof knownHost === 'string' && knownHost !== ''
+        ? { host: knownHost }
+        : {}),
+    });
+    this._client = fresh;
+    // Settles even after the timeout below: a late failure is logged, never
+    // left unhandled
+    const connecting = this._connectRenewed(fresh, 0);
+    const timeout = new Promise<null>(resolve => {
+      setTimeout(() => resolve(null), timeoutMs).unref();
+    });
+    const token = await Promise.race([connecting, timeout]);
+    if (token) {
+      this._log('info', 'New module token received from CoreHub');
+    } else {
+      this._log(
+        'warn',
+        `No new module token from CoreHub within ${timeoutMs} ms`,
+      );
+    }
+    return token;
+  };
+
+  /**
+   * Connect the client a renewal created and take its token. The SDK retries
+   * a connection by itself, except after a license or SSL error: then this
+   * tries again with a backoff (up to 30 s), so the Conductor never stays
+   * without a connection after its old one was closed. Settles once with the
+   * token, or null when a later renewal or shutdown replaced this client.
+   */
+  private readonly _connectRenewed = async (
+    fresh: GluesyncClient,
+    attempt: number,
+  ): Promise<string | null> => {
+    const discard = (): null => {
+      fresh.removeAllListeners();
+      fresh.on('error', () => undefined);
+      fresh.disconnect().catch(() => undefined);
+      return null;
+    };
+    try {
+      const token: unknown = await fresh.connect();
+      // A later renewal or shutdown replaced this client: its token is not ours
+      if (this._client !== fresh) {
+        return discard();
+      }
+      if (typeof token === 'string' && token !== '') {
+        this._token = token;
+        this._isInitialized = true;
+      }
+      return this._token;
+    } catch (error) {
+      if (this._client !== fresh) {
+        return discard();
+      }
+      const delayMs = Math.min(30000, 1000 * 2 ** Math.min(attempt, 5));
+      this._log(
+        'error',
+        `New handshake with CoreHub failed: ${error}; trying again in ${delayMs} ms`,
+      );
+      await new Promise(resolve => {
+        setTimeout(resolve, delayMs).unref();
+      });
+      return this._client === fresh
+        ? this._connectRenewed(fresh, attempt + 1)
+        : null;
+    }
+  };
+
+  /**
+   * Shutdown the Gluesync client. A client still connecting is stopped too
+   * (the SDK's disconnect() ends its retries), so nothing reconnects after
+   * the server closed.
    */
   public shutdown = async (): Promise<void> => {
-    if (this._client && (this._client as any).isConnected) {
-      this._log('info', 'Disconnecting from CoreHub...');
-      await this._client.disconnect();
-      this._isInitialized = false;
-      this._token = null;
+    const client = this._client;
+    if (!client) {
+      return;
     }
+    this._client = null;
+    this._isInitialized = false;
+    this._token = null;
+    this._log('info', 'Disconnecting from CoreHub...');
+    await client.disconnect();
   };
 
   /**

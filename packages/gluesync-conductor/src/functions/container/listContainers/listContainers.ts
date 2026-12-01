@@ -1,4 +1,5 @@
 import { ContainerInfo } from 'dockerode';
+import { getUpdateProgress } from '../../../helpers/updateProgress/updateProgress';
 
 import { LabelPrefix } from '../../../models/composeFile.model';
 import {
@@ -27,6 +28,12 @@ import {
 import { redactService } from '../../../helpers/redactedServices/redactedServices';
 import getOrchestrator from '../../../helpers/orchestrator/getOrchestrator/getOrchestrator';
 import listSwarmContainers from '../../../helpers/swarm/listSwarmContainers/listSwarmContainers';
+
+// The update running, for the UI to follow (GET /containers -> data.update)
+const runningUpdate = (): Pick<ListContainersSuccessResponse, 'update'> => {
+  const update = getUpdateProgress();
+  return update ? { update } : {};
+};
 
 const handler: ListContainersHandler = async (req, reply) => {
   try {
@@ -173,6 +180,7 @@ const handler: ListContainersHandler = async (req, reply) => {
       data: {
         containers: redactedContainers,
         systemInfo,
+        ...runningUpdate(),
       },
     });
   } catch (error) {

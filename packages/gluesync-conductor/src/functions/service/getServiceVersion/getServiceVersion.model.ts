@@ -8,6 +8,17 @@ export type GetServiceVersionSuccessResponse = Readonly<{
   latestVersionAlpha?: Readonly<string>;
   latestVersionBeta?: Readonly<string>;
   latestVersionGA?: Readonly<string>;
+  // The channel this service's version comes from: the deployment's, or its
+  // own override while Core Hub's dev mode is on (agents follow Core Hub)
+  releaseChannel?: ReleaseChannelTypes;
+  channelSource?: 'deployment' | 'override' | 'core-hub';
+  // The channel offers an older version than the running one: not offered as
+  // an update, only installed with allowDowngrade
+  downgrade?: Readonly<{
+    version: string;
+    channel: ReleaseChannelTypes;
+    reason?: string;
+  }>;
   mandatoryUpdate: boolean;
   servicesToUpdate: ReadonlyArray<string>;
   // Disaster recovery is enabled on this Core Hub: Core Hub and Chronos are

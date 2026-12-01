@@ -2,6 +2,7 @@ import editUpdateImagesInComposeFile from '../../../../helpers/editUpdatedImages
 import { enableUpdateMode } from '../../../../plugins/apiBlockerAsUpdating';
 import rollbackServiceImages from '../../../../helpers/rollbackServiceImages/rollbackServiceImages';
 import describeFailure from '../../../../helpers/describeFailure/describeFailure';
+import { setUpdateStep } from '../../../../helpers/updateProgress/updateProgress';
 import { UpdateConductorOnly } from './updateConductorOnly.model';
 
 const updateConductorOnly: UpdateConductorOnly = async (
@@ -15,6 +16,8 @@ const updateConductorOnly: UpdateConductorOnly = async (
   if (!availableVersion) {
     throw new Error('No available version for conductor');
   }
+
+  setUpdateStep('Updating');
 
   const conductorVersions = {
     agentVersion: null,

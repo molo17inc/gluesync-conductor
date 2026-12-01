@@ -41,5 +41,12 @@ export type HealProxyErrorPagesOutcome = Readonly<{
 }>;
 
 export type HealProxyErrorPages = (
-  options: Readonly<{ reason: HealReason }>,
+  options: Readonly<{
+    reason: HealReason;
+    /**
+     * False: the files are written, the reverse-proxy is not recreated (nor
+     * checked for drift). For an update that recreates it next anyway.
+     */
+    recreate?: boolean;
+  }>,
 ) => Promise<HealProxyErrorPagesOutcome>;

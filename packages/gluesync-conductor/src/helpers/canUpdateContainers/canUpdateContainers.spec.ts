@@ -404,3 +404,59 @@ describe('canUpdateContainers', () => {
     });
   });
 });
+
+describe('canUpdateContainers with per-component channels', () => {
+  const stack = compose({
+    'gluesync-core-hub': {
+      image: 'molo17/gluesync-core-hub:2.3.2.4',
+      labels: types('core-hub'),
+    },
+    agent1: { image: 'gluesync-mysql:2.3.2.4', labels: types('agent') },
+    'gluesync-chronos': {
+      image: 'molo17/gluesync-chronos:0.3.6',
+      labels: types('module'),
+    },
+    grafana: { image: 'molo17/grafana:13.0.14', labels: types('third-party') },
+  });
+  const backoffice = {
+    'core-hub': info('2.3.2.4'),
+    mysql: info('2.3.2.4'),
+    chronos: info('0.3.6'),
+    grafana: info('13.0.14'),
+  };
+  const ids = ['gluesync-core-hub', 'agent1', 'gluesync-chronos', 'grafana'];
+
+  it('takes only the overridden module from its own channel', async () => {
+    const { canUpdate } = load(backoffice);
+    const result = await canUpdate(ids, stack, {
+      channel: 'ga',
+      overrides: { 'gluesync-chronos': 'beta' },
+      allowDowngrade: [],
+    });
+
+    assert.deepEqual(result.data, {
+      agentVersion: '2.3.2.4',
+      modules: [
+        { id: 'gluesync-chronos', version: '0.3.6-beta' },
+        { id: 'grafana', version: '13.0.14' },
+      ],
+      skipped: [],
+    });
+  });
+
+  it("moves Core Hub and its agents together with Core Hub's override", async () => {
+    const { canUpdate } = load(backoffice);
+    const result = await canUpdate(ids, stack, {
+      channel: 'ga',
+      overrides: { 'gluesync-core-hub': 'alpha' },
+      allowDowngrade: [],
+    });
+
+    assert.equal(result.success, true);
+    assert.equal(result.data?.agentVersion, '2.3.2.4-alpha');
+    assert.deepEqual(
+      result.data?.modules.map(m => m.version),
+      ['0.3.6', '13.0.14'],
+    );
+  });
+});

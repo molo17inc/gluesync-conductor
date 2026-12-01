@@ -14,6 +14,43 @@ import {
   DISK_FULL_REPLY_SCHEMA,
 } from '../diagnosis/diagnosisReplySchema';
 
+// One image of a running update (GET /containers -> data.update)
+const PULL_SCHEMA = {
+  type: 'object',
+  properties: {
+    component: { type: 'string' },
+    image: { type: 'string' },
+    phase: {
+      type: 'string',
+      enum: ['Pulling', 'Pulled', 'Failed'],
+    },
+    since: { type: 'string', format: 'date-time' },
+    detailed: {
+      type: 'boolean',
+      description:
+        'Whether Docker reported the bytes per layer. False when only `docker compose` could pull the image (for example a registry whose credentials only the compose CLI reads): phase and times only.',
+    },
+    downloadedBytes: { type: 'number' },
+    totalBytes: {
+      type: 'number',
+      description:
+        'Compressed size of the new layers; 0 until Docker has given the size of every layer still to download, so no percentage is shown before then.',
+    },
+    layersDone: { type: 'number' },
+    layersTotal: { type: 'number' },
+    message: { type: 'string' },
+    sizeBytes: {
+      type: 'number',
+      description: 'Size of the pulled image on the host',
+    },
+    durationMs: { type: 'number' },
+    summary: {
+      type: 'string',
+      description: 'One line to show as is',
+    },
+  },
+} as const;
+
 const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
   // Register ComposeFile schema
   fastify.addSchema({
@@ -67,6 +104,27 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
             data: {
               type: 'object',
               properties: {
+                update: {
+                  type: 'object',
+                  description:
+                    'Only while an update runs, for the UI to follow it while its POST /containers/action waits: the step, a status message and how far each new image has got. Same shape as the Kubernetes operator, plus the bytes downloaded.',
+                  properties: {
+                    targets: { type: 'array', items: { type: 'string' } },
+                    step: {
+                      type: 'string',
+                      enum: ['Preparing', 'Draining', 'Updating', 'Finishing'],
+                    },
+                    startedAt: { type: 'string', format: 'date-time' },
+                    message: { type: 'string' },
+                    pulls: {
+                      type: 'array',
+                      description:
+                        'Every image pulled by this update, Core Hub first',
+                      items: PULL_SCHEMA,
+                    },
+                    pull: PULL_SCHEMA,
+                  },
+                },
                 systemInfo: {
                   type: 'object',
                   description: 'Host system information',
@@ -325,6 +383,12 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
             enum: releaseChannelTypes,
             description: `Specify release channel between : (${releaseChannelTypes.map(channel => `${channel}`)})`,
           },
+          allowDowngrade: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              "Update only: services that may move to an older version than the one they run. A channel offering an older version (a beta catalog row behind GA) is otherwise refused for that service, with the reason in its item, and the rest of the update goes on. Core Hub's id also covers the agents.",
+          },
         },
       },
       response: {
@@ -451,6 +515,7 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
         action: ContainerActions;
         ids: ReadonlyArray<string>;
         releaseChannel?: string;
+        allowDowngrade?: ReadonlyArray<string>;
       };
 
       const normalizedReleaseChannel = normalizeReleaseChannel(

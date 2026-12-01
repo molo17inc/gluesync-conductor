@@ -8,6 +8,7 @@ import { fingerprintServices } from '../../../../helpers/serviceContainers/servi
 import fingerprintSwarmServices from '../../../../helpers/swarm/fingerprintSwarmServices/fingerprintSwarmServices';
 import type { Fingerprints } from '../../../../helpers/serviceContainers/serviceContainers.model';
 import { getLogger } from '../../../../utils/logger';
+import { setUpdateStep } from '../../../../helpers/updateProgress/updateProgress';
 import {
   PauseOutcome,
   PipelineMaintenance,
@@ -88,6 +89,7 @@ const holdPipelines = (
   return {
     pauseIfCoreHub: async effectiveIds => {
       if (maintenance && effectiveIds.includes(coreHubName)) {
+        setUpdateStep('Draining');
         state.set('pause', await maintenance.pause());
       }
     },
@@ -143,6 +145,7 @@ const runUpdate = async ({
   docker,
   hold,
 }: RunUpdateArgs) => {
+  setUpdateStep('Updating');
   const orderedIds = effectiveIds.includes(coreHubName)
     ? [coreHubName, ...effectiveIds.filter(id => id !== coreHubName)]
     : effectiveIds;

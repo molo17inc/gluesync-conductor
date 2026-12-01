@@ -44,11 +44,13 @@ import watchProxyStartEvents from './helpers/healProxyErrorPages/watchProxyStart
 import reconcileRunningImages from './helpers/composeFile/reconcileRunningImages/reconcileRunningImages';
 import runStartupHeals from './helpers/startupHeals/runStartupHeals';
 import healCourierInbound from './helpers/healCourierInbound/healCourierInbound';
+import healMonitoringGate from './helpers/healMonitoringGate/healMonitoringGate';
 import { takeConductorRestart } from './helpers/conductorRestartAfterUpdate/conductorRestartAfterUpdate';
 import { findProxyServiceName } from './helpers/healTraefikConf/healTraefikConf';
 import { readComposeFile } from './helpers/composeFile/readComposeFile/readComposeFile';
 import {
   enterContainerAction,
+  healChronosScrapeWhenFree,
   isContainerActionRunning,
 } from './functions/container/doContainersAction/doContainersAction';
 import awaitDecidedOrchestrator from './helpers/orchestrator/awaitDecidedOrchestrator/awaitDecidedOrchestrator';
@@ -57,6 +59,7 @@ import { restoreSelfUpdateConfig } from './helpers/swarm/restoreUpdateConfig/res
 import migrateRoutes from './routes/migrate';
 import envRoutes from './routes/env';
 import disasterRecoveryRoutes from './routes/disasterRecovery';
+import updateChannelsRoutes from './routes/updateChannels';
 import updateModeEmitter from './plugins/updateModeEmitter';
 import {
   resumePipelinesAfterRestart,
@@ -161,6 +164,14 @@ const healProxyErrorPagesAtStartup = async (
     undefined,
   );
 
+  // Grafana and Prometheus behind a Core Hub session, as the kits ship them:
+  // only what is missing is added
+  await runStartupStep(
+    'monitoring gate',
+    () => healMonitoringGate({ reason: 'startup' }),
+    undefined,
+  );
+
   const proxyServiceName = await runStartupStep(
     'proxy error pages events',
     async () => findProxyServiceName(await readComposeFile({ raw: true })),
@@ -238,6 +249,17 @@ const prepareForOrchestrator = async (
     );
   } else {
     await healComposeAtStartup(docker, logger);
+    // The Chronos dashboard of the molo17/grafana image needs Prometheus to
+    // scrape Chronos, and kits installed before Chronos had /metrics do not.
+    // Not awaited and after the startup gate: Chronos, just started, may take
+    // a few tries to answer, and probing it must not keep an update the user
+    // starts waiting. The change of prometheus.yml and the Prometheus restart
+    // take the container-action lock, so they never overlap an update.
+    runStartupStep(
+      'chronos scrape',
+      () => healChronosScrapeWhenFree(),
+      undefined,
+    ).catch(() => undefined);
   }
 };
 
@@ -545,6 +567,7 @@ const startServer = async (): Promise<void> => {
   await server.register(migrateRoutes);
   await server.register(envRoutes);
   await server.register(disasterRecoveryRoutes);
+  await server.register(updateChannelsRoutes);
 
   await server.ready();
   await server.listen({ host, port });

@@ -458,6 +458,67 @@ describe('healProxyErrorPages', () => {
     assert.ok(recorder.logs.some(l => l.startsWith('error')));
   });
 
+  describe('before an update recreates the proxy (recreate: false)', () => {
+    it('writes the wiring of the new image and recreates nothing; the heal after the recreate has nothing left to do', async () => {
+      setUp(CAPABLE);
+
+      const outcome = await subject.default({
+        reason: 'update',
+        recreate: false,
+      });
+
+      assert.equal(outcome.action, 'add');
+      assert.equal(outcome.recreated, undefined);
+      assert.ok(outcome.backupDir);
+      assert.deepEqual(recorder.commands, []);
+      assert.match(sandbox.read(traefik), /- gluesync-pages@docker/);
+      assert.match(
+        sandbox.read(sandbox.compose),
+        /gluesyncerrorpages\.mode=wrap/,
+      );
+
+      // The update's own `up` created the proxy from these files
+      recorder.container = { ...targetLabels(false) };
+      const after = await subject.default({ reason: 'update' });
+
+      assert.equal(after.action, 'none');
+      assert.equal(after.recreated, undefined);
+      assert.deepEqual(recorder.commands, []);
+    });
+
+    it('removes the wiring for an image that cannot serve it, without recreating', async () => {
+      setUp(CAPABLE);
+      await subject.default({ reason: 'startup' });
+      recorder.commands.length = 0;
+      sandbox.setCompose(sandbox.read(sandbox.compose).replace(CAPABLE, OLD));
+
+      const outcome = await subject.default({
+        reason: 'update',
+        recreate: false,
+      });
+
+      assert.equal(outcome.action, 'remove');
+      assert.equal(outcome.recreated, undefined);
+      assert.deepEqual(recorder.commands, []);
+      assert.doesNotMatch(sandbox.read(traefik), /gluesync-pages@docker/);
+    });
+
+    it('does not recreate for drift: the update recreates the proxy anyway', async () => {
+      setUp(CAPABLE);
+      await subject.default({ reason: 'startup' });
+      recorder.commands.length = 0;
+      recorder.container = { 'traefik.enable': 'true' };
+
+      const outcome = await subject.default({
+        reason: 'update',
+        recreate: false,
+      });
+
+      assert.equal(outcome.action, 'none');
+      assert.deepEqual(recorder.commands, []);
+    });
+  });
+
   describe('running proxy against the compose file', () => {
     const settle = async (): Promise<void> => {
       setUp(CAPABLE);

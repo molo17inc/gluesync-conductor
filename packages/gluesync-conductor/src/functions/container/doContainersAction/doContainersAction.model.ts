@@ -26,6 +26,9 @@ export type DoContainersActionBody = Readonly<{
   action: ContainerActions;
   ids: ReadonlyArray<string>;
   releaseChannel?: ReleaseChannelTypes;
+  // Services that may move to an older version than the one they run (a
+  // channel whose catalog row is behind). Without it a downgrade is refused.
+  allowDowngrade?: ReadonlyArray<string>;
 }>;
 
 export type DoContainersActionResponse =

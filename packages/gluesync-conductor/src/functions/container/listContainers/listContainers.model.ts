@@ -4,6 +4,7 @@ import { ErrorResponse, SuccessResponse } from '../../../models/common.model';
 import { ContainerInfo, SystemInfo } from '../../../models/dockerode.model';
 import { ComposeService } from '../../../models/composeFile.model';
 import { ConductorServiceTypes } from '../../../models/conductor.model';
+import { UpdateProgressView } from '../../../helpers/updateProgress/updateProgress';
 
 export type ListContainerItem = Readonly<{
   id: string;
@@ -17,6 +18,8 @@ export type ListContainerItem = Readonly<{
 export type ListContainersSuccessResponse = Readonly<{
   containers: ReadonlyArray<ListContainerItem>;
   systemInfo: SystemInfo;
+  // Only while an update runs
+  update?: UpdateProgressView;
 }>;
 
 export type ListContainersParams = Readonly<{

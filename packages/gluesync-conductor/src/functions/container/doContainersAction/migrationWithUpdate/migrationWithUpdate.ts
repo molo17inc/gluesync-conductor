@@ -68,7 +68,19 @@ const migrationWithUpdate: MigrationWithUpdate = async (
   );
 
   // Update compose images (without touching containers)
-  await prepareComposeUpdate(cleanedComposeJson, requestIds, releaseChannel);
+  const { skipped } = await prepareComposeUpdate(
+    cleanedComposeJson,
+    requestIds,
+    releaseChannel,
+  );
+  // The migration has no per-service reply: what was left out (an older
+  // version nobody asked for, a version the catalog does not have) is logged
+  if (skipped.length > 0) {
+    logger.warn(
+      { skipped },
+      `[migration] not updated: ${skipped.map(s => `${s.id} (${s.reason})`).join('; ')}`,
+    );
+  }
   logger.info('[migration] docker-compose updated');
 
   // Mark complete AFTER successful migration

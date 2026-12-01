@@ -152,6 +152,31 @@ const startCoreHub = async () => {
     persist();
     log('info', `pipeline ${op}`, { id, ...extra });
   };
+  // Core Hub's authentication refusal (GluesyncJwtAuthentication.kt). A module token it no longer
+  // knows (its session ended, expire-module-tokens) goes on the pipeline timeline
+  const refuseToken = (req, res, p) => {
+    if (tokenFrom(req)?.startsWith('mod-')) pipelineEvent('token-refused', null, { path: p });
+    return send(res, 401, {
+      notificationId: -1,
+      message: 'Invalid authorization token, please retry or make a new login in order to obtain a fresh token',
+      exceptionMessage: null,
+    });
+  };
+
+  // GET /system/conditions (SystemRoutes.kt): any valid token, what the conductor's keepalive reads.
+  // A Core Hub before 2.3.2 (seeded with legacyCoreHub) has no such route: its 404 handler
+  // redirects every path it does not count as API to the web UI (CoreHub.kt StatusPages)
+  const systemConditions = (req, res, p) => {
+    if (state.legacyCoreHub) {
+      res.writeHead(302, { location: '/ui/v2' });
+      return res.end();
+    }
+    const caller = callerOf(req);
+    if (!caller) return refuseToken(req, res, p);
+    state.stats.sessionTouches = (state.stats.sessionTouches || 0) + 1;
+    return send(res, 200, []);
+  };
+
   const pipelineDto = p => ({
     id: p.id,
     name: p.name,
@@ -223,7 +248,7 @@ const startCoreHub = async () => {
       return req.socket.destroy();
     }
     const caller = callerOf(req);
-    if (!caller) return send(res, 401, { notificationId: -1, message: 'Invalid authorization token', exceptionMessage: null });
+    if (!caller) return refuseToken(req, res, p);
     const chaos = activeChaos('pipelines') || {};
     if (p === '/pipelines' && req.method === 'GET') return listPipelines(req, res, { caller, chaos });
     const match = /^\/pipelines\/([^/]+)\/(.+)$/.exec(p);
@@ -278,7 +303,15 @@ const startCoreHub = async () => {
     if (mode === 'hang') return; // never answer
     if (mode === 'slow') await sleep(chaos.delayMs || 8000);
     if (mode === 'garbage') return send(res, 200, '<html>not json</html>');
-    const session = sessionFor(tokenFrom(req));
+    // A module token goes through Core Hub's authentication first (which extends its session),
+    // then gets 401 because no user has the module's name
+    const token = tokenFrom(req);
+    if (token?.startsWith('mod-')) {
+      if (!state.moduleTokens[token]) return refuseToken(req, res, '/authentication/me');
+      state.stats.sessionTouches = (state.stats.sessionTouches || 0) + 1;
+      return send(res, 401, { message: 'Your session has expired or your user no longer exists. Please log in again.' });
+    }
+    const session = sessionFor(token);
     if (!session) return send(res, 401, { error: 'Not authenticated' });
     if (mode === 'norole') return send(res, 200, { username: session.username });
     return send(res, 200, { username: session.username, role: session.role });
@@ -326,11 +359,21 @@ const startCoreHub = async () => {
       return send(res, 200, { revoked: !!s });
     }
     if (p === '/__sandbox/ws-drop' && req.method === 'POST') return dropModuleSockets(req, res);
+    // Core Hub ends a module's session once it goes unused for its session duration (72 h by
+    // default) while the module WebSocket stays up: the tokens stop working, the sockets stay
+    if (p === '/__sandbox/expire-module-tokens' && req.method === 'POST') {
+      const expired = Object.keys(state.moduleTokens).length;
+      state.moduleTokens = {};
+      persist();
+      log('warn', 'module tokens expired', { expired, sockets: wss.clients.size });
+      return send(res, 200, { expired, sockets: wss.clients.size });
+    }
     // { pipelines: [{ id, name, running, isInMaintenanceMode, configurationCompleted }] } replaces them
     // and clears the events; { events: [] } only clears the events
     if (p === '/__sandbox/pipelines' && req.method === 'POST') {
       const body = await readBody(req);
       if (Array.isArray(body.pipelines)) state.pipelines = body.pipelines;
+      state.legacyCoreHub = body.legacyCoreHub === true;
       state.pipelineEvents = [];
       persist();
       return send(res, 200, { pipelines: state.pipelines });
@@ -344,6 +387,8 @@ const startCoreHub = async () => {
     if (p === '/authentication/login' && req.method === 'POST') return login(req, res);
     if (p === '/authentication/logout' && req.method === 'POST') return logout(req, res);
     if (p === '/authentication/me') return authMe(req, res);
+    if (p === '/system/conditions' && req.method === 'GET') return systemConditions(req, res, p);
+    if (p === '/ui/v2' || p.startsWith('/ui/v2/')) return send(res, 200, '<!doctype html><title>Gluesync</title>');
     if (p.startsWith('/__sandbox/')) return sandboxAdmin(req, res, p);
     if (p === '/pipelines' || p.startsWith('/pipelines/')) return pipelines(req, res, p);
     return noRoute(req, res, p);
@@ -393,6 +438,8 @@ const startCoreHub = async () => {
           persist();
           modules.set(id, { id, tag, environment, connectedAt: new Date().toISOString(), pings: 0 });
           log('info', 'module handshake', { tag, id, environment, first: msg });
+          // On the pipeline timeline too, only while a pipelines-* profile has pipelines seeded
+          if (state.pipelines.length) pipelineEvent('module-handshake', null, { tag });
           ws.send(token);
           return;
         }

@@ -222,3 +222,171 @@ describe('prepareComposeUpdate: beforeImagesChange', () => {
     assert.equal(edited.length, 0);
   });
 });
+
+describe('prepareComposeUpdate: downgrade guard', () => {
+  const stack = {
+    services: {
+      'gluesync-core-hub': {
+        image: 'molo17/gluesync-core-hub:2.3.3.0',
+        labels: ['com.molo17.conductor.type=core-hub'],
+      },
+      // Behind Core Hub: on its own it would move to the beta
+      'mssql-agent': {
+        image: 'molo17/gluesync-mssql-cdc:2.3.2.4',
+        labels: ['com.molo17.conductor.type=agent'],
+      },
+      'gluesync-chronos': {
+        image: 'molo17/gluesync-chronos:0.3.6-debian',
+        labels: ['com.molo17.conductor.type=module'],
+      },
+      grafana: {
+        image: 'molo17/grafana:13.0.14.dashboard3',
+        labels: ['com.molo17.conductor.type=third-party'],
+      },
+      custom: {
+        // eslint-disable-next-line no-template-curly-in-string -- a compose interpolation
+        image: 'molo17/gluesync-chronos:${CHRONOS_TAG:-0.3.6}',
+        labels: ['com.molo17.conductor.type=module'],
+      },
+    },
+  } as unknown as RawComposeFile;
+
+  // "Update all" on beta with the catalog rows of 29 Nov 2026
+  const beta = ok({
+    agentVersion: '2.3.3.0.66c2d05a26',
+    modules: [
+      { id: 'gluesync-chronos', version: '0.1.75' },
+      { id: 'grafana', version: '13.0.14.dashboard3.develop' },
+      { id: 'custom', version: '0.1.75' },
+    ],
+    skipped: [],
+  });
+  const ids = [
+    'gluesync-core-hub',
+    'mssql-agent',
+    'gluesync-chronos',
+    'grafana',
+    'custom',
+  ];
+
+  it('leaves out every service whose new version is older, with the reason', async () => {
+    const { prepare, edited } = load(beta);
+    const result = await prepare(stack, ids, 'beta');
+
+    // A commit build of the running Core Hub release is older too
+    assert.deepEqual(
+      result.skipped.map(s => s.id),
+      ['gluesync-core-hub', 'gluesync-chronos', 'grafana', 'mssql-agent'],
+    );
+    assert.match(
+      result.skipped.find(s => s.id === 'gluesync-chronos')?.reason ?? '',
+      /0\.1\.75 on the beta channel is older than the running 0\.3\.6/,
+    );
+    assert.match(
+      result.skipped.find(s => s.id === 'mssql-agent')?.reason ?? '',
+      /runs Core Hub's version/,
+    );
+    // `${CHRONOS_TAG}` is the customer's, never compared nor rewritten here
+    assert.deepEqual(result.effectiveIds, ['custom']);
+    assert.deepEqual(edited[0].ids, ['custom']);
+  });
+
+  it('holds back Core Hub and every agent when one agent is refused, naming it', async () => {
+    const twoAgents = {
+      services: {
+        'gluesync-core-hub': {
+          image: 'molo17/gluesync-core-hub:2.3.3.0',
+          labels: ['com.molo17.conductor.type=core-hub'],
+        },
+        // Ahead of the GA row: it would go back
+        'mssql-agent': {
+          image: 'molo17/gluesync-mssql-cdc:2.3.4.0',
+          labels: ['com.molo17.conductor.type=agent'],
+        },
+        'oracle-agent': {
+          image: 'molo17/gluesync-oracle-xstream:2.3.3.0',
+          labels: ['com.molo17.conductor.type=agent'],
+        },
+        'gluesync-chronos': {
+          image: 'molo17/gluesync-chronos:0.3.6',
+          labels: ['com.molo17.conductor.type=module'],
+        },
+      },
+    } as unknown as RawComposeFile;
+    const { prepare } = load(
+      ok({
+        agentVersion: '2.3.3.1',
+        modules: [{ id: 'gluesync-chronos', version: '0.3.7' }],
+        skipped: [],
+      }),
+    );
+    const result = await prepare(
+      twoAgents,
+      ['gluesync-core-hub', 'mssql-agent', 'oracle-agent', 'gluesync-chronos'],
+      'ga',
+    );
+
+    assert.deepEqual(
+      result.skipped.map(s => s.id),
+      ['mssql-agent', 'gluesync-core-hub', 'oracle-agent'],
+    );
+    assert.match(
+      result.skipped.find(s => s.id === 'gluesync-core-hub')?.reason ?? '',
+      /held back with mssql-agent, which is refused: mssql-agent: 2\.3\.3\.1 on the ga channel is older than the running 2\.3\.4\.0/,
+    );
+    // The modules are not held back
+    assert.deepEqual(result.effectiveIds, ['gluesync-chronos']);
+  });
+
+  it('takes an older version the caller asked for', async () => {
+    const { prepare } = load(beta);
+    const result = await prepare(stack, ids, {
+      channel: 'beta',
+      overrides: {},
+      allowDowngrade: ['gluesync-chronos', 'gluesync-core-hub'],
+    });
+
+    assert.deepEqual(
+      result.skipped.map(s => s.id),
+      ['grafana'],
+    );
+    assert.deepEqual(result.effectiveIds, [
+      'gluesync-core-hub',
+      'mssql-agent',
+      'gluesync-chronos',
+      'custom',
+    ]);
+  });
+
+  it('names the override channel in the reason', async () => {
+    const { prepare } = load(beta);
+    const result = await prepare(stack, ['gluesync-chronos'], {
+      channel: 'ga',
+      overrides: { 'gluesync-chronos': 'beta' },
+      allowDowngrade: [],
+    });
+
+    assert.match(result.skipped[0]?.reason ?? '', /on the beta channel/);
+  });
+
+  it('updates as before when nothing goes back', async () => {
+    const { prepare } = load(
+      ok({
+        agentVersion: '2.3.4.0',
+        modules: [
+          { id: 'gluesync-chronos', version: '0.3.7' },
+          { id: 'grafana', version: '13.0.14.dashboard4' },
+        ],
+        skipped: [],
+      }),
+    );
+    const result = await prepare(
+      stack,
+      ['gluesync-core-hub', 'mssql-agent', 'gluesync-chronos', 'grafana'],
+      'ga',
+    );
+
+    assert.deepEqual(result.skipped, []);
+    assert.equal(result.effectiveIds.length, 4);
+  });
+});

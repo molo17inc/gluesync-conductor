@@ -85,6 +85,7 @@ const fakeCoreHub = (pipelines: FakePipeline[]) => {
       p.maintenance = false;
       p.running = true;
     },
+    touchSession: async () => 'alive',
   };
   return {
     api,
