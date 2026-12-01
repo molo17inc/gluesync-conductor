@@ -62,7 +62,7 @@ import {
 } from './pipelineMaintenance.mjs';
 import { backofficeAdmin, kitCompose } from './setup.mjs';
 import { callConductor, containers, corehub, dockerProxy, health, waitConductor } from './stack.mjs';
-import { docker, now, sleep, waitFor } from './util.mjs';
+import { docker, dockerBin, now, run, sleep, waitFor } from './util.mjs';
 
 const ALL = Object.keys(SERVICES);
 const except = (...keep) => ALL.filter(s => !keep.includes(s));
@@ -130,6 +130,31 @@ const stopProxyAfterRecreate = async (ctx, it) => {
 };
 
 const containerOf = async service => (await containers()).find(c => c.service === service && c.state === 'running');
+
+// A hand edit of the kit compose file. Two things made the conductor restore its last-good copy
+// over the edit:
+// - it reads and rewrites the file all the time, so it could read it half-written: it is frozen
+//   meanwhile;
+// - on Docker Desktop for Mac, a write from the host can stay invisible past the old file size to
+//   the containers (the conductor saw a longer file cut at its old length): the file is written
+//   from inside the sandbox daemon, in place (`cat >` keeps the inode its single-file mount holds).
+const editComposeByHand = async (ctx, it, edit) => {
+  const file = path.join(env.kitDir, 'docker-compose.yml');
+  const conductor = await containerOf('gluesync-conductor');
+  const paused = conductor ? (await docker(['pause', conductor.id])).code === 0 : false;
+  if (!paused) it.notes.push('could not pause the conductor for the compose edit: it may read the file half-written');
+  ctx.sampler?.pause();
+  try {
+    const written = await run(dockerBin(), ['exec', '-i', env.dindName, 'sh', '-c', 'cat > "$1"', 'sh', file], {
+      input: edit(fs.readFileSync(file, 'utf8')),
+      timeoutMs: 30000,
+    });
+    if (written.code !== 0) throw new Error(`compose edit failed in the sandbox daemon: ${written.err || written.out}`);
+  } finally {
+    ctx.sampler?.resume();
+    if (paused) await docker(['unpause', conductor.id]);
+  }
+};
 
 // Disk-fault sizes. The kit's conductor runs with CONDUCTOR_UPDATE_MIN_FREE_BYTES=65536 and
 // CONDUCTOR_WRITE_RESERVE_BYTES=4096, so a 256 KiB tmpfs is a meaningful "disk".
@@ -577,24 +602,36 @@ export const PROFILES = [
   },
   {
     name: 'compose-customization',
-    description: 'A customer edit (env var, label with $$, a comment) is added before the update and must survive it.',
-    plan: () => ({ expect: 'updated', customization: true }),
+    description:
+      'A customer edit (env var, label with $$, a comment) is added before the update and must survive it. The conductor and grafana also get a bare `- CUSTOMER_PASSTHROUGH` (takes the host value) and `CUSTOMER_VERSION=1.10`, and grafana a `depends_on`: the new conductor\'s startup adoption removes it, which rewrites every service through mergeServices, and both entries must come out as written (not dropped, not 1.1).',
+    // The new conductor's startup adoption recreates grafana, so the next click can meet its 409
+    // "finishing its startup checks": the user clicks again.
+    plan: () => ({ expect: 'updated', customization: true, minRounds: 6, expectedDrift: [{ service: 'grafana', key: 'depends_on' }] }),
     before: async (ctx, it) => {
-      const file = path.join(env.kitDir, 'docker-compose.yml');
-      const text = fs.readFileSync(file, 'utf8');
       const marker = /(\n {2}grafana:\n)/;
-      if (!marker.test(text)) {
+      if (!marker.test(fs.readFileSync(path.join(env.kitDir, 'docker-compose.yml'), 'utf8'))) {
         it.notes.push('could not find grafana block to customise');
         return;
       }
       // Replacer functions: in a replacement string "$$" would collapse to "$".
-      const edited = text
-        .replace(marker, m => `${m}    # customer note: keep the CUSTOMER_SETTING below\n`)
-        .replace(/(\n {2}grafana:\n(?:.*\n)*? {4}environment:\n)/, m => `${m}      - CUSTOMER_SETTING=keep-me\n`)
-        .replace(/(\n {2}grafana:\n(?:.*\n)*? {4}labels:\n)/, m => `${m}      - customer.note=costs $$5 per month\n`);
-      fs.writeFileSync(file, edited);
-      const r = await kitCompose(['up', '-d', 'grafana']);
-      it.notes.push(`customised grafana in compose (up exit ${r.code})`);
+      const verbatim = '      - CUSTOMER_PASSTHROUGH\n      - CUSTOMER_VERSION=1.10\n';
+      // The kit lives on between iterations: the edit of the previous one goes first, so each line
+      // is there once (a name written twice is merged into one, which reads as a change)
+      const previous = [
+        /^ {4}# customer note: keep the CUSTOMER_SETTING below\n(?: {4}depends_on:\n {6}- gluesync-core-hub\n)?/gm,
+        /^ {6}- (?:CUSTOMER_SETTING=keep-me|CUSTOMER_PASSTHROUGH|CUSTOMER_VERSION=1\.10|customer\.note=costs \$\$5 per month)\n/gm,
+      ];
+      await editComposeByHand(ctx, it, original =>
+        previous
+          .reduce((text, re) => text.replace(re, ''), original)
+          .replace(marker, m => `${m}    # customer note: keep the CUSTOMER_SETTING below\n    depends_on:\n      - gluesync-core-hub\n`)
+          .replace(/(\n {2}grafana:\n(?:.*\n)*? {4}environment:\n)/, m => `${m}      - CUSTOMER_SETTING=keep-me\n${verbatim}`)
+          .replace(/(\n {2}grafana:\n(?:.*\n)*? {4}labels:\n)/, m => `${m}      - customer.note=costs $$5 per month\n`)
+          .replace(/(\n {2}gluesync-conductor:\n(?:.*\n)*? {4}environment:\n)/, m => `${m}${verbatim}`),
+      );
+      // --no-deps: grafana's new depends_on must not bring Core Hub up again
+      const r = await kitCompose(['up', '-d', '--no-deps', 'grafana']);
+      it.notes.push(`customised grafana and the conductor in compose (grafana up exit ${r.code})`);
     },
   },
   {

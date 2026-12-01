@@ -194,6 +194,38 @@ describe('autoAdoptServices', () => {
     assert.equal(hasConductorTypeLabel(out.services.mystery), false);
   });
 
+  it("keeps the conductor's own environment entries when it adopts another service", async () => {
+    const conductorEnv = [
+      'GLUESYNC_HOST=gluesync-core-hub',
+      'COREHUB_KEEPALIVE_INTERVAL_SECONDS=0',
+      'PASSED_THROUGH',
+      'VERSION=1.10',
+    ];
+    const { written } = await run({
+      services: {
+        'gluesync-conductor': {
+          image: 'molo17/gluesync-conductor:0.14.7',
+          labels: [`${LabelPrefix.CONDUCTOR}.type=module`],
+          environment: conductorEnv,
+        },
+        'my-couchbase': {
+          image: 'molo17/gluesync-couchbase:2.3.0',
+          environment: ['PASSED_THROUGH', 'PIN=007'],
+        },
+      },
+    });
+
+    assert.equal(written.length, 1);
+    assert.deepEqual(
+      written[0].services['gluesync-conductor'].environment,
+      conductorEnv,
+    );
+    assert.deepEqual(written[0].services['my-couchbase'].environment, [
+      'PASSED_THROUGH',
+      'PIN=007',
+    ]);
+  });
+
   it('retags a third-party image that is not a Molo17 one', async () => {
     process.env.WINDOWS_YEAR = '2022';
     const { written, retagged } = await run(
