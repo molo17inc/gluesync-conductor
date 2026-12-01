@@ -299,6 +299,15 @@ const runIteration = async (ctx, i, profile, k) => {
     await profile.before?.(ctx, it);
     const pre = await snapshot();
     fs.writeFileSync(path.join(iterDir, 'compose-before.yml'), pre.compose.text);
+    // A user opens the update page once Conductor answers it. Right after a restart (Conductor's own,
+    // or Core Hub's in a profile's `before`) Conductor answers 503 until it reaches Core Hub again, and
+    // the replies below would then be that 503 instead of what the page shows.
+    const answering = await waitFor(
+      'conductor answers the update page',
+      async () => ![0, 503].includes((await callConductor(null, 'wait', 'GET', '/services', { token: ctx.adminToken, timeoutMs: 15000 })).status),
+      { timeoutMs: 120000 },
+    );
+    if (!answering.ok) it.notes.push(`conductor still answered 503 or nothing on GET /services after ${Math.round(answering.ms / 1000)}s`);
     // What the UI does when the update page opens.
     await callConductor(it, 'ui: containers', 'GET', '/containers?type=all', { token: ctx.adminToken });
     await callConductor(it, 'ui: services', 'GET', '/services', { token: ctx.adminToken });
