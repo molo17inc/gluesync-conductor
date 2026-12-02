@@ -50,40 +50,6 @@ function Get-FtpReleaseDirectories {
     }
 }
 
-function Test-FtpDirectoryExistsError {
-    param(
-        [Parameter(Mandatory = $true)] $Exception
-    )
-
-    $ftpResponse = $null
-    $statusDescription = $null
-    $statusCode = $null
-
-    if ($Exception.PSObject.Properties.Name -contains 'Response') {
-        $ftpResponse = $Exception.Response
-    }
-
-    if ($ftpResponse -and $ftpResponse -is [System.Net.FtpWebResponse]) {
-        $statusCode = $ftpResponse.StatusCode
-        $statusDescription = $ftpResponse.StatusDescription
-        $ftpResponse.Close()
-    }
-
-    if ($statusCode -eq [System.Net.FtpStatusCode]::ActionNotTakenFileUnavailable) {
-        return $true
-    }
-
-    if ($statusDescription -and $statusDescription -match "550") {
-        return $true
-    }
-
-    if ($Exception.Message -and $Exception.Message -match "550") {
-        return $true
-    }
-
-    return $false
-}
-
 function Compress-FileToGzip {
     param(
         [Parameter(Mandatory = $true)][string] $InputPath,
@@ -108,6 +74,64 @@ function Compress-FileToGzip {
         if ($gzipStream) { $gzipStream.Dispose() }
         if ($outputStream) { $outputStream.Dispose() }
         if ($inputStream) { $inputStream.Dispose() }
+    }
+}
+
+function Get-FtpStatusCode {
+    param(
+        [Parameter(Mandatory = $true)] $Exception
+    )
+
+    # PowerShell wraps the WebException in a MethodInvocationException: walk the chain.
+    $current = $Exception
+    while ($current) {
+        if ($current -is [System.Net.WebException] -and $current.Response -is [System.Net.FtpWebResponse]) {
+            return [int]$current.Response.StatusCode
+        }
+        $current = $current.InnerException
+    }
+    return $null
+}
+
+function Test-FtpTransientError {
+    param(
+        [Parameter(Mandatory = $true)] $Exception
+    )
+
+    $statusCode = Get-FtpStatusCode -Exception $Exception
+    if ($null -eq $statusCode) {
+        # No FTP reply at all: the server dropped the control connection before answering
+        # ("The underlying connection was closed: The server committed a protocol violation"),
+        # a reset, or a timeout. SFTPGo 2.7.6 does this to any FTP client that has not logged in
+        # yet when its 3-minute idle check runs, so the next attempt succeeds.
+        return $true
+    }
+
+    # 4xx replies (421 too many connections, 425/426 data connection, 450/451) are transient by definition.
+    return ($statusCode -ge 400 -and $statusCode -lt 500)
+}
+
+function Invoke-FtpWithRetry {
+    param(
+        [Parameter(Mandatory = $true)][string] $Description,
+        [Parameter(Mandatory = $true)][scriptblock] $Action,
+        [int] $MaxAttempts = 5
+    )
+
+    $delaySeconds = 5
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            return & $Action
+        }
+        catch {
+            $exception = $_.Exception
+            if ($attempt -ge $MaxAttempts -or -not (Test-FtpTransientError -Exception $exception)) {
+                throw "$Description failed after $attempt attempt(s): $exception"
+            }
+            Write-Warning "$Description failed (attempt $attempt of $MaxAttempts), retrying in ${delaySeconds}s: $($exception.Message)"
+            Start-Sleep -Seconds $delaySeconds
+            $delaySeconds = [Math]::Min($delaySeconds * 2, 30)
+        }
     }
 }
 
@@ -136,24 +160,31 @@ function Ensure-FtpDirectory {
         $currentPath = "$currentPath/$segment"
         $currentUri = "$baseUri$currentPath"
 
-        try {
-            $request = [System.Net.FtpWebRequest]::Create($currentUri)
-            $request.Method = [System.Net.WebRequestMethods+Ftp]::MakeDirectory
-            $request.Credentials = New-Object System.Net.NetworkCredential($Username, $Password)
-            $request.UsePassive = $true
-            $request.KeepAlive = $false
-            $response = $request.GetResponse()
-            $response.Close()
-            Write-Host "Ensured FTP directory exists: ${currentUri}"
-        }
-        catch {
-            $exception = $_.Exception
-            if (Test-FtpDirectoryExistsError -Exception $exception) {
-                Write-Host "FTP directory already exists: ${currentUri}"
-                continue
+        $result = Invoke-FtpWithRetry -Description "Ensuring FTP directory ${currentUri}" -Action {
+            try {
+                $request = [System.Net.FtpWebRequest]::Create($currentUri)
+                $request.Method = [System.Net.WebRequestMethods+Ftp]::MakeDirectory
+                $request.Credentials = New-Object System.Net.NetworkCredential($Username, $Password)
+                $request.UsePassive = $true
+                $request.KeepAlive = $false
+                $response = $request.GetResponse()
+                $response.Close()
+                return "created"
             }
+            catch {
+                # 550 on MKD = the directory already exists. Any other reply goes to the retry logic.
+                if ((Get-FtpStatusCode -Exception $_.Exception) -eq 550) {
+                    return "exists"
+                }
+                throw
+            }
+        }
 
-            throw "Failed to ensure FTP directory ${currentUri}: $exception"
+        if ($result -eq "exists") {
+            Write-Host "FTP directory already exists: ${currentUri}"
+        }
+        else {
+            Write-Host "Ensured FTP directory exists: ${currentUri}"
         }
     }
 }
@@ -171,46 +202,45 @@ function Upload-FtpFile {
     }
 
     $localFileName = [System.IO.Path]::GetFileName($LocalPath)
-    Write-Host "Starting FTP upload of $localFileName to $RemoteUri"
-    $ftpRequest = [System.Net.FtpWebRequest]::Create($RemoteUri)
-    $ftpRequest.Method = [System.Net.WebRequestMethods+Ftp]::UploadFile
-    $ftpRequest.Credentials = New-Object System.Net.NetworkCredential($Username, $Password)
-    $ftpRequest.UseBinary = $true
-    $ftpRequest.UsePassive = $true
-    $ftpRequest.KeepAlive = $false
-
     $fileContent = [System.IO.File]::ReadAllBytes($LocalPath)
-    $ftpRequest.ContentLength = $fileContent.Length
 
-    $requestStream = $null
-    $response = $null
+    Invoke-FtpWithRetry -Description "FTP upload of $localFileName to $RemoteUri" -Action {
+        Write-Host "Starting FTP upload of $localFileName to $RemoteUri"
+        $ftpRequest = [System.Net.FtpWebRequest]::Create($RemoteUri)
+        $ftpRequest.Method = [System.Net.WebRequestMethods+Ftp]::UploadFile
+        $ftpRequest.Credentials = New-Object System.Net.NetworkCredential($Username, $Password)
+        $ftpRequest.UseBinary = $true
+        $ftpRequest.UsePassive = $true
+        $ftpRequest.KeepAlive = $false
+        $ftpRequest.ContentLength = $fileContent.Length
 
-    try {
-        $requestStream = $ftpRequest.GetRequestStream()
-        $requestStream.Write($fileContent, 0, $fileContent.Length)
-        $requestStream.Flush()
-        $requestStream.Dispose()
         $requestStream = $null
-
-        $response = $ftpRequest.GetResponse()
-        $statusDescription = $response.StatusDescription
+        $response = $null
 
         try {
-            $response.Close()
-        }
-        catch {
-            Write-Warning "FTP server closed connection early: $_"
-        }
+            $requestStream = $ftpRequest.GetRequestStream()
+            $requestStream.Write($fileContent, 0, $fileContent.Length)
+            $requestStream.Flush()
+            $requestStream.Dispose()
+            $requestStream = $null
 
-        Write-Host "FTP upload completed ($statusDescription)"
-    }
-    catch {
-        throw "FTP upload failed: $_"
-    }
-    finally {
-        if ($requestStream) { $requestStream.Dispose() }
-        if ($response) { $response.Dispose() }
-    }
+            $response = $ftpRequest.GetResponse()
+            $statusDescription = $response.StatusDescription
+
+            try {
+                $response.Close()
+            }
+            catch {
+                Write-Warning "FTP server closed connection early: $_"
+            }
+
+            Write-Host "FTP upload completed ($statusDescription)"
+        }
+        finally {
+            if ($requestStream) { $requestStream.Dispose() }
+            if ($response) { $response.Dispose() }
+        }
+    } | Out-Null
 }
 
 if ([string]::IsNullOrWhiteSpace($ftpSite) -or [string]::IsNullOrWhiteSpace($ftpUser) -or [string]::IsNullOrWhiteSpace($ftpPassword)) {
