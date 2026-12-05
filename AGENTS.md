@@ -192,7 +192,7 @@ These rules apply to every review, human or AI, of the merge request and of the 
 ## Opening a merge request
 
 **Every merge request is opened the same way**: a Conventional Commits title, target `develop`, the author as assignee,
-and an English description with: what changes and why; how it was tested (the suite count of `yarn test`, `yarn lint`
+`daniele.angeli` as reviewer, and an English description with: what changes and why; how it was tested (the suite count of `yarn test`, `yarn lint`
 and `yarn type-check`, the sandbox profiles run, and a lab run on the platforms the change touches: Linux, Windows
 Server 2019/2022, Swarm, Podman); what was not run; the variable or label that turns a new behaviour off, with its
 default; and the ticket. A change that needs a step outside this repository names it, with the merge request there and
