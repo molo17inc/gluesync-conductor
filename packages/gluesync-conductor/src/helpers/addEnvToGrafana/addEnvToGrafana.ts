@@ -1,6 +1,7 @@
 import { composeServiceFieldConfig } from '../../models/composeFile.model';
 import { getLogger } from '../../utils/logger';
 import extractKeyValue from '../composeFile/extractKeyValue/extractKeyValue';
+import { withEntry } from '../composeFile/composeEntries/composeEntries';
 import { AddEnvToGrafana } from './addEnvToGrafana.model';
 
 const addEnvToGrafana: AddEnvToGrafana = services => {
@@ -24,16 +25,13 @@ const addEnvToGrafana: AddEnvToGrafana = services => {
     return { services, updatedIds: [] };
   }
 
-  const nextEnv = {
-    ...normalizedEnv,
-    GF_SECURITY_ALLOW_EMBEDDING: 'true',
-  };
-
-  const envArray = Object.entries(nextEnv).map(([k, v]) => `${k}=${v}`);
-
   const updatedService = {
     ...service,
-    environment: envArray,
+    environment: withEntry(
+      service.environment,
+      'GF_SECURITY_ALLOW_EMBEDDING',
+      'true',
+    ),
   };
 
   return {

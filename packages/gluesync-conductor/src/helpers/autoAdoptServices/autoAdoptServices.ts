@@ -1,5 +1,4 @@
 import {
-  composeServiceFieldConfig,
   LabelPrefix,
   RawComposeFile,
   RawComposeService,
@@ -10,7 +9,7 @@ import fetchAllServicesInCompose from '../fetchAllServicesInCompose/fetchAllServ
 import { THIRD_PARTY_SERVICES } from '../fetchAllServicesInCompose/fetchAllServicesInCompose.model';
 import parseImage from '../parseImage/parseImage';
 import { inferTypeFromAgentsJson } from '../inferServiceType/inferServiceType';
-import extractKeyValue from '../composeFile/extractKeyValue/extractKeyValue';
+import { toEntryList } from '../composeFile/composeEntries/composeEntries';
 import removeDependsOnFromServices from '../removeDependsOnFromServices/removeDependsOnFromServices';
 import addGluesyncHostToAgents from '../addGluesyncHostToAgents/addGluesyncHostToAgents';
 import addNetworkToServices from '../addNetworkToServices/addNetworkToServices';
@@ -365,15 +364,8 @@ const adoptManagedService = (
     ctx,
   );
 
-  // Normalize environment
-  const normalizedEnv = extractKeyValue(
-    composeServiceFieldConfig.environment.separator,
-    platformAdjustedService.environment,
-  );
-
-  const envArray = Object.entries(normalizedEnv).map(
-    ([key, value]) => `${key}=${value}`,
-  );
+  // List form, each entry as written
+  const envArray = toEntryList(platformAdjustedService.environment);
 
   return {
     id,

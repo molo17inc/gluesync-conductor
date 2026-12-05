@@ -74,8 +74,21 @@ const composeDrift = (pre, post, preServices, services) => {
 const customizationChecks = post => {
   const keep = ['CUSTOMER_SETTING=keep-me', 'customer.note=costs $$5 per month'];
   const missing = keep.filter(k => !post.compose.text.includes(k));
+  // In the conductor and in grafana, each exactly as written (a bare name, and 1.10 not 1.1)
+  const verbatim = [/^\s+- CUSTOMER_PASSTHROUGH\s*$/gm, /^\s+- CUSTOMER_VERSION=1\.10\s*$/gm];
+  const altered = verbatim
+    .map(re => [re.source, (post.compose.text.match(re) || []).length])
+    .filter(([, count]) => count !== 2);
   return [
     result('compose', 'compose.customer-edits-kept', missing.length === 0, missing.length ? `customer edits lost: ${missing.join(', ')}` : 'customer env var and label kept'),
+    result(
+      'compose',
+      'compose.customer-env-verbatim',
+      altered.length === 0,
+      altered.length
+        ? `env entries not kept as written in the conductor and grafana: ${altered.map(([re, n]) => `${re} found ${n}/2`).join('; ')}`
+        : 'bare CUSTOMER_PASSTHROUGH and CUSTOMER_VERSION=1.10 kept as written in the conductor and grafana',
+    ),
     result(
       'compose',
       'compose.customer-comment-kept',

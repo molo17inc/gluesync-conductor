@@ -127,6 +127,46 @@ describe('mergeTwoServices (via mergeServices)', () => {
     assert.deepEqual(merged.environment, ['A=1', 'B=3']);
     assert.deepEqual(merged.labels, ['x=1', 'y=2']);
   });
+
+  it('keeps every environment entry as it is written', () => {
+    const environment = [
+      'PASSED_THROUGH',
+      'VERSION=1.10',
+      'PIN=007',
+      'HEX=0x1F',
+      'BIG=1e3',
+      'PADDED=  a b ',
+      'EMPTY=',
+      'COREHUB_KEEPALIVE_INTERVAL_SECONDS=0',
+    ];
+
+    const merged = merge({ environment }, {});
+
+    assert.deepEqual(merged.environment, environment);
+  });
+
+  it('turns a null value of the map form into a bare name, not "null"', () => {
+    const merged = merge(
+      { environment: { PASSED_THROUGH: null, VERSION: '1.10', ZERO: 0 } },
+      {},
+    );
+
+    assert.deepEqual(merged.environment, [
+      'PASSED_THROUGH',
+      'VERSION=1.10',
+      'ZERO=0',
+    ]);
+  });
+
+  it('replaces an entry of the same name where it stands, bare or not', () => {
+    const merged = merge(
+      { environment: ['A=1', 'B', 'C=3'], labels: ['x=1.10', 'y'] },
+      { environment: ['B=2', 'A'], labels: ['y=2'] },
+    );
+
+    assert.deepEqual(merged.environment, ['A', 'B=2', 'C=3']);
+    assert.deepEqual(merged.labels, ['x=1.10', 'y=2']);
+  });
 });
 
 describe('mergeComposeFiles', () => {
