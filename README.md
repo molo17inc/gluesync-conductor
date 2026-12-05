@@ -505,6 +505,10 @@ yarn test
 yarn build
 ```
 
+## Contributing
+
+How code is written here, what a review checks, the quality gates and the release steps are in [AGENTS.md](./AGENTS.md).
+
 ## License
 
 This project is dual-licensed under the GNU General Public License (GPL) Version 3 and the MOLO17 Commercial License. See the main project README for details.
