@@ -62,6 +62,10 @@ const main = async () => {
         shard: option('shard', ''),
         exclude: [...list(process.env.SANDBOX_EXCLUDE_PROFILES), ...list(option('exclude', ''))],
       });
+      // THROWAWAY (never merged): induce one failed iteration to check that shard 1 of the CI job goes red.
+      if (process.env.SANDBOX_E2E_FORCE_FAIL === '1' && run.iterations.length) {
+        run.iterations[0].outcome = 'fail';
+      }
       const failed = run.iterations.filter(it => it.outcome === 'fail');
       if (failed.length) {
         say(`FAILED: ${failed.length} of ${run.iterations.length} iteration(s): ${failed.map(it => it.profile).join(', ')}`);
