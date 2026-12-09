@@ -115,6 +115,8 @@ sandbox:
     DOCKER_HOST: unix:///var/run/docker.sock
     SANDBOX_IMAGE_MIRROR: nexus.hq.molo17.com/molo17-local
     ALPINE_MIRROR: https://nexus.hq.molo17.com/repository/alpine-proxy
+    # Throwaway E2E for !203: kill iterate after 60 s on every shard
+    SANDBOX_ITERATE_BUDGET: '60'
   script:
     # parallel: 4 sets CI_NODE_INDEX (1-based) and CI_NODE_TOTAL; the script reads them.
     - sh ci/sandbox-job.sh
@@ -127,6 +129,7 @@ sandbox:
       junit: sandbox/reports/*/junit.xml
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "push"
 
 docker_images:
   stage: deploy
