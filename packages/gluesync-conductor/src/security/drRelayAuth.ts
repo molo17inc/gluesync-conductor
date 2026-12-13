@@ -1,5 +1,10 @@
 /* eslint-disable functional/immutable-data, functional/prefer-immutable-types -- the replay memory of the verifier is mutable state by nature */
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+} from 'node:crypto';
 
 /**
  * Requests a disaster-recovery pair relays to this Conductor: while this
@@ -67,6 +72,12 @@ export type DrHmacVerifierOptions = Readonly<{
 }>;
 
 export type DrHmacVerifier = Readonly<{
+  /**
+   * The X-GS-DR-Auth header of the answer to the request signed with
+   * requestHeader, as the Core Hub's DrHmac.signResponse: the active node passes
+   * the answer back only when it verifies.
+   */
+  signResponse: (requestHeader: string, status: number, body: Buffer) => string;
   /** Whether header signs exactly this request, in the window, and is new. */
   verify: (
     header: string | undefined,
@@ -95,6 +106,33 @@ export const drRelaySignature = (
   ].join('\n');
   return createHmac('sha256', sharedSecret).update(canonical).digest('hex');
 };
+
+/**
+ * The signature of an answer, as the Core Hub's DrHmac.signResponse:
+ * HMAC-SHA256(secret, "response\n<ts>\n<nodeId>\n<nonce>\n<status>\n<request
+ * header>\n<sha256hex(body)>"), sent as <ts>.<nodeId>.<nonce>.<signature>.
+ */
+export const drRelayResponseSignature = (
+  sharedSecret: string,
+  parts: Readonly<{ ts: string; signer: string; nonce: string }>,
+  status: number,
+  requestHeader: string,
+  body: Buffer,
+): string => {
+  const canonical = [
+    'response',
+    parts.ts,
+    parts.signer,
+    parts.nonce,
+    String(status),
+    requestHeader,
+    sha256Hex(body),
+  ].join('\n');
+  return createHmac('sha256', sharedSecret).update(canonical).digest('hex');
+};
+
+/** The node id an answer is signed with when GS_DR_NODE_ID is unset. */
+export const DEFAULT_RESPONSE_SIGNER = 'peer-module';
 
 const signatureMatches = (expected: string, given: string): boolean => {
   const a = Buffer.from(expected);
@@ -164,7 +202,25 @@ export const createDrHmacVerifier = (
     );
   };
 
-  return { verify };
+  const signResponse: DrHmacVerifier['signResponse'] = (
+    requestHeader,
+    status,
+    body,
+  ) => {
+    const ts = String(clock());
+    const signer = options.nodeId ?? DEFAULT_RESPONSE_SIGNER;
+    const nonce = randomBytes(16).toString('hex');
+    const signature = drRelayResponseSignature(
+      options.sharedSecret,
+      { ts, signer, nonce },
+      status,
+      requestHeader,
+      body,
+    );
+    return `${ts}.${signer}.${nonce}.${signature}`;
+  };
+
+  return { verify, signResponse };
 };
 
 const NO_VERIFIER = 'none';

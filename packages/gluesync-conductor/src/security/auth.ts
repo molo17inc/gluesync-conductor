@@ -55,6 +55,18 @@ export interface AuthenticatedRequest extends FastifyRequest {
 
 const DR_PENDING = 'drRelayPending';
 const DR_RAW_BODY = 'drRawBody';
+const DR_SIGNED_REQUEST = 'drSignedRequest';
+
+/** The bytes of a serialized answer, null for a stream, which is not signed. */
+const answerBytes = (payload: unknown): Buffer | null => {
+  if (payload === null || payload === undefined) {
+    return Buffer.alloc(0);
+  }
+  if (typeof payload === 'string') {
+    return Buffer.from(payload);
+  }
+  return Buffer.isBuffer(payload) ? payload : null;
+};
 
 const headerValue = (
   value: string | readonly string[] | undefined,
@@ -106,6 +118,12 @@ const addDrRelayHooks: FastifyPluginCallback = (fastify, _opts, done) => {
           error: 'Invalid disaster-recovery signature',
         });
       }
+      // Verified: the answer, refusal included, is signed for this request.
+      Reflect.set(
+        req,
+        DR_SIGNED_REQUEST,
+        headerValue(req.headers[DR_AUTH_HEADER]),
+      );
       if (!isRelayedBodyAllowed(req.method, req.body)) {
         return reply.code(403).send({
           success: false,
@@ -129,6 +147,22 @@ const addDrRelayHooks: FastifyPluginCallback = (fastify, _opts, done) => {
       return undefined;
     },
   );
+
+  // eslint-disable-next-line functional/prefer-immutable-types -- the reply gets the signature header
+  fastify.addHook('onSend', async (req, reply, payload) => {
+    const requestHeader = Reflect.get(req, DR_SIGNED_REQUEST) as
+      | string
+      | undefined;
+    const bytes = answerBytes(payload);
+    const verifier = getDrVerifier();
+    if (requestHeader !== undefined && bytes !== null && verifier !== null) {
+      reply.header(
+        DR_AUTH_HEADER,
+        verifier.signResponse(requestHeader, reply.statusCode, bytes),
+      );
+    }
+    return payload;
+  });
 
   done();
 };
