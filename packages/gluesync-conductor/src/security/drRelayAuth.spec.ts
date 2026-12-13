@@ -7,6 +7,7 @@ import { type Introspector, setIntrospector } from './corehubIntrospect';
 import {
   type DrHmacVerifier,
   createDrHmacVerifier,
+  drRelayResponseSignature,
   drRelaySignature,
   MAX_SKEW_SECONDS,
   isRelayedBodyAllowed,
@@ -23,6 +24,9 @@ const GET_PATH = '/containers?type=all';
 const GET_HEADER = `${NOW}.site-a.${NONCE}.2bb270fb680b2d991004956db824fd785b37fddb9bc0ddf521743f168105b1db`;
 const POST_BODY =
   '{"action":"update","ids":["service-a"],"releaseChannel":"ga"}';
+const ANSWER_BODY = '{"success":true,"data":[]}';
+const ANSWER_SIGNATURE =
+  '6526f783a5be647f87c9baf2fd8199fd7330ff3b680fb422e3b792dd67830414';
 const POST_HEADER = `${NOW}.site-a.${NONCE}.f9d2ccba62418f75c1510cd3205424ea6bd2c2e3e7c260ed74bab3d3bd7856a6`;
 
 const verifier = (
@@ -59,6 +63,39 @@ describe('DrHmacVerifier', () => {
         Buffer.alloc(0),
       ),
       GET_HEADER.split('.')[3],
+    );
+  });
+
+  it('signs an answer the Core Hub way', () => {
+    assert.equal(
+      drRelayResponseSignature(
+        SECRET,
+        { ts: String(NOW), signer: 'site-b', nonce: NONCE },
+        200,
+        GET_HEADER,
+        Buffer.from(ANSWER_BODY),
+      ),
+      ANSWER_SIGNATURE,
+    );
+    const [ts, signer, nonce, signature] = verifier()
+      .signResponse(GET_HEADER, 200, Buffer.from(ANSWER_BODY))
+      .split('.');
+    assert.equal(ts, String(NOW));
+    assert.equal(signer, 'site-b');
+    assert.equal(
+      signature,
+      drRelayResponseSignature(
+        SECRET,
+        { ts, signer, nonce },
+        200,
+        GET_HEADER,
+        Buffer.from(ANSWER_BODY),
+      ),
+    );
+    const unnamed = createDrHmacVerifier({ sharedSecret: SECRET });
+    assert.equal(
+      unnamed.signResponse(GET_HEADER, 200, Buffer.alloc(0)).split('.')[1],
+      'peer-module',
     );
   });
 
@@ -193,6 +230,19 @@ describe('authPlugin with a relayed request', () => {
     assert.deepEqual(response.json(), {
       user: { username: 'dr-relay:user-a', role: 'EXTERNAL_MODULE' },
     });
+    const [ts, signer, nonce, signature] = String(
+      response.headers['x-gs-dr-auth'],
+    ).split('.');
+    assert.equal(
+      signature,
+      drRelayResponseSignature(
+        SECRET,
+        { ts, signer, nonce },
+        200,
+        GET_HEADER,
+        response.rawPayload,
+      ),
+    );
     await app.close();
   });
 
@@ -223,10 +273,13 @@ describe('authPlugin with a relayed request', () => {
       (await app.inject({ method: 'GET', url: GET_PATH, headers })).statusCode,
       200,
     );
-    assert.equal(
-      (await app.inject({ method: 'GET', url: GET_PATH, headers })).statusCode,
-      401,
-    );
+    const replayed = await app.inject({
+      method: 'GET',
+      url: GET_PATH,
+      headers,
+    });
+    assert.equal(replayed.statusCode, 401);
+    assert.equal(replayed.headers['x-gs-dr-auth'], undefined);
     await app.close();
   });
 
