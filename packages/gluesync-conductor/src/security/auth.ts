@@ -57,7 +57,7 @@ const DR_PENDING = 'drRelayPending';
 const DR_RAW_BODY = 'drRawBody';
 
 const headerValue = (
-  value: string | string[] | undefined,
+  value: string | readonly string[] | undefined,
 ): string | undefined => (typeof value === 'string' ? value : undefined);
 
 // A request the active Core Hub of a disaster-recovery pair relays here, see
