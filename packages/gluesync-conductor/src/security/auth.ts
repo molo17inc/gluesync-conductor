@@ -4,6 +4,7 @@ import type {
   FastifyRequest,
 } from 'fastify';
 import fp from 'fastify-plugin';
+import { Readable } from 'node:stream';
 
 import { type CurrentUser } from './types';
 import {
@@ -15,6 +16,14 @@ import {
 import { getIntrospector } from './corehubIntrospect';
 import { getLogger } from '../utils/logger';
 import buildDiagnosis from '../diagnosis/buildDiagnosis';
+import {
+  DR_AUTH_HEADER,
+  DR_RELAY_ROLE_HEADER,
+  DR_RELAY_USER_HEADER,
+  getDrVerifier,
+  isRelayedBodyAllowed,
+  isRelayedEndpoint,
+} from './drRelayAuth';
 
 const BYPASS_PATHS: ReadonlySet<string> = new Set([
   '/health',
@@ -43,6 +52,91 @@ export interface AuthenticatedRequest extends FastifyRequest {
   currentUser?: CurrentUser;
 }
 
+const DR_PENDING = 'drRelayPending';
+const DR_RAW_BODY = 'drRawBody';
+
+const headerValue = (
+  value: string | string[] | undefined,
+): string | undefined => (typeof value === 'string' ? value : undefined);
+
+// A request the active Core Hub of a disaster-recovery pair relays here, see
+// drRelayAuth.ts. It is recognised on its header before any user check, but
+// only verified once its body is read (preValidation), since the signature
+// covers the raw body.
+const addDrRelayHooks: FastifyPluginCallback = (fastify, _opts, done) => {
+  fastify.addHook('preParsing', async (req, _reply, payload) => {
+    if (Reflect.get(req, DR_PENDING) !== true) {
+      return payload;
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of payload) {
+      chunks.push(
+        Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string),
+      );
+    }
+    const raw = Buffer.concat(chunks);
+    Reflect.set(req, DR_RAW_BODY, raw);
+    const replay = Readable.from([raw]);
+    Reflect.set(replay, 'receivedEncodedLength', raw.length);
+    return replay;
+  });
+
+  fastify.addHook(
+    'preValidation',
+    async (
+      req: Readonly<AuthenticatedRequest>,
+      reply: Readonly<FastifyReply>,
+    ) => {
+      if (Reflect.get(req, DR_PENDING) !== true) {
+        return undefined;
+      }
+      const raw =
+        (Reflect.get(req, DR_RAW_BODY) as Buffer | undefined) ??
+        Buffer.alloc(0);
+      const verified =
+        getDrVerifier()?.verify(
+          headerValue(req.headers[DR_AUTH_HEADER]),
+          req.method,
+          req.url,
+          raw,
+        ) === true;
+      if (!verified) {
+        getLogger().warn(
+          { method: req.method, url: req.url },
+          'Refused a disaster-recovery relayed request: bad or replayed signature',
+        );
+        return reply.code(401).send({
+          success: false,
+          error: 'Invalid disaster-recovery signature',
+        });
+      }
+      if (!isRelayedBodyAllowed(req.method, req.body)) {
+        return reply.code(403).send({
+          success: false,
+          error: 'Only the update action is relayed',
+        });
+      }
+      const relayUser =
+        headerValue(req.headers[DR_RELAY_USER_HEADER]) ?? 'unknown';
+      const relayRole =
+        headerValue(req.headers[DR_RELAY_ROLE_HEADER]) ?? 'unknown';
+      getLogger().info(
+        { method: req.method, url: req.url, relayUser, relayRole },
+        'Disaster-recovery relayed request from the active Core Hub',
+      );
+      // The active Core Hub authorized the user; the signature fixes the
+      // endpoint and body, so the relay acts as an external module.
+      Reflect.set(req, 'currentUser', {
+        username: `dr-relay:${relayUser}`,
+        role: UserRole.EXTERNAL_MODULE,
+      });
+      return undefined;
+    },
+  );
+
+  done();
+};
+
 const authPlugin: FastifyPluginCallback = (fastify, _opts, done) => {
   fastify.addHook(
     'onRequest',
@@ -51,6 +145,18 @@ const authPlugin: FastifyPluginCallback = (fastify, _opts, done) => {
       reply: Readonly<FastifyReply>,
     ) => {
       if (isBypassPath(req.url)) {
+        return undefined;
+      }
+
+      const drHeader = headerValue(req.headers[DR_AUTH_HEADER]);
+      if (drHeader !== undefined && getDrVerifier() !== null) {
+        if (!isRelayedEndpoint(req.method, req.url)) {
+          return reply.code(403).send({
+            success: false,
+            error: 'Not an endpoint a disaster-recovery pair relays',
+          });
+        }
+        Reflect.set(req, DR_PENDING, true);
         return undefined;
       }
 
@@ -114,7 +220,7 @@ const authPlugin: FastifyPluginCallback = (fastify, _opts, done) => {
     },
   );
 
-  done();
+  addDrRelayHooks(fastify, _opts, done);
 };
 
 export default fp(authPlugin, {
