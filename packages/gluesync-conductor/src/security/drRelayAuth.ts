@@ -1,3 +1,4 @@
+/* eslint-disable functional/immutable-data, functional/prefer-immutable-types -- the replay memory of the verifier is mutable state by nature */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
 /**
@@ -54,7 +55,8 @@ export const isRelayedBodyAllowed = (method: string, body: unknown): boolean =>
 const sha256Hex = (body: Buffer): string =>
   createHash('sha256').update(body).digest('hex');
 
-export interface DrHmacVerifierOptions {
+// eslint-disable-next-line functional/no-mixed-types
+export type DrHmacVerifierOptions = Readonly<{
   sharedSecret: string;
   /** This site's GS_DR_NODE_ID, when known: a header of its own is refused. */
   nodeId?: string;
@@ -62,125 +64,138 @@ export interface DrHmacVerifierOptions {
   clock?: () => number;
   /** Monotonic milliseconds; tests replace it. */
   monotonicMs?: () => number;
-}
+}>;
 
-export class DrHmacVerifier {
-  private readonly seen = new Map<string, number>();
-  private readonly clock: () => number;
-  private readonly monotonicMs: () => number;
-  private readonly startedAt: number;
-  private readonly startedAtMs: number;
-
-  constructor(private readonly options: DrHmacVerifierOptions) {
-    this.clock = options.clock ?? ((): number => Math.floor(Date.now() / 1000));
-    this.monotonicMs = options.monotonicMs ?? ((): number => performance.now());
-    this.startedAt = this.clock();
-    this.startedAtMs = this.monotonicMs();
-  }
-
-  /** The signature of a request, as the Core Hub's DrHmac.computeSignature. */
-  static signature(
-    sharedSecret: string,
-    parts: Readonly<{ ts: string; signer: string; nonce: string }>,
-    method: string,
-    path: string,
-    body: Buffer,
-  ): string {
-    const canonical = [
-      'request',
-      parts.ts,
-      parts.signer,
-      parts.nonce,
-      method.toUpperCase(),
-      path,
-      sha256Hex(body),
-    ].join('\n');
-    return createHmac('sha256', sharedSecret).update(canonical).digest('hex');
-  }
-
+export type DrHmacVerifier = Readonly<{
   /** Whether header signs exactly this request, in the window, and is new. */
-  verify(
+  verify: (
     header: string | undefined,
     method: string,
     path: string,
-    body: Buffer = Buffer.alloc(0),
-  ): boolean {
+    body?: Buffer,
+  ) => boolean;
+}>;
+
+/** The signature of a request, as the Core Hub's DrHmac.computeSignature. */
+export const drRelaySignature = (
+  sharedSecret: string,
+  parts: Readonly<{ ts: string; signer: string; nonce: string }>,
+  method: string,
+  path: string,
+  body: Buffer,
+): string => {
+  const canonical = [
+    'request',
+    parts.ts,
+    parts.signer,
+    parts.nonce,
+    method.toUpperCase(),
+    path,
+    sha256Hex(body),
+  ].join('\n');
+  return createHmac('sha256', sharedSecret).update(canonical).digest('hex');
+};
+
+const signatureMatches = (expected: string, given: string): boolean => {
+  const a = Buffer.from(expected);
+  const b = Buffer.from(given);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
+export const createDrHmacVerifier = (
+  options: DrHmacVerifierOptions,
+): DrHmacVerifier => {
+  const clock = options.clock ?? ((): number => Math.floor(Date.now() / 1000));
+  const monotonicMs = options.monotonicMs ?? ((): number => performance.now());
+  const startedAt = clock();
+  const startedAtMs = monotonicMs();
+  // Verified signatures and their timestamps, oldest first.
+  const seen = new Map<string, number>();
+
+  const isStarting = (): boolean =>
+    monotonicMs() - startedAtMs < MAX_SKEW_SECONDS * 1000;
+
+  const firstSeen = (signature: string, seconds: number, now: number) => {
+    [...seen.entries()]
+      .filter(([, at]) => at < now - MAX_SKEW_SECONDS)
+      .forEach(([key]) => seen.delete(key));
+    if (seen.has(signature)) {
+      return false;
+    }
+    const oldest = seen.keys().next().value;
+    if (seen.size >= MAX_REMEMBERED && oldest !== undefined) {
+      seen.delete(oldest);
+    }
+    seen.set(signature, seconds);
+    return true;
+  };
+
+  const verify: DrHmacVerifier['verify'] = (
+    header,
+    method,
+    path,
+    body = Buffer.alloc(0),
+  ) => {
     const parts = header?.split('.');
     if (parts?.length !== HEADER_PARTS) {
       return false;
     }
     const [ts, signer, nonce, signature] = parts;
-    if (!/^\d+$/.test(ts) || signer === this.options.nodeId) {
+    if (!/^\d+$/.test(ts) || signer === options.nodeId) {
       return false;
     }
     const seconds = Number(ts);
-    const now = this.clock();
-    if (Math.abs(now - seconds) > MAX_SKEW_SECONDS) {
+    const now = clock();
+    const outOfWindow = Math.abs(now - seconds) > MAX_SKEW_SECONDS;
+    const beforeStart = seconds < startedAt && isStarting();
+    if (outOfWindow || beforeStart) {
       return false;
     }
-    if (seconds < this.startedAt && this.isStarting()) {
-      return false;
-    }
-    const expected = Buffer.from(
-      DrHmacVerifier.signature(
-        this.options.sharedSecret,
-        { ts, signer, nonce },
-        method,
-        path,
-        body,
-      ),
+    const expected = drRelaySignature(
+      options.sharedSecret,
+      { ts, signer, nonce },
+      method,
+      path,
+      body,
     );
-    const given = Buffer.from(signature);
-    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
-      return false;
-    }
-    return this.firstSeen(signature, seconds, now);
-  }
+    return (
+      signatureMatches(expected, signature) &&
+      firstSeen(signature, seconds, now)
+    );
+  };
 
-  private isStarting(): boolean {
-    return this.monotonicMs() - this.startedAtMs < MAX_SKEW_SECONDS * 1000;
-  }
+  return { verify };
+};
 
-  private firstSeen(signature: string, seconds: number, now: number): boolean {
-    for (const [key, at] of this.seen) {
-      if (at < now - MAX_SKEW_SECONDS) {
-        this.seen.delete(key);
-      }
-    }
-    if (this.seen.has(signature)) {
-      return false;
-    }
-    if (this.seen.size >= MAX_REMEMBERED) {
-      const oldest = this.seen.keys().next().value;
-      if (oldest !== undefined) {
-        this.seen.delete(oldest);
-      }
-    }
-    this.seen.set(signature, seconds);
-    return true;
-  }
-}
-
-let verifier: DrHmacVerifier | null | undefined;
+const NO_VERIFIER = 'none';
+const verifiers = new Map<string, DrHmacVerifier | typeof NO_VERIFIER>();
 
 /**
  * The verifier of this Conductor, null when GS_DR_SHARED_SECRET is unset: the
  * signature path is then off and every request goes through the user check.
  */
 export const getDrVerifier = (): DrHmacVerifier | null => {
-  if (verifier === undefined) {
+  if (!verifiers.has('current')) {
     const sharedSecret = process.env.GS_DR_SHARED_SECRET?.trim();
-    verifier = sharedSecret
-      ? new DrHmacVerifier({
-          sharedSecret,
-          nodeId: process.env.GS_DR_NODE_ID?.trim() || undefined,
-        })
-      : null;
+    verifiers.set(
+      'current',
+      sharedSecret
+        ? createDrHmacVerifier({
+            sharedSecret,
+            nodeId: process.env.GS_DR_NODE_ID?.trim() || undefined,
+          })
+        : NO_VERIFIER,
+    );
   }
-  return verifier;
+  const current = verifiers.get('current');
+  return current === undefined || current === NO_VERIFIER ? null : current;
 };
 
-/** Tests only: forget the verifier, or set one. */
+/** Tests only: forget the verifier (undefined), turn it off (null), or set one. */
 export const resetDrVerifier = (next?: DrHmacVerifier | null): void => {
-  verifier = next;
+  if (next === undefined) {
+    verifiers.delete('current');
+  } else {
+    verifiers.set('current', next ?? NO_VERIFIER);
+  }
 };

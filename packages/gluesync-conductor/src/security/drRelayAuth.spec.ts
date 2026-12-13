@@ -5,7 +5,9 @@ import Fastify from 'fastify';
 import authPlugin, { requireContainerAction } from './auth';
 import { type Introspector, setIntrospector } from './corehubIntrospect';
 import {
-  DrHmacVerifier,
+  type DrHmacVerifier,
+  createDrHmacVerifier,
+  drRelaySignature,
   MAX_SKEW_SECONDS,
   isRelayedBodyAllowed,
   isRelayedEndpoint,
@@ -30,7 +32,7 @@ const verifier = (
     monotonic: () => number;
   }> = {},
 ): DrHmacVerifier =>
-  new DrHmacVerifier({
+  createDrHmacVerifier({
     sharedSecret: SECRET,
     nodeId: options.nodeId ?? 'site-b',
     clock: () => options.now ?? NOW,
@@ -49,7 +51,7 @@ describe('DrHmacVerifier', () => {
 
   it('computes the signature of the vectors', () => {
     assert.equal(
-      DrHmacVerifier.signature(
+      drRelaySignature(
         SECRET,
         { ts: String(NOW), signer: 'site-a', nonce: NONCE },
         'GET',
@@ -78,7 +80,7 @@ describe('DrHmacVerifier', () => {
     assert.equal(v.verify('a.b.c', 'GET', GET_PATH), false);
     assert.equal(v.verify(`x.site-a.${NONCE}.00`, 'GET', GET_PATH), false);
     assert.equal(v.verify(GET_HEADER.slice(0, -2), 'GET', GET_PATH), false);
-    const other = new DrHmacVerifier({
+    const other = createDrHmacVerifier({
       sharedSecret: 'other-secret',
       clock: () => NOW,
       monotonicMs: () => 0,
@@ -111,7 +113,7 @@ describe('DrHmacVerifier', () => {
 
   it('forgets headers out of the window', () => {
     let now = NOW;
-    const v = new DrHmacVerifier({
+    const v = createDrHmacVerifier({
       sharedSecret: SECRET,
       clock: () => now,
       monotonicMs: () => 0,
@@ -230,7 +232,7 @@ describe('authPlugin with a relayed request', () => {
 
   it('refuses a signed body with another action with 403', async () => {
     const body = '{"action":"restart","ids":[]}';
-    const signature = DrHmacVerifier.signature(
+    const signature = drRelaySignature(
       SECRET,
       { ts: String(NOW), signer: 'site-a', nonce: NONCE },
       'POST',
