@@ -383,6 +383,19 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
             enum: releaseChannelTypes,
             description: `Specify release channel between : (${releaseChannelTypes.map(channel => `${channel}`)})`,
           },
+          drainTimeoutSeconds: {
+            type: 'integer',
+            minimum: 30,
+            description:
+              'Update only: how long, in seconds, the pipelines may take to enter maintenance mode before Core Hub changes. Shortens UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS for this update, never lengthens it.',
+          },
+          pairRunId: {
+            type: 'string',
+            minLength: 1,
+            maxLength: 128,
+            description:
+              'Update only: the ID of a disaster-recovery pair update cycle. With it, Core Hub and Chronos are updated on a host whose Core Hub reports STANDBY on its control port; the active site is still refused with 409.',
+          },
           allowDowngrade: {
             type: 'array',
             items: { type: 'string' },
