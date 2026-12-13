@@ -5,6 +5,7 @@ import type {
 } from 'fastify';
 import fp from 'fastify-plugin';
 import { Readable } from 'node:stream';
+import { buffer } from 'node:stream/consumers';
 
 import { type CurrentUser } from './types';
 import {
@@ -64,17 +65,12 @@ const headerValue = (
 // only verified once its body is read (preValidation), since the signature
 // covers the raw body.
 const addDrRelayHooks: FastifyPluginCallback = (fastify, _opts, done) => {
+  // eslint-disable-next-line functional/prefer-immutable-types -- the payload stream is read
   fastify.addHook('preParsing', async (req, _reply, payload) => {
     if (Reflect.get(req, DR_PENDING) !== true) {
       return payload;
     }
-    const chunks: Buffer[] = [];
-    for await (const chunk of payload) {
-      chunks.push(
-        Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string),
-      );
-    }
-    const raw = Buffer.concat(chunks);
+    const raw = await buffer(payload);
     Reflect.set(req, DR_RAW_BODY, raw);
     const replay = Readable.from([raw]);
     Reflect.set(replay, 'receivedEncodedLength', raw.length);
