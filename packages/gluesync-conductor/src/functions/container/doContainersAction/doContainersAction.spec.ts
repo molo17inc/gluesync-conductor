@@ -346,6 +346,7 @@ const load = (options: Options = {}) => {
     [helper('pipelineMaintenance/pipelineMaintenance')]: {
       default: () => 'pipeline maintenance',
       isPipelineMaintenanceEnabled: () => options.pipelineMaintenance ?? true,
+      drainTimeoutForRequest: (seconds?: number) => (seconds ?? 300) * 1000,
     },
     [path.join(root, 'utils/logger')]: { getLogger: () => logger },
   });
