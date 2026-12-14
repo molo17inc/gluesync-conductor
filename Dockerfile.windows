@@ -5,7 +5,7 @@ ARG WINDOWS_VERSION=nanoserver
 ARG WINDOWS_YEAR=2019
 
 # Builder stage
-FROM molo17/node:24.22.3-win-${WINDOWS_VERSION}-${WINDOWS_TAG} AS builder
+FROM molo17/node:24.24.0-win-${WINDOWS_VERSION}-${WINDOWS_TAG} AS builder
 
 WORKDIR C:\opt\gluesync-conductor
 
@@ -17,7 +17,7 @@ RUN yarn install --immutable --immutable-cache
 RUN yarn build
 
 # Final stage: runtime image
-FROM molo17/node:24.22.3-win-${WINDOWS_VERSION}-${WINDOWS_TAG}
+FROM molo17/node:24.24.0-win-${WINDOWS_VERSION}-${WINDOWS_TAG}
 
 ARG WINDOWS_TAG
 ARG WINDOWS_YEAR
@@ -39,8 +39,8 @@ SHELL ["pwsh", "-NoProfile", "-Command", "$ErrorActionPreference = 'Stop';"]
 # a folder still there fails the build.
 # No double quotes in the RUN: Docker passes it on a Windows command line, which
 # strips them before PowerShell parses the script.
-RUN $dockerZip = 'https://download.docker.com/win/static/stable/x86_64/docker-29.9.2.zip'; `
-  $composeExe = 'https://github.com/docker/compose/releases/download/v5.6.1/docker-compose-windows-x86_64.exe'; `
+RUN $dockerZip = 'https://download.docker.com/win/static/stable/x86_64/docker-29.10.2.zip'; `
+  $composeExe = 'https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-windows-x86_64.exe'; `
   Invoke-WebRequest -Uri $dockerZip -OutFile C:/docker.zip; `
   Expand-Archive -Path C:/docker.zip -DestinationPath C:/docker; `
   Copy-Item 'C:/docker/docker/docker.exe' 'C:/Windows/System32/docker.exe'; `
@@ -86,7 +86,7 @@ ENV GLUESYNC_CONFIG_DIR=.\shared
 ENV IS_WINDOWS=true
 ENV CONDUCTOR_VERSION=${CONDUCTOR_VERSION}
 ENV WINDOWS_YEAR=${WINDOWS_YEAR}
-ENV HELPER_IMAGE_BASE=molo17/docker:29.9.3.1-win-nanoserver-${WINDOWS_TAG}
+ENV HELPER_IMAGE_BASE=molo17/docker:29.10.2.1-win-nanoserver-${WINDOWS_TAG}
 
 
 # Copy build artifacts
