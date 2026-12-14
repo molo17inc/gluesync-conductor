@@ -394,7 +394,7 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
             minLength: 1,
             maxLength: 128,
             description:
-              'Update only: the ID of a disaster-recovery pair update cycle. With it, Core Hub and Chronos are updated on a host whose Core Hub reports STANDBY on its control port; the active site is still refused with 409.',
+              'Update only: the ID of a disaster-recovery pair update cycle. With it, Core Hub and Chronos are updated on a host whose Core Hub reports STANDBY on its control port, without draining pipelines (a standby runs none and serves no REST API); the active site is still refused with 409.',
           },
           allowDowngrade: {
             type: 'array',

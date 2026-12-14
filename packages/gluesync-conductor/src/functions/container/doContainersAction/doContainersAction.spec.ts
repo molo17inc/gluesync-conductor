@@ -43,6 +43,8 @@ type Options = {
   bulkError?: unknown;
   // UPDATE_PIPELINE_MAINTENANCE
   pipelineMaintenance?: boolean;
+  // The disaster-recovery role this host's Core Hub reports on its control port
+  drRole?: string;
   // The update asked for this Conductor to restart after the reply
   conductorRestart?: boolean;
   rebootError?: unknown;
@@ -345,8 +347,16 @@ const load = (options: Options = {}) => {
     },
     [helper('pipelineMaintenance/pipelineMaintenance')]: {
       default: () => 'pipeline maintenance',
-      isPipelineMaintenanceEnabled: () => options.pipelineMaintenance ?? true,
+      drainsPipelinesFor: (standbyUpdate: boolean) =>
+        !standbyUpdate && (options.pipelineMaintenance ?? true),
       drainTimeoutForRequest: (seconds?: number) => (seconds ?? 300) * 1000,
+    },
+    [helper('disasterRecoveryStandby/disasterRecoveryStandby')]: {
+      // As the real one: a pair run ID and a Core Hub that reports STANDBY
+      default: async (pairRunId?: string) => ({
+        allowed:
+          (pairRunId?.trim() ?? '') !== '' && options.drRole === 'STANDBY',
+      }),
     },
     [path.join(root, 'utils/logger')]: { getLogger: () => logger },
   });
@@ -1530,6 +1540,39 @@ describe('doContainersAction update on a disaster-recovery host', () => {
     });
 
     assertRefused(loaded, reply);
+  });
+
+  it('updates Core Hub on the standby of a pair run without draining its pipelines', async () => {
+    const loaded = load({
+      compose: drCompose(['GS_DR_ENABLED=true']),
+      drRole: 'STANDBY',
+    });
+    const reply = await run(loaded, {
+      action: 'update',
+      ids: ['gluesync-core-hub'],
+      pairRunId: 'pair-run-1',
+    });
+
+    assert.equal(reply.statusCode, 200);
+    assert.equal(loaded.calls.bulk.length, 1);
+    const options = loaded.calls.bulk[0][4] as Record<string, unknown>;
+    assert.equal('pipelineMaintenance' in options, false);
+  });
+
+  it('still refuses Core Hub with a pair run ID on the active site', async () => {
+    const loaded = load({
+      compose: drCompose(['GS_DR_ENABLED=true']),
+      drRole: 'ACTIVE',
+      actions: { update: async () => assert.fail('pulled') },
+    });
+    const reply = await run(loaded, {
+      action: 'update',
+      ids: ['gluesync-core-hub'],
+      pairRunId: 'pair-run-1',
+    });
+
+    assert.equal(reply.statusCode, 409);
+    assert.equal(loaded.calls.bulk.length, 0);
   });
 
   it('updates the agents and the conductor as usual', async () => {
