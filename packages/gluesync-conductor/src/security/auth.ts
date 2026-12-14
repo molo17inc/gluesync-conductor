@@ -174,12 +174,19 @@ const authPlugin: FastifyPluginCallback = (fastify, _opts, done) => {
       req: Readonly<AuthenticatedRequest>,
       reply: Readonly<FastifyReply>,
     ) => {
-      if (isBypassPath(req.url)) {
+      const drHeader = headerValue(req.headers[DR_AUTH_HEADER]);
+      const relayed = drHeader !== undefined && getDrVerifier() !== null;
+      // A relayed /health is verified and signed like the other relayed
+      // reads: the active Core Hub passes back only a signed answer. Without
+      // the header, /health stays open to probes.
+      if (
+        isBypassPath(req.url) &&
+        !(relayed && isRelayedEndpoint(req.method, req.url))
+      ) {
         return undefined;
       }
 
-      const drHeader = headerValue(req.headers[DR_AUTH_HEADER]);
-      if (drHeader !== undefined && getDrVerifier() !== null) {
+      if (relayed) {
         if (!isRelayedEndpoint(req.method, req.url)) {
           return reply.code(403).send({
             success: false,

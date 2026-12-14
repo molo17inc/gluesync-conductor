@@ -201,6 +201,7 @@ const buildApp = async () => {
     async () => ({ ok: true }),
   );
   app.get('/env', async () => ({ ok: true }));
+  app.get('/health', async () => ({ ok: true }));
   return app;
 };
 
@@ -306,6 +307,51 @@ describe('authPlugin with a relayed request', () => {
     });
 
     assert.equal(response.statusCode, 403);
+    await app.close();
+  });
+
+  it('signs the answer of a relayed /health, which stays open to probes', async () => {
+    resetDrVerifier(verifier());
+    setIntrospector(refusingIntrospector());
+    const app = await buildApp();
+    const parts = { ts: String(NOW), signer: 'site-a', nonce: NONCE };
+    const header = `${NOW}.site-a.${NONCE}.${drRelaySignature(
+      SECRET,
+      parts,
+      'GET',
+      '/health',
+      Buffer.alloc(0),
+    )}`;
+
+    const relayed = await app.inject({
+      method: 'GET',
+      url: '/health',
+      headers: { 'X-GS-DR-Auth': header },
+    });
+    const replayed = await app.inject({
+      method: 'GET',
+      url: '/health',
+      headers: { 'X-GS-DR-Auth': header },
+    });
+    const probe = await app.inject({ method: 'GET', url: '/health' });
+
+    assert.equal(relayed.statusCode, 200);
+    const [ts, signer, nonce, signature] = String(
+      relayed.headers['x-gs-dr-auth'],
+    ).split('.');
+    assert.equal(
+      signature,
+      drRelayResponseSignature(
+        SECRET,
+        { ts, signer, nonce },
+        200,
+        header,
+        relayed.rawPayload,
+      ),
+    );
+    assert.equal(replayed.statusCode, 401);
+    assert.equal(probe.statusCode, 200);
+    assert.equal(probe.headers['x-gs-dr-auth'], undefined);
     await app.close();
   });
 
