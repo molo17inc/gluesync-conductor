@@ -83,7 +83,7 @@ import {
 } from '../../../helpers/containerRuntime/helperImages';
 import createPipelineMaintenance, {
   drainTimeoutForRequest,
-  isPipelineMaintenanceEnabled,
+  drainsPipelinesFor,
 } from '../../../helpers/pipelineMaintenance/pipelineMaintenance';
 import decideStandbyUpdate from '../../../helpers/disasterRecoveryStandby/disasterRecoveryStandby';
 import { UpdateRefusedByPipelinesError } from '../../../helpers/pipelineMaintenance/pipelineMaintenance.errors';
@@ -568,6 +568,9 @@ type UpdateBranchArgs = Readonly<{
   namespace?: string;
   docker: Readonly<Docker>;
   drainTimeoutSeconds?: number;
+  // The standby site of a disaster-recovery pair: its Core Hub runs no
+  // pipeline and serves no REST API, so there is nothing to drain
+  standbyUpdate?: boolean;
 }>;
 
 const runUpdateBranch = async (
@@ -583,6 +586,7 @@ const runUpdateBranch = async (
     namespace,
     docker,
     drainTimeoutSeconds,
+    standbyUpdate = false,
   }: UpdateBranchArgs,
 ) => {
   if (nothingToUpdate) {
@@ -602,7 +606,7 @@ const runUpdateBranch = async (
     swarm,
     namespace,
     docker,
-    ...(isPipelineMaintenanceEnabled() && {
+    ...(drainsPipelinesFor(standbyUpdate) && {
       pipelineMaintenance: createPipelineMaintenance({
         drainTimeoutMs: drainTimeoutForRequest(drainTimeoutSeconds),
       }),
@@ -712,22 +716,25 @@ const performUpdate = async (
   // active site and leave the standby unable to take over. Nothing is pulled
   // or written.
   // The one exception: the standby site, as a step of a pair update cycle.
-  if (await getDisasterRecoveryUpdateRefusal(composeJson, requestIds)) {
-    const standby = await decideStandbyUpdate(req.body.pairRunId);
-    if (!standby.allowed) {
-      req.log.warn(
-        { ids: requestIds, reason: standby.reason },
-        '[update-handler] refused: disaster recovery is enabled on this Core Hub',
-      );
+  const standby = (await getDisasterRecoveryUpdateRefusal(
+    composeJson,
+    requestIds,
+  ))
+    ? await decideStandbyUpdate(req.body.pairRunId)
+    : undefined;
+  if (standby !== undefined && !standby.allowed) {
+    req.log.warn(
+      { ids: requestIds, reason: standby.reason },
+      '[update-handler] refused: disaster recovery is enabled on this Core Hub',
+    );
 
-      return failed(
-        409,
-        DR_UPDATE_REFUSED_ERROR,
-        standby.reason
-          ? `${standby.reason}. ${DR_UPDATE_REFUSED_DETAILS}`
-          : DR_UPDATE_REFUSED_DETAILS,
-      );
-    }
+    return failed(
+      409,
+      DR_UPDATE_REFUSED_ERROR,
+      standby.reason
+        ? `${standby.reason}. ${DR_UPDATE_REFUSED_DETAILS}`
+        : DR_UPDATE_REFUSED_DETAILS,
+    );
   }
 
   req.log.debug(
@@ -806,6 +813,7 @@ const performUpdate = async (
       orchestrator.mode === 'swarm' ? orchestrator.namespace : undefined,
     docker: req.server.docker,
     drainTimeoutSeconds: req.body.drainTimeoutSeconds,
+    standbyUpdate: standby?.allowed === true,
   });
 
   const ids =

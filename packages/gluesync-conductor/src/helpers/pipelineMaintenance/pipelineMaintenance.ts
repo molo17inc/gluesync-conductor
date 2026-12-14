@@ -56,6 +56,15 @@ export const drainTimeoutForRequest = (requestSeconds?: number): number => {
 export const isPipelineMaintenanceEnabled = (): boolean =>
   process.env.UPDATE_PIPELINE_MAINTENANCE?.trim().toLowerCase() !== 'false';
 
+/**
+ * Whether an update drains the pipelines before Core Hub's image changes.
+ * Never on the standby site of a disaster-recovery pair (`standbyUpdate`): its
+ * Core Hub runs no pipeline and serves no REST API, so the drain could only
+ * wait for an answer that never comes and refuse the update.
+ */
+export const drainsPipelinesFor = (standbyUpdate: boolean): boolean =>
+  !standbyUpdate && isPipelineMaintenanceEnabled();
+
 const realClock: MaintenanceClock = {
   now: () => Date.now(),
   sleep: ms =>
