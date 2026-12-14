@@ -1,6 +1,7 @@
 import type {
   FastifyPluginCallback,
   FastifyReply,
+  HookHandlerDoneFunction,
   FastifyRequest,
 } from 'fastify';
 import fp from 'fastify-plugin';
@@ -91,12 +92,14 @@ const addDrRelayHooks: FastifyPluginCallback = (fastify, _opts, done) => {
 
   fastify.addHook(
     'preValidation',
-    async (
+    (
       req: Readonly<AuthenticatedRequest>,
       reply: Readonly<FastifyReply>,
+      done: HookHandlerDoneFunction,
     ) => {
       if (Reflect.get(req, DR_PENDING) !== true) {
-        return undefined;
+        done();
+        return;
       }
       const raw =
         (Reflect.get(req, DR_RAW_BODY) as Buffer | undefined) ??
@@ -113,10 +116,11 @@ const addDrRelayHooks: FastifyPluginCallback = (fastify, _opts, done) => {
           { method: req.method, url: req.url },
           'Refused a disaster-recovery relayed request: bad or replayed signature',
         );
-        return reply.code(401).send({
+        reply.code(401).send({
           success: false,
           error: 'Invalid disaster-recovery signature',
         });
+        return;
       }
       // Verified: the answer, refusal included, is signed for this request.
       Reflect.set(
@@ -125,10 +129,11 @@ const addDrRelayHooks: FastifyPluginCallback = (fastify, _opts, done) => {
         headerValue(req.headers[DR_AUTH_HEADER]),
       );
       if (!isRelayedBodyAllowed(req.method, req.body)) {
-        return reply.code(403).send({
+        reply.code(403).send({
           success: false,
           error: 'Only the update action is relayed',
         });
+        return;
       }
       const relayUser =
         headerValue(req.headers[DR_RELAY_USER_HEADER]) ?? 'unknown';
@@ -144,12 +149,12 @@ const addDrRelayHooks: FastifyPluginCallback = (fastify, _opts, done) => {
         username: `dr-relay:${relayUser}`,
         role: UserRole.EXTERNAL_MODULE,
       });
-      return undefined;
+      done();
     },
   );
 
   // eslint-disable-next-line functional/prefer-immutable-types -- the reply gets the signature header
-  fastify.addHook('onSend', async (req, reply, payload) => {
+  fastify.addHook('onSend', (req, reply, payload, done) => {
     const requestHeader = Reflect.get(req, DR_SIGNED_REQUEST) as
       | string
       | undefined;
@@ -161,7 +166,7 @@ const addDrRelayHooks: FastifyPluginCallback = (fastify, _opts, done) => {
         verifier.signResponse(requestHeader, reply.statusCode, bytes),
       );
     }
-    return payload;
+    done(null, payload);
   });
 
   done();

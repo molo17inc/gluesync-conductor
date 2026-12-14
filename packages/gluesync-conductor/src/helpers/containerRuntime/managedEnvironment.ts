@@ -132,24 +132,34 @@ export const reportManagedEnvironment = (
     if (running) {
       return running;
     }
+    // Versions are a bonus: never a reason to hold back the environment
+    const optional = async <T>(
+      read: () => Promise<T>,
+    ): Promise<T | undefined> => {
+      try {
+        return await read();
+      } catch {
+        return undefined;
+      }
+    };
+    const run = async (): Promise<void> => {
+      const engine = docker();
+      const environment = await getManagedEnvironment(engine);
+      if (!environment) {
+        return;
+      }
+      const [runtime, version] = await Promise.all([
+        optional(() => getContainerEngine(engine)),
+        optional(() => conductorVersion(engine)),
+      ]);
+      versions.set('value', {
+        version,
+        runtimeVersion: runtime?.version,
+      });
+      known.set('value', environment);
+    };
     const attempt = Promise.resolve()
-      .then(async () => {
-        const engine = docker();
-        const environment = await getManagedEnvironment(engine);
-        if (!environment) {
-          return;
-        }
-        // Versions are a bonus: never a reason to hold back the environment
-        const [runtime, version] = await Promise.all([
-          getContainerEngine(engine).catch(() => undefined),
-          conductorVersion(engine).catch(() => undefined),
-        ]);
-        versions.set('value', {
-          version,
-          runtimeVersion: runtime?.version,
-        });
-        known.set('value', environment);
-      })
+      .then(run)
       .catch(() => undefined)
       .finally(() => inFlight.delete('current'));
     inFlight.set('current', attempt);
