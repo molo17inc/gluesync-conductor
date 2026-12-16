@@ -8,7 +8,8 @@ import axios from 'axios';
 import type Docker from 'dockerode';
 
 import {
-  LabelPrefix,
+  COMPOSE_PROJECT_LABEL,
+  COMPOSE_SERVICE_LABEL,
   RawComposeFile,
   RawComposeService,
 } from '../../models/composeFile.model';
@@ -17,7 +18,7 @@ import { getLogger } from '../../utils/logger';
 import { readComposeFile } from '../composeFile/readComposeFile/readComposeFile';
 import safeWriteFile from '../file/safeWriteFile/safeWriteFile';
 import { ROOT_FOLDER_PATH } from '../healTraefikConf/healTraefikConf';
-import { inspectSelf } from '../orchestrator/getOrchestrator/getOrchestrator';
+import ownComposeProject from '../ownComposeProject/ownComposeProject';
 import planChronosScrape, {
   ChronosTarget,
   checkPlannedScrape,
@@ -301,8 +302,8 @@ export const restartComposeService = async (
   const labeled = await docker.listContainers({
     filters: {
       label: [
-        `${LabelPrefix.COMPOSE}.service=${serviceName}`,
-        `${LabelPrefix.COMPOSE}.project=${project}`,
+        `${COMPOSE_SERVICE_LABEL}=${serviceName}`,
+        `${COMPOSE_PROJECT_LABEL}=${project}`,
       ],
     },
   });
@@ -310,14 +311,6 @@ export const restartComposeService = async (
   await Promise.all(labeled.map(c => docker.getContainer(c.Id).restart()));
 
   return labeled.length;
-};
-
-const ownComposeProject = async (): Promise<string | undefined> => {
-  const inspect = await inspectSelf(getDocker());
-  const project =
-    inspect?.Config?.Labels?.[`${LabelPrefix.COMPOSE}.project`]?.trim();
-
-  return project || undefined;
 };
 
 /**
@@ -338,7 +331,7 @@ const healChronosScrape = async (
         write: (path, text) => safeWriteFile(path, text, { mode: 'in-place' }),
         plan: planChronosScrape,
         servesMetrics,
-        composeProject: ownComposeProject,
+        composeProject: () => ownComposeProject(getDocker()),
         restartService: (serviceName, project) =>
           restartComposeService(getDocker(), serviceName, project),
         exclusive,

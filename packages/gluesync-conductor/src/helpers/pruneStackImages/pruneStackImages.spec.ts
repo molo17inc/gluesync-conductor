@@ -317,6 +317,33 @@ describe('pruneStackImages', () => {
     });
   });
 
+  it('removes an image the stack ran before whose tag cannot be ordered (latest, develop)', async () => {
+    const engine = fakeImageStore(
+      [
+        { id: 'hub-new', tags: ['molo17/gluesync-core-hub:2.3.3.1'] },
+        // The kit's compose file named :latest before the first update
+        { id: 'hub-old', tags: ['molo17/gluesync-core-hub:latest'] },
+        { id: 'chronos-old', tags: ['molo17/gluesync-chronos:develop'] },
+        // Nothing of the stack ran it: an unordered tag is kept
+        { id: 'hub-lts', tags: ['molo17/gluesync-core-hub:lts'] },
+      ],
+      ['hub-new'],
+    );
+
+    await pruneStackImages(
+      engine.docker,
+      {
+        services: {
+          ...kit.services,
+          chronos: { image: 'molo17/gluesync-chronos:0.2.1' },
+        },
+      },
+      new Set(['hub-old', 'chronos-old']),
+    );
+
+    assert.deepEqual(engine.remaining().sort(), ['hub-lts', 'hub-new']);
+  });
+
   it('keeps an image the stack ran before when it carries another name now', async () => {
     const engine = fakeImageStore(
       [
@@ -347,57 +374,39 @@ describe('stackImageIds', () => {
     'com.docker.compose.project': project,
   });
   const containers = [
-    {
-      Id: 'c0nduct0r1234567',
-      Names: ['/gluesync-conductor'],
-      ImageID: 'conductor',
-      Labels: service('gluesync-conductor'),
-    },
-    { Id: 'a', ImageID: 'hub', Labels: service('gluesync-core-hub') },
-    { Id: 'b', ImageID: 'proxy', Labels: service('proxy') },
-    { Id: 'c', ImageID: 'web', Labels: service('web') },
+    { ImageID: 'hub', Labels: service('gluesync-core-hub') },
+    { ImageID: 'proxy', Labels: service('proxy') },
+    { ImageID: 'web', Labels: service('web') },
     // Another project's service with a name the kit uses too
-    { Id: 'd', ImageID: 'their-grafana', Labels: service('grafana', 'shop') },
-    { Id: 'e', ImageID: 'plain' },
+    { ImageID: 'their-grafana', Labels: service('grafana', 'shop') },
+    { ImageID: 'plain' },
   ];
-  const listing = (list: unknown[], seen: unknown[] = []) =>
+  const listing = (seen: unknown[] = []) =>
     ({
       listContainers: async (opts: unknown) => {
         seen.push(opts);
-        return list;
+        return containers;
       },
     }) as unknown as Parameters<typeof stackImageIds>[0];
 
-  it("lists the images the compose services of the Conductor's own project run", async () => {
+  it('lists the images the compose services of its own project run', async () => {
     const seen: unknown[] = [];
 
     assert.deepEqual(
-      [
-        ...(await stackImageIds(listing(containers, seen), kit, 'c0nduct0r12')),
-      ].sort(),
+      [...(await stackImageIds(listing(seen), kit, 'gluesync'))].sort(),
       ['hub', 'proxy'],
     );
     assert.deepEqual(seen, [{ all: true }]);
   });
 
-  it('finds its own container by the hostname the compose file gave it', async () => {
-    assert.deepEqual(
-      [
-        ...(await stackImageIds(
-          listing(containers),
-          kit,
-          'gluesync-conductor',
-        )),
-      ].sort(),
-      ['hub', 'proxy'],
-    );
-  });
+  it('is empty, without asking Docker, when its own project is unknown', async () => {
+    const seen: unknown[] = [];
 
-  it('is empty when its own project is unknown', async () => {
     assert.deepEqual(
-      [...(await stackImageIds(listing(containers), kit, 'elsewhere'))],
+      [...(await stackImageIds(listing(seen), kit, undefined))],
       [],
     );
+    assert.deepEqual(seen, []);
   });
 
   it('is empty when Docker does not answer', async () => {
@@ -407,7 +416,7 @@ describe('stackImageIds', () => {
       },
     } as unknown as Parameters<typeof stackImageIds>[0];
 
-    assert.deepEqual([...(await stackImageIds(docker, kit, 'x'))], []);
+    assert.deepEqual([...(await stackImageIds(docker, kit, 'gluesync'))], []);
   });
 });
 

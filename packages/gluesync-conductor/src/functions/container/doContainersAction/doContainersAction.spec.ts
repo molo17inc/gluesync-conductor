@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it, mock } from 'node:test';
 import { AxiosError } from 'axios';
@@ -1334,12 +1333,6 @@ describe('doContainersAction update', () => {
         loaded.calls.bulk.length === 0
           ? [
               {
-                Id: 'self',
-                Names: [`/${os.hostname()}`],
-                ImageID: 'conductor',
-                Labels: { 'com.docker.compose.project': 'gluesync' },
-              },
-              {
                 Id: 'grafana',
                 ImageID: 'grafana-old',
                 Labels: {
@@ -1349,6 +1342,12 @@ describe('doContainersAction update', () => {
               },
             ]
           : [{ ImageID: 'grafana-new', Labels: {} }],
+      // The project of the Conductor's own container
+      getContainer: () => ({
+        inspect: async () => ({
+          Config: { Labels: { 'com.docker.compose.project': 'gluesync' } },
+        }),
+      }),
     } as unknown as PruneDocker);
 
     assert.deepEqual(host.remaining(), ['grafana-new']);
@@ -1370,7 +1369,7 @@ describe('doContainersAction update', () => {
     assert.equal('pruneResult' in body(reply).data, false);
   });
 
-  it('UPDATE_IMAGE_PRUNE=all prunes every unused image, as up to 0.14.8', async () => {
+  it('UPDATE_IMAGE_PRUNE=all prunes every unused image, as before', async () => {
     const host = grafanaHost();
     await run(
       load({ env: { UPDATE_IMAGE_PRUNE: 'all' } }),

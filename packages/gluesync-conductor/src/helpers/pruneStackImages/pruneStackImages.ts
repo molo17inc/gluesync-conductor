@@ -1,11 +1,14 @@
-import os from 'node:os';
-import type { ContainerInfo, ImageInfo, ListImagesOptions } from 'dockerode';
+import type { ImageInfo, ListImagesOptions } from 'dockerode';
 import compareImageTags from '../imageTagOrder/imageTagOrder';
 import { TagOrder } from '../imageTagOrder/imageTagOrder.model';
 import parseImage from '../parseImage/parseImage';
 import { qualifiedImageName } from '../containerRuntime/canonicalImage';
 import { getLogger } from '../../utils/logger';
-import { LabelPrefix, RawComposeFile } from '../../models/composeFile.model';
+import {
+  COMPOSE_PROJECT_LABEL,
+  COMPOSE_SERVICE_LABEL,
+  RawComposeFile,
+} from '../../models/composeFile.model';
 import {
   ImagePruneMode,
   PrunableImage,
@@ -103,14 +106,15 @@ const tagsInUse = (
     }, new Map<string, ReadonlyArray<string>>());
 
 /**
- * Whether an image no container uses is an older version of a stack image:
- * every name it has is in a stack repository, every tag is older than a tag a
- * container of that repository runs, and an untagged one belongs to a
- * repository a container runs. An untagged image a stack container ran before
- * the update is the stack's too, even with no name left: on Docker's
+ * Whether an image no container uses is an older version of a stack image.
+ * Either a stack container ran it before the update (the update moved that
+ * service off it), whatever its tags and even with no name left (on Docker's
  * containerd image store an image whose tag moved keeps neither tag nor
- * digest. An image that also carries a name outside the stack, or a tag that
- * cannot be ordered (`latest`, `lts`), is kept.
+ * digest); or every tag is older than a tag a container of its repository
+ * runs, and an untagged one belongs to a repository a container runs. Every
+ * name it has must be in a stack repository: an image that also carries a
+ * name outside the stack is kept, and so is an image nothing of the stack ran
+ * whose tag cannot be ordered (`latest`, `lts`).
  */
 const isOlderStackImage = (
   image: Readonly<ImageInfo>,
@@ -121,7 +125,7 @@ const isOlderStackImage = (
   const tags = tagsOf(image);
   const repositories = [...tags, ...digestsOf(image)].map(repositoryKey);
 
-  if (tags.length === 0 && ranBefore.has(image.Id)) {
+  if (ranBefore.has(image.Id)) {
     return repositories.every(key => stack.has(key));
   }
 
@@ -285,60 +289,51 @@ export const pruneAllUnusedImages = (
       }),
     );
 
-const COMPOSE_SERVICE_LABEL = `${LabelPrefix.COMPOSE}.service`;
-const COMPOSE_PROJECT_LABEL = `${LabelPrefix.COMPOSE}.project`;
-
-// This Conductor's own container among the listed ones: Docker sets the
-// container hostname to the short id, or to the name given in the compose file
-const isSelf = (container: Readonly<ContainerInfo>, hostname: string) =>
-  hostname !== '' &&
-  (container.Id.startsWith(hostname) ||
-    (container.Names ?? []).includes(`/${hostname}`));
-
 /**
  * The image ids the containers of the compose file's services run, read before
- * an update: once the update moved a tag, an old image may have no name left
- * to tell it is the stack's. Only containers of this Conductor's own compose
- * project count, so a same-named service of another project never does. Empty
- * when the project or Docker's answer is unknown; never throws.
+ * an update: once the update moved a tag, an old image may keep no name, or a
+ * tag that cannot be ordered (`latest`, `develop`), to tell it is an older
+ * one of the stack's. Only containers of `project` (this Conductor's own
+ * compose project) count, so a same-named service of another project never
+ * does. Empty when the project or Docker's answer is unknown; never throws.
  */
 export const stackImageIds = async (
   docker: Readonly<PruneDocker>,
   compose: Readonly<RawComposeFile>,
-  hostname: string = os.hostname(),
+  project: string | undefined,
 ): Promise<ReadonlySet<string>> => {
-  const services = new Set(Object.keys(compose.services ?? {}));
-
-  try {
-    const containers = await docker.listContainers({ all: true });
-    const project = containers.find(container => isSelf(container, hostname))
-      ?.Labels?.[COMPOSE_PROJECT_LABEL];
-
-    if (!project) {
-      getLogger().info(
-        "[image-prune] the Conductor's own compose project is unknown: only images that still have a name will be pruned",
-      );
-
-      return new Set();
-    }
-
-    return new Set(
-      containers
-        .filter(
-          container =>
-            container.Labels?.[COMPOSE_PROJECT_LABEL] === project &&
-            services.has(container.Labels?.[COMPOSE_SERVICE_LABEL] ?? ''),
-        )
-        .map(container => container.ImageID),
-    );
-  } catch (error) {
-    getLogger().warn(
-      { error: errorMessage(error) },
-      '[image-prune] could not list the containers before the update: only images that still have a name will be pruned',
+  if (!project) {
+    getLogger().info(
+      "[image-prune] the Conductor's own compose project is unknown: only images with a version tag will be pruned",
     );
 
     return new Set();
   }
+
+  const services = new Set(Object.keys(compose.services ?? {}));
+
+  return docker
+    .listContainers({ all: true })
+    .then(
+      containers =>
+        new Set(
+          containers
+            .filter(
+              container =>
+                container.Labels?.[COMPOSE_PROJECT_LABEL] === project &&
+                services.has(container.Labels?.[COMPOSE_SERVICE_LABEL] ?? ''),
+            )
+            .map(container => container.ImageID),
+        ),
+    )
+    .catch((error: unknown) => {
+      getLogger().warn(
+        { error: errorMessage(error) },
+        '[image-prune] could not list the containers before the update: only images with a version tag will be pruned',
+      );
+
+      return new Set<string>();
+    });
 };
 
 /** The post-update prune, as `UPDATE_IMAGE_PRUNE` says. */

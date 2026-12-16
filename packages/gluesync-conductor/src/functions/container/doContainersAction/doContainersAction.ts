@@ -95,6 +95,7 @@ import {
   stackImageIds,
 } from '../../../helpers/pruneStackImages/pruneStackImages';
 import { PruneOutcome } from '../../../helpers/pruneStackImages/pruneStackImages.model';
+import ownComposeProject from '../../../helpers/ownComposeProject/ownComposeProject';
 
 const isWindows = process.env.IS_WINDOWS?.toLowerCase() === 'true' || false;
 const helperImageWindows = process.env.HELPER_IMAGE_BASE || '';
@@ -759,7 +760,11 @@ const performUpdate = async (
   // update moves may keep no name to tell it is the stack's
   const ranBefore = swarm
     ? new Set<string>()
-    : await stackImageIds(req.server.docker, composeJson);
+    : await stackImageIds(
+        req.server.docker,
+        composeJson,
+        await ownComposeProject(req.server.docker).catch(() => undefined),
+      );
 
   const bulkIds =
     wantedIds.length === 0 && chronosInfo?.needsUpdate

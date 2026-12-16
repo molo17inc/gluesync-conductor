@@ -2,7 +2,7 @@
 
 Runs the **real conductor** (built from this repo) against fake versions of every service in the default Docker kit, then drives 10–20 update cycles through it while injecting faults. Each run writes a report covering five areas: resilience, docker-compose rewrites, session handling, error handling and logging, plus what the feature profiles check (the proxy error pages, the Courier inbound port, disaster recovery, the voucher log upload).
 
-Nothing touches your own Docker. The whole sandbox runs inside one isolated Docker-in-Docker container. That mattered most up to Conductor 0.14.8, whose update pruned **every** unused image on its host; it now removes only older images of the kit's own repositories (and still everything with `UPDATE_IMAGE_PRUNE=all`), which the `image-prune-scope` profile checks.
+Nothing touches your own Docker. The whole sandbox runs inside one isolated Docker-in-Docker container. That mattered most while the conductor's update pruned **every** unused image on its host; since the stack-only clean-up it removes only older images of the kit's own repositories (and still everything with `UPDATE_IMAGE_PRUNE=all`), which the `image-prune-scope` profile checks.
 
 The runner calls the `docker` CLI by absolute path (`/usr/local/bin`, `/usr/bin` or `/bin`); set `SANDBOX_DOCKER_BIN` if yours lives elsewhere.
 
@@ -157,7 +157,7 @@ Unset (a developer's Mac), every image comes from Docker Hub on first use. Set i
 | host (the job's own `dockerd`, or Docker Desktop) | `docker:28.3.3-dind` (the sandbox DinD, and the certificate step, which uses its `openssl`) |
 | sandbox (inside the DinD) | `registry:2.8.3`, `node:24.22.1-alpine` (FROM of the fakes and of the conductor image, and the ENOSPC test), `alpine:3.20` (nsenter fallback of the disk-full fault), `docker:28` and `docker:cli` (the helper images the conductor itself runs for self-update and "restart all"; it pulls them from Docker Hub when absent) |
 
-`up` also creates a stopped `keep-*` container per image, so that a conductor that prunes every unused image after an update (0.14.8 and older, or `UPDATE_IMAGE_PRUNE=all`) does not delete the seeded helpers. Because the names are canonical and present, `docker build` (no `--pull`) uses the local image for `FROM` without contacting a registry, so neither Dockerfile needed changes for that. The fakes' `ws` package comes from the sandbox's own npm dependencies (staged into the build context), not from `npm install` in the image build. The mirror must hold every name above with the same tag; mirror a new image there before adding it to `requiredImages`.
+`up` also creates a stopped `keep-*` container per image, so that a conductor that prunes every unused image after an update (one built before the stack-only clean-up, or `UPDATE_IMAGE_PRUNE=all`) does not delete the seeded helpers. Because the names are canonical and present, `docker build` (no `--pull`) uses the local image for `FROM` without contacting a registry, so neither Dockerfile needed changes for that. The fakes' `ws` package comes from the sandbox's own npm dependencies (staged into the build context), not from `npm install` in the image build. The mirror must hold every name above with the same tag; mirror a new image there before adding it to `requiredImages`.
 
 `SANDBOX_DIND_ADD_HOSTS="host:ip,host:ip"` adds `--add-host` entries to the sandbox DinD, to prove the nested daemon never reaches a host (for example `registry-1.docker.io:127.0.0.1`); add the same `--add-host` flags to the outer `docker run` for the job container's own daemon.
 

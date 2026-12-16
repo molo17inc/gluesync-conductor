@@ -6,7 +6,7 @@ import { RawComposeFile } from '../../models/composeFile.model';
  * - `stack` (default): older versions of the images of the services in the
  *   compose file, and nothing else on the host;
  * - `all`: every image no container uses (`docker image prune -a`), the
- *   behaviour before 0.14.9;
+ *   behaviour before this change (Conductor 0.14.8);
  * - `off`: nothing.
  */
 export type ImagePruneMode = 'stack' | 'all' | 'off';
