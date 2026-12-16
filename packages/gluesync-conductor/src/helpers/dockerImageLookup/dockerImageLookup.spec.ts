@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import dockerImageExists, { dockerImageLookup } from './dockerImageExists';
+import dockerImageLookup from './dockerImageLookup';
 
 type Lookups = Readonly<{
   inspect: () => Promise<unknown>;
@@ -21,10 +21,10 @@ const fail = async () => {
   throw new Error('nope');
 };
 
-describe('dockerImageExists', () => {
-  it('is true when the image is present locally, without asking the registry', async () => {
+describe('dockerImageLookup', () => {
+  it('finds the image present locally, without asking the registry', async () => {
     let registryAsked = false;
-    const result = await dockerImageExists(
+    const result = await dockerImageLookup(
       'molo17/gluesync-chronos:0.3.2-debian',
       {
         docker: fakeDocker({
@@ -36,38 +36,38 @@ describe('dockerImageExists', () => {
       },
     );
 
-    assert.equal(result, true);
+    assert.equal(result, 'found');
     assert.equal(registryAsked, false);
   });
 
   it('falls back to the registry lookup through the daemon', async () => {
     const asked: string[] = [];
-    const result = await dockerImageExists(
+    const result = await dockerImageLookup(
       'molo17/gluesync-chronos:0.3.2-debian',
       {
         docker: fakeDocker({ inspect: fail, distribution: ok }, asked),
       },
     );
 
-    assert.equal(result, true);
+    assert.equal(result, 'found');
     assert.deepEqual(asked, [
       'molo17/gluesync-chronos:0.3.2-debian',
       'molo17/gluesync-chronos:0.3.2-debian',
     ]);
   });
 
-  it('is false when neither the daemon nor the registry know the image', async () => {
+  it('cannot tell when the registry lookup fails without saying the tag is missing', async () => {
     assert.equal(
-      await dockerImageExists('molo17/gluesync-chronos:0.3.1-debian', {
+      await dockerImageLookup('molo17/gluesync-chronos:0.3.1-debian', {
         docker: fakeDocker({ inspect: fail, distribution: fail }),
       }),
-      false,
+      'unknown',
     );
   });
 
-  it('is false when the lookup does not answer in time', async () => {
+  it('cannot tell when the lookup does not answer in time', async () => {
     assert.equal(
-      await dockerImageExists('molo17/gluesync-chronos:0.3.2-debian', {
+      await dockerImageLookup('molo17/gluesync-chronos:0.3.2-debian', {
         docker: fakeDocker({
           inspect: fail,
           distribution: () =>
@@ -77,7 +77,7 @@ describe('dockerImageExists', () => {
         }),
         timeoutMs: 20,
       }),
-      false,
+      'unknown',
     );
   });
 

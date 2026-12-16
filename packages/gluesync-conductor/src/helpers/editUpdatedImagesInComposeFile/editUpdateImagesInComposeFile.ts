@@ -3,7 +3,7 @@ import parseImage from '../parseImage/parseImage';
 import { EditUpdateImagesInComposeFile } from './editUpdateImagesInComposeFile.model';
 import { LabelPrefix } from '../../models/composeFile.model';
 import stackServiceType from '../swarm/stackServiceType/stackServiceType';
-import { cpuCompatibleChronosUpdateImage } from '../applyCpuCompatibilityToImage/applyCpuCompatibilityToImage';
+import { cpuCompatibleUpdateImage } from '../applyCpuCompatibilityToImage/applyCpuCompatibilityToImage';
 
 const isWindows = process.env.IS_WINDOWS?.toLowerCase() === 'true';
 
@@ -58,11 +58,11 @@ const editUpdateImagesInComposeFile: EditUpdateImagesInComposeFile = async (
         tagSuffix ? `-${tagSuffix}` : ''
       }`;
 
-      // Chronos on an old Linux CPU moves to `<new>-debian` when that image
-      // exists (Core Hub keeps the suffix it already has, like any other)
+      // Core Hub and Chronos on an old Linux CPU move to `<new>-debian` when
+      // that image exists (a suffix already there is kept, like any other)
       const newImage = swarm
         ? rewrittenImage
-        : await cpuCompatibleChronosUpdateImage(rewrittenImage, isWindows);
+        : await cpuCompatibleUpdateImage(rewrittenImage, isWindows);
 
       return [id, { ...service, image: newImage }] as const;
     }),

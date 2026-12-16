@@ -6,7 +6,7 @@ import loadWithStubs from '../../testing/loadWithStubs';
 
 const here = (p: string): string => path.resolve(__dirname, p);
 
-type Subject = typeof import('./dockerImageExists');
+type Subject = typeof import('./dockerImageLookup');
 
 const podmanError = Object.assign(new Error('unexpected - page not found'), {
   statusCode: 404,
@@ -17,7 +17,7 @@ const fail = (error: Error) => async () => {
 
 const load = (hub: (image: string) => Promise<unknown>) => {
   const asked: string[] = [];
-  const subject = loadWithStubs<Subject>(here('./dockerImageExists'), {
+  const subject = loadWithStubs<Subject>(here('./dockerImageLookup'), {
     [here('../dockerHubRegistry/dockerHubManifest')]: {
       dockerHubManifest: async (image: string) => {
         asked.push(image);
@@ -28,7 +28,7 @@ const load = (hub: (image: string) => Promise<unknown>) => {
       isDockerHubImage: (image: string) => !image.startsWith('registry.'),
     },
   });
-  return { exists: subject.default, lookup: subject.dockerImageLookup, asked };
+  return { exists: subject.default, lookup: subject.default, asked };
 };
 
 const docker = (distribution: () => Promise<unknown>) =>
@@ -39,7 +39,7 @@ const docker = (distribution: () => Promise<unknown>) =>
     }),
   }) as never;
 
-describe('dockerImageExists on an engine without GET /distribution', () => {
+describe('dockerImageLookup on an engine without GET /distribution', () => {
   it('asks Docker Hub when the engine answers 404, and finds the image there', async () => {
     const { exists, asked } = load(async () => ({ digest: 'sha256:abc' }));
 
@@ -47,7 +47,7 @@ describe('dockerImageExists on an engine without GET /distribution', () => {
       await exists('molo17/gluesync-chronos:0.3.2-debian', {
         docker: docker(fail(podmanError)),
       }),
-      true,
+      'found',
     );
     assert.deepEqual(asked, ['molo17/gluesync-chronos:0.3.2-debian']);
   });
@@ -61,30 +61,30 @@ describe('dockerImageExists on an engine without GET /distribution', () => {
           fail(Object.assign(new Error('nope'), { statusCode: 501 })),
         ),
       }),
-      true,
+      'found',
     );
     assert.equal(asked.length, 1);
   });
 
-  it('is false when Docker Hub has no such tag', async () => {
+  it('is missing when Docker Hub has no such tag', async () => {
     const { exists } = load(async () => undefined);
 
     assert.equal(
       await exists('molo17/gluesync-chronos:0.3.1-debian', {
         docker: docker(fail(podmanError)),
       }),
-      false,
+      'missing',
     );
   });
 
-  it('is false when Docker Hub cannot be reached', async () => {
+  it('cannot tell when Docker Hub cannot be reached', async () => {
     const { exists } = load(async () => {
       throw new Error('ECONNREFUSED');
     });
 
     assert.equal(
       await exists('molo17/x:1', { docker: docker(fail(podmanError)) }),
-      false,
+      'unknown',
     );
   });
 
@@ -93,7 +93,7 @@ describe('dockerImageExists on an engine without GET /distribution', () => {
 
     assert.equal(
       await exists('molo17/x:1', { docker: docker(async () => ({})) }),
-      true,
+      'found',
     );
     assert.equal(
       await exists('molo17/x:9', {
@@ -101,7 +101,7 @@ describe('dockerImageExists on an engine without GET /distribution', () => {
           fail(Object.assign(new Error('401'), { statusCode: 401 })),
         ),
       }),
-      false,
+      'unknown',
     );
     assert.deepEqual(asked, []);
   });
@@ -115,7 +115,7 @@ describe('dockerImageExists on an engine without GET /distribution', () => {
       }),
     } as never;
 
-    assert.equal(await exists('molo17/x:1', { docker: local }), true);
+    assert.equal(await exists('molo17/x:1', { docker: local }), 'found');
     assert.deepEqual(asked, []);
   });
 

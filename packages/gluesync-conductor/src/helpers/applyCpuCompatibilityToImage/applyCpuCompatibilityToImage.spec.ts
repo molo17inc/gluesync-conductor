@@ -37,8 +37,8 @@ const load = ({
           return cpuSupportsV3;
         },
       },
-      [path.resolve(__dirname, '../dockerImageExists/dockerImageExists')]: {
-        dockerImageLookup: async () => 'unknown',
+      [path.resolve(__dirname, '../dockerImageLookup/dockerImageLookup')]: {
+        default: async () => 'unknown',
       },
     },
   );
@@ -354,44 +354,37 @@ describe('applyCpuCompatibilityToImage', () => {
   });
 });
 
-describe('cpuCompatibleChronosUpdateImage', () => {
+describe('cpuCompatibleUpdateImage', () => {
   it('moves a plain Chronos to <new>-debian on an old CPU when it exists', async () => {
-    const { cpuCompatibleChronosUpdateImage, imageExists } = load({
+    const { cpuCompatibleUpdateImage, imageExists } = load({
       cpuSupportsV3: false,
       existing: [`${CHRONOS}:0.3.2-debian`],
     });
 
     assert.equal(
-      await cpuCompatibleChronosUpdateImage(
-        `${CHRONOS}:0.3.2`,
-        false,
-        imageExists,
-      ),
+      await cpuCompatibleUpdateImage(`${CHRONOS}:0.3.2`, false, imageExists),
       `${CHRONOS}:0.3.2-debian`,
     );
   });
 
   it('keeps it plain when the new version has no -debian image', async () => {
-    const { cpuCompatibleChronosUpdateImage, imageExists } = load({
+    const { cpuCompatibleUpdateImage, imageExists } = load({
       cpuSupportsV3: false,
     });
 
     assert.equal(
-      await cpuCompatibleChronosUpdateImage(
-        `${CHRONOS}:0.3.2`,
-        false,
-        imageExists,
-      ),
+      await cpuCompatibleUpdateImage(`${CHRONOS}:0.3.2`, false, imageExists),
       `${CHRONOS}:0.3.2`,
     );
   });
 
   it('never strips an existing -debian, nor asks, nor detects the CPU', async () => {
-    const { cpuCompatibleChronosUpdateImage, imageExists, asked, detections } =
-      load({ cpuSupportsV3: true });
+    const { cpuCompatibleUpdateImage, imageExists, asked, detections } = load({
+      cpuSupportsV3: true,
+    });
 
     assert.equal(
-      await cpuCompatibleChronosUpdateImage(
+      await cpuCompatibleUpdateImage(
         `${CHRONOS}:0.3.3-debian`,
         false,
         imageExists,
@@ -410,7 +403,7 @@ describe('cpuCompatibleChronosUpdateImage', () => {
     });
 
     assert.equal(
-      await v3.cpuCompatibleChronosUpdateImage(
+      await v3.cpuCompatibleUpdateImage(
         `${CHRONOS}:0.3.2`,
         false,
         v3.imageExists,
@@ -418,7 +411,7 @@ describe('cpuCompatibleChronosUpdateImage', () => {
       `${CHRONOS}:0.3.2`,
     );
     assert.equal(
-      await old.cpuCompatibleChronosUpdateImage(
+      await old.cpuCompatibleUpdateImage(
         `${CHRONOS}:0.3.2`,
         true,
         old.imageExists,
@@ -426,12 +419,62 @@ describe('cpuCompatibleChronosUpdateImage', () => {
       `${CHRONOS}:0.3.2`,
     );
     assert.equal(
-      await old.cpuCompatibleChronosUpdateImage(
-        `${CORE_HUB}:2.3.1`,
+      await old.cpuCompatibleUpdateImage(
+        'molo17/gluesync-mssql-cdc:2.3.1',
         false,
         old.imageExists,
       ),
-      `${CORE_HUB}:2.3.1`,
+      'molo17/gluesync-mssql-cdc:2.3.1',
     );
+  });
+
+  it('moves a plain Core Hub to <new>-debian on an old CPU when it exists, not when it is missing', async () => {
+    // A Core Hub kept plain because its old tag had no -debian (a mirror):
+    // the new version may have it
+    const old = load({
+      cpuSupportsV3: false,
+      existing: [`${CORE_HUB}:2.3.2-debian`],
+    });
+
+    assert.equal(
+      await old.cpuCompatibleUpdateImage(
+        `${CORE_HUB}:2.3.2`,
+        false,
+        old.imageExists,
+      ),
+      `${CORE_HUB}:2.3.2-debian`,
+    );
+    assert.equal(
+      await old.cpuCompatibleUpdateImage(
+        `${CORE_HUB}:2.3.3`,
+        false,
+        old.imageExists,
+      ),
+      `${CORE_HUB}:2.3.3`,
+    );
+  });
+});
+
+describe('lookupOncePerImage', () => {
+  it('asks once per image, however many times and however concurrently', async () => {
+    const { lookupOncePerImage } = load({ cpuSupportsV3: false });
+    const asked: string[] = [];
+    const lookup = lookupOncePerImage(async image => {
+      asked.push(image);
+      return 'missing';
+    });
+
+    const answers = await Promise.all([
+      lookup(`${CORE_HUB}:2.3.1-debian`),
+      lookup(`${CORE_HUB}:2.3.1-debian`),
+      lookup(`${CHRONOS}:0.3.2-debian`),
+    ]);
+    await lookup(`${CORE_HUB}:2.3.1-debian`);
+
+    assert.deepEqual(answers, ['missing', 'missing', 'missing']);
+    assert.deepEqual(asked, [
+      `${CORE_HUB}:2.3.1-debian`,
+      `${CHRONOS}:0.3.2-debian`,
+    ]);
   });
 });

@@ -18,11 +18,6 @@ export type DockerImageLookup = (
   options?: LookupOptions,
 ) => Promise<ImageLookup>;
 
-export type DockerImageExists = (
-  image: string,
-  options?: LookupOptions,
-) => Promise<boolean>;
-
 const DEFAULT_TIMEOUT_MS = 10_000;
 
 // The timer is cleared as soon as the lookup settles, so it never keeps the
@@ -68,7 +63,7 @@ const registrySaysMissing = (error: unknown): boolean =>
  * - `unknown`: nobody could tell (daemon down, registry unreachable or
  *   refusing credentials, timeout, a non-Docker Hub image on Podman).
  */
-export const dockerImageLookup: DockerImageLookup = async (
+const dockerImageLookup: DockerImageLookup = async (
   image,
   { docker = getDocker(), timeoutMs = DEFAULT_TIMEOUT_MS } = {},
 ) => {
@@ -108,11 +103,4 @@ export const dockerImageLookup: DockerImageLookup = async (
     .catch((): ImageLookup => 'unknown');
 };
 
-/**
- * Whether `image` can be used on this host (see `dockerImageLookup`). Any
- * answer but `found` means "does not exist": callers keep the image they have.
- */
-const dockerImageExists: DockerImageExists = async (image, options) =>
-  (await dockerImageLookup(image, options)) === 'found';
-
-export default dockerImageExists;
+export default dockerImageLookup;

@@ -25,10 +25,7 @@ const load = () => {
         '../applyCpuCompatibilityToImage/applyCpuCompatibilityToImage',
       )]: {
         // Stands for "this host needs -debian and the image exists"
-        cpuCompatibleChronosUpdateImage: async (
-          image: string,
-          isWindows: boolean,
-        ) => {
+        cpuCompatibleUpdateImage: async (image: string, isWindows: boolean) => {
           cpuCalls.push([image, isWindows]);
           return image.includes('gluesync-chronos') &&
             !image.endsWith('-debian')

@@ -1,9 +1,8 @@
 import { RawComposeService } from '../../models/composeFile.model';
 import detectCpuSupportsX8664V3 from '../detectCpuSupportsX86_64V3/detectCpuSupportsX86_64V3';
-import {
-  dockerImageLookup,
+import dockerImageLookup, {
   ImageLookup,
-} from '../dockerImageExists/dockerImageExists';
+} from '../dockerImageLookup/dockerImageLookup';
 import parseImage from '../parseImage/parseImage';
 import { getLogger } from '../../utils/logger';
 
@@ -95,6 +94,28 @@ const debianVariantImage = async (
 };
 
 /**
+ * `lookup` asked once per image: adoption applies the CPU rules twice in one
+ * run (labelled services, then all of them), and each lookup can take the
+ * registry timeout and logs its outcome.
+ */
+export const lookupOncePerImage = (
+  lookup: LookupImage = dockerImageLookup,
+): LookupImage => {
+  const answers = new Map<string, Promise<ImageLookup>>();
+
+  return image => {
+    const known = answers.get(image);
+    if (known) {
+      return known;
+    }
+    const answer = lookup(image);
+    // eslint-disable-next-line functional/immutable-data -- a per-run cache
+    answers.set(image, answer);
+    return answer;
+  };
+};
+
+/**
  * Image of a Core Hub or Chronos service for this host's CPU. Any other image
  * comes back untouched.
  */
@@ -111,12 +132,14 @@ export const cpuCompatibleImage = async (
 };
 
 /**
- * Image a Chronos service must have after an update to `image` (already on
- * the new version): `-debian` on an old Linux CPU when that image exists,
- * else as is. It only ever adds the suffix: an image that already has it
- * keeps it, and no other service is touched.
+ * Image a Core Hub or Chronos service must have after an update to `image`
+ * (already on the new version): `-debian` on an old Linux CPU by the rules of
+ * `debianVariantImage` (a plain tag kept because the old version had no
+ * `-debian`, the new one may have it), else as is. It only ever adds the
+ * suffix: an image that already has it keeps it, and no other service is
+ * touched.
  */
-export const cpuCompatibleChronosUpdateImage = async (
+export const cpuCompatibleUpdateImage = async (
   image: string,
   isWindows: boolean,
   lookupImage: LookupImage = dockerImageLookup,
@@ -125,7 +148,7 @@ export const cpuCompatibleChronosUpdateImage = async (
 
   if (
     isWindows ||
-    imageName !== 'gluesync-chronos' ||
+    !MOVE_WHEN_UNKNOWN.has(imageName) ||
     tag.endsWith(DEBIAN_SUFFIX)
   ) {
     return image;
