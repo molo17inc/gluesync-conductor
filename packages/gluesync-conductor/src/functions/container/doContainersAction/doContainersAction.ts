@@ -90,6 +90,8 @@ import {
   takeConductorRestart,
 } from '../../../helpers/conductorRestartAfterUpdate/conductorRestartAfterUpdate';
 import { UpdatePipelinesReport } from './handleUpdate/updateNormalBulk.model';
+import { pruneAfterUpdate } from '../../../helpers/pruneStackImages/pruneStackImages';
+import { PruneOutcome } from '../../../helpers/pruneStackImages/pruneStackImages.model';
 
 const isWindows = process.env.IS_WINDOWS?.toLowerCase() === 'true' || false;
 const helperImageWindows = process.env.HELPER_IMAGE_BASE || '';
@@ -100,7 +102,6 @@ type Request = Parameters<DoContainersActionHandler>[0];
 type Docker = Request['server']['docker'];
 type ContainerAction = (id: string) => Promise<any>;
 type Ids = ReadonlyArray<string>;
-type PruneOutcome = Readonly<{ pruneResult?: string; pruneError?: string }>;
 
 const CONDUCTOR_NAME = 'gluesync-conductor';
 const CHRONOS_NAME = 'gluesync-chronos';
@@ -295,28 +296,29 @@ const isConductorOnlyUpdate = (
   (requestIds.length === 0 ||
     (requestIds.length === 1 && requestIds[0] === CONDUCTOR_NAME));
 
-// Equivalent intent: `docker image prune -a -f`, images not referenced by any
-// container. A failure is reported in the reply, it does not fail the update.
-const pruneImages = (docker: Readonly<Docker>): Promise<PruneOutcome> =>
-  docker
-    .pruneImages({ force: true, filters: { dangling: { false: true } } })
-    .then((resultPrune): PruneOutcome => {
-      const deletedCount = resultPrune.ImagesDeleted?.length ?? 0;
-      const reclaimedMb = (resultPrune.SpaceReclaimed / (1024 * 1024)).toFixed(
-        2,
+// The compose file before and after the update: an update may move a service
+// to another repository (a third-party image retagged under molo17/), and the
+// older images of both are the stack's. A failed read keeps the first one.
+const pruneStackAfterUpdate = async (
+  docker: Readonly<Docker>,
+  composeBefore: Readonly<RawComposeFile>,
+): Promise<PruneOutcome> => {
+  const composeAfter = await readComposeFile({ raw: true }).catch(
+    (error: unknown) => {
+      logger.warn(
+        { error: errorMessage(error) },
+        '[image-prune] could not read the compose file after the update: pruning by the one read before it',
       );
 
-      return deletedCount > 0
-        ? {
-            pruneResult: `Pruned ${deletedCount} images, and reclaimed ${reclaimedMb} MB disk space successfully`,
-          }
-        : {};
-    })
-    .catch(
-      (error: unknown): PruneOutcome => ({
-        pruneError: errorMessage(error),
-      }),
-    );
+      return undefined;
+    },
+  );
+
+  return pruneAfterUpdate(
+    docker,
+    composeAfter ? [composeBefore, composeAfter] : [composeBefore],
+  );
+};
 
 // Pruning through the Docker API only reaches the manager this Conductor runs
 // on: the other nodes keep their images, so it would be a partial clean-up
@@ -807,7 +809,7 @@ const performUpdate = async (
   const chronosScrapeItems = await healChronosScrapeAfterUpdate(orchestrator);
   const pruneOutcome = swarm
     ? skipPruneOnSwarm()
-    : await pruneImages(req.server.docker);
+    : await pruneStackAfterUpdate(req.server.docker, composeJson);
 
   return ok({
     success: true,

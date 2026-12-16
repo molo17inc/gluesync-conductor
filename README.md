@@ -368,6 +368,36 @@ the refused service, so read the items, not only `success`. In dev mode each
 component can follow its own release channel. Details, and how versions are
 ordered: [docs/release-channels.md](packages/gluesync-conductor/docs/release-channels.md).
 
+## Updates: image clean-up
+
+After an update on Docker Compose (and Podman, Windows), Conductor removes the
+older images of the stack it manages, and only those. An image is removed when:
+
+- every name it has is in a repository that a service of the compose file uses
+  (read before and after the update: `molo17/gluesync-*`, and the kit's
+  `traefik`, `prom/prometheus`, `grafana/grafana`, `portainer/portainer-ce` or
+  whatever the compose file names);
+- no container uses it, running or stopped;
+- each of its tags is older than a tag a container of that repository runs
+  (`2.3.3.0` before `2.3.3.1`, `v3.6.0` before `v3.7.20`), or it has no tag
+  left at all and a container runs that repository.
+
+Images of any other repository on the host are never touched, nor a tag that
+cannot be ordered (`latest`, `lts`), nor an image that also carries a name
+outside the stack. Removal is never forced: each tag is untagged in turn, and an
+image that a container took meanwhile stays. The update reply carries
+`pruneResult` (`Pruned N images, and reclaimed X MB disk space successfully`,
+the space Docker reports as not shared with another image) or `pruneError`; a
+failed clean-up never fails the update. Swarm prunes nothing (the Docker API
+only reaches the manager).
+
+Up to Conductor 0.14.8 the clean-up was `docker image prune -a`: every image
+no container used was deleted, Gluesync's or not.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `UPDATE_IMAGE_PRUNE` | `stack` | `stack`: the clean-up above. `all`: every unused image on the host, as up to 0.14.8. `off`: no clean-up. Any other value is read as `stack`, with a warning in the log |
+
 ## Docker Labels
 
 Gluesync Conductor uses Docker labels to identify and track containers. The following labels are used:
