@@ -85,6 +85,7 @@ import createPipelineMaintenance, {
   isPipelineMaintenanceEnabled,
 } from '../../../helpers/pipelineMaintenance/pipelineMaintenance';
 import { UpdateRefusedByPipelinesError } from '../../../helpers/pipelineMaintenance/pipelineMaintenance.errors';
+import { requestPipelineResume } from '../../../helpers/pipelineResumeWatcher/pipelineResumeWatcher';
 import {
   conductorRestartRequested,
   takeConductorRestart,
@@ -619,15 +620,27 @@ const runUpdateBranch = async (
   // Only this branch can include Core Hub: a Conductor self-update never
   // pauses the pipelines, a modules-only update does not either (see
   // updateNormalBulk)
-  return updateNormalBulk(updateAction, composeJson, bulkIds, releaseChannel, {
-    swarm,
-    namespace,
-    docker,
-    ...(isPipelineMaintenanceEnabled() && {
-      pipelineMaintenance: createPipelineMaintenance(),
-    }),
-    conductorRestarts: conductorRestartRequested,
-  });
+  try {
+    return await updateNormalBulk(
+      updateAction,
+      composeJson,
+      bulkIds,
+      releaseChannel,
+      {
+        swarm,
+        namespace,
+        docker,
+        ...(isPipelineMaintenanceEnabled() && {
+          pipelineMaintenance: createPipelineMaintenance(),
+        }),
+        conductorRestarts: conductorRestartRequested,
+      },
+    );
+  } finally {
+    // Pipelines the update could not resume in time (Core Hub slow to answer)
+    // are resumed once Core Hub is back, without a deadline (GS-1567)
+    requestPipelineResume('update-finished');
+  }
 };
 
 const pipelinesNote = (report: Readonly<UpdatePipelinesReport>): string => {
@@ -640,7 +653,7 @@ const pipelinesNote = (report: Readonly<UpdatePipelinesReport>): string => {
       : '';
   const notResumed =
     report.notResumed.length > 0
-      ? ` Still in maintenance mode, retried at the next Conductor start: ${report.notResumed
+      ? ` Still in maintenance mode, resumed as soon as Core Hub answers again: ${report.notResumed
           .map(n => `${n.id} (${n.error})`)
           .join(', ')}.`
       : '';

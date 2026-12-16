@@ -181,8 +181,8 @@ const createPipelineMaintenance = (
     );
     const left = outcome.notResumed.map(n => n.id);
 
-    // What is still in maintenance stays on disk: the next start of the
-    // Conductor (or the next update) tries again
+    // What is still in maintenance stays on disk: pipelineResumeWatcher tries
+    // again as soon as Core Hub answers (or the next update does)
     try {
       if (left.length > 0) {
         await store.write({
@@ -208,7 +208,7 @@ const createPipelineMaintenance = (
     if (left.length > 0) {
       logger.error(
         { notResumed: outcome.notResumed },
-        '[pipeline-maintenance] pipelines still in maintenance mode, retried at the next Conductor start',
+        '[pipeline-maintenance] pipelines still in maintenance mode, resumed as soon as Core Hub answers again',
       );
     }
     return outcome;
@@ -344,7 +344,7 @@ const createPipelineMaintenance = (
       outcome.resumed.length > 0 ? ` Resumed: ${list(outcome.resumed)}.` : '';
     const notResumedText =
       outcome.notResumed.length > 0
-        ? ` Still in maintenance mode (the Conductor retries at its next start): ${list(outcome.notResumed.map(n => n.id))}.`
+        ? ` Still in maintenance mode (resumed as soon as Core Hub answers again): ${list(outcome.notResumed.map(n => n.id))}.`
         : '';
     throw new UpdateRefusedByPipelinesError(
       drain.statusCode,
