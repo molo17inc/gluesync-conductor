@@ -22,7 +22,9 @@ import removeContainerNameFromServices from '../removeContainerNameFromServices/
 import addGluesyncHostToChronos from '../addGluesyncHostToChronos/addGluesyncHostToChronos';
 import applyCoreHubProductionTweaks from '../applyCoreHubProductionTweaks/applyCoreHubProductionTweaks';
 import addEnvToGrafana from '../addEnvToGrafana/addEnvToGrafana';
-import applyCpuCompatibilityToImage from '../applyCpuCompatibilityToImage/applyCpuCompatibilityToImage';
+import applyCpuCompatibilityToImage, {
+  lookupOncePerImage,
+} from '../applyCpuCompatibilityToImage/applyCpuCompatibilityToImage';
 import addPortToCoreHub from '../addPortToCoreHub/addPortToCoreHub';
 import addStackMountToCoreHub from '../addStackMountToCoreHub/addStackMountToCoreHub';
 import healTraefikConf, {
@@ -461,6 +463,8 @@ const autoAdoptServices = async (): Promise<{
   unmatchedIds: readonly string[];
 }> => {
   try {
+    // The CPU rules run twice below: each `-debian` lookup once
+    const lookupImage = lookupOncePerImage();
     const { composeJson, chronosUpdatedIds } = healChronosRouters(
       await readComposeFile({ raw: true }),
     );
@@ -567,6 +571,7 @@ const autoAdoptServices = async (): Promise<{
       coreHubTweakedServices,
       adjustedIds,
       isWindows,
+      lookupImage,
     );
 
     // Add network to ALL services present in compose (except conductor)
@@ -725,6 +730,7 @@ const autoAdoptServices = async (): Promise<{
       mergedServices,
       allServiceIds,
       isWindows,
+      lookupImage,
     );
 
     const { services: portAddedServices, updatedIds: portAddedIds } =

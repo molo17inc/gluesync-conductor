@@ -27,6 +27,7 @@
 //   pipelines     the pipelines-* profiles: evidence recorded in it.pipelines (see pipelineMaintenance.mjs)
 //   courierInbound  the courier-inbound profile: steps recorded in it.courier (see courierInbound.mjs)
 //   imagePrune    the image-prune-scope profile: evidence recorded in it.imagePrune (see imagePrune.mjs)
+//   cpuWithoutAvx2  the cpu-without-avx2 profile: evidence recorded in it.cpu (see cpuWithoutAvx2.mjs)
 //   faultActive   (on the profile, not the plan) (ctx, it) => boolean | Promise<boolean>: true while the
 //                 profile's Docker fault is in effect. The driver waits for it to end before it judges
 //                 a round, so rounds that fail inside the fault do not count as "no progress"
@@ -47,6 +48,7 @@ import { releaseDiskFault, startDiskFault } from './diskFault.mjs';
 import { DR_REFUSED_TEXT, enableDrByHand, guardOnSingleServices, guidedSetup } from './disasterRecovery.mjs';
 import { courierInbound } from './courierInbound.mjs';
 import { recordPrune, seedBystanders } from './imagePrune.mjs';
+import { fakeCpuWithoutAvx2, restoreCpu } from './cpuWithoutAvx2.mjs';
 import { logUploadWithVoucher } from './logUpload.mjs';
 import {
   collectPipelines,
@@ -830,6 +832,14 @@ export const PROFILES = [
     plan: () => ({ expect: 'updated', imagePrune: true }),
     before: seedBystanders,
     after: recordPrune,
+  },
+  {
+    name: 'cpu-without-avx2',
+    description:
+      'The conductor runs on a CPU without x86-64-v3 (no AVX2): a fake /proc/cpuinfo is bind-mounted on it before the update, so the conductor that its self-update starts runs the startup CPU check on an old CPU. The sandbox registry has no -debian tag: Core Hub and Chronos must keep their plain tag, the conductor must log that the -debian tag does not exist, and the update must converge.',
+    plan: () => ({ expect: 'updated', cpuWithoutAvx2: true, expectedDrift: [{ service: 'gluesync-conductor', key: 'volumes' }] }),
+    before: fakeCpuWithoutAvx2,
+    after: restoreCpu,
   },
   {
     name: 'conductor-bad-release',

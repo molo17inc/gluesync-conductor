@@ -114,7 +114,7 @@ These rules apply to every review, human or AI, of the merge request and of the 
 - **Every outbound call has a timeout and a bounded retry, and says what is retryable.** A 4xx other than 408 and 429 is
   the server's answer and is not retried (`axiosWithRetry`, !150); only the connect is retried when the request may
   have been sent (!165); a renewal that keeps being refused backs off (!196); a call whose redirect could fake a 200
-  sets `maxRedirects: 0` (!197); a probe of the Docker registry or engine is capped (10 s in `dockerImageExists`,
+  sets `maxRedirects: 0` (!197); a probe of the Docker registry or engine is capped (10 s in `dockerImageLookup`,
   !147/!148; 1.5 s engine detection, !181). Ask how long one HTTP request to Conductor can block, and whether the
   caller (the UI, Core Hub) gives up first (!171).
 - **Startup never blocks on a dependency.** Nothing awaits Core Hub, the backoffice or the registry inside a Fastify
