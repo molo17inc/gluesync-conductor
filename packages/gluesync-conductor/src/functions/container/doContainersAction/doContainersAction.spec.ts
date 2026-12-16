@@ -1378,25 +1378,6 @@ describe('doContainersAction update', () => {
     assert.deepEqual(host.remaining().sort(), ['grafana-1', 'nginx']);
   });
 
-  it('logs no prune line when no image was a candidate', async () => {
-    const host = fakeImageStore(
-      [
-        { id: 'grafana-1', tags: ['grafana:1.0'] },
-        { id: 'nginx', tags: ['nginx:1.27'] },
-      ],
-      ['grafana-1'],
-    );
-    const loaded = load({
-      compose: { services: { grafana: { image: 'grafana:1.0' } } },
-    });
-    await run(loaded, { action: 'update', ids: ['grafana'] }, host.docker);
-
-    assert.equal(
-      loaded.calls.logs.some(line => line.includes('older stack images')),
-      false,
-    );
-  });
-
   ['off', 'all'].forEach(mode => {
     it(`UPDATE_IMAGE_PRUNE=${mode} reads nothing of the stack before the update`, async () => {
       const host = grafanaHost();

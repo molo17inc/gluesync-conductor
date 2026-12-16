@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 
 import fakeImageStore from '../../testing/fakeImageStore';
+import loadWithStubs from '../../testing/loadWithStubs';
 import pruneStackImages, {
   IMAGE_PRUNE_ENV,
   getImagePruneMode,
@@ -501,5 +503,91 @@ describe('pruneAfterUpdate', () => {
     assert.equal(getImagePruneMode(), 'stack');
     process.env[IMAGE_PRUNE_ENV] = 'Off';
     assert.equal(getImagePruneMode(), 'off');
+  });
+});
+
+describe('image-prune log lines', () => {
+  // The helper with its logger recorded
+  const withLogs = () => {
+    const lines: string[] = [];
+    const log =
+      (level: string) =>
+      (...args: unknown[]) => {
+        lines.push(
+          `${level}: ${args.map(a => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')}`,
+        );
+      };
+    const logger = {
+      debug: log('debug'),
+      info: log('info'),
+      warn: log('warn'),
+      error: log('error'),
+    };
+    const subject = loadWithStubs<typeof import('./pruneStackImages')>(
+      path.resolve(__dirname, './pruneStackImages'),
+      {
+        [path.resolve(__dirname, '../../utils/logger')]: {
+          getLogger: () => logger,
+        },
+      },
+    );
+
+    return { subject, lines };
+  };
+
+  it('logs no prune line when no image was a candidate', async () => {
+    const { subject, lines } = withLogs();
+    const host = fakeImageStore(
+      [
+        { id: 'grafana-1', tags: ['grafana:1.0'] },
+        { id: 'nginx', tags: ['nginx:1.27'] },
+      ],
+      ['grafana-1'],
+    );
+
+    await subject.default(host.docker, {
+      services: { grafana: { image: 'grafana:1.0' } },
+    });
+
+    assert.equal(
+      lines.some(line => line.includes('older stack images')),
+      false,
+    );
+  });
+
+  it('logs the prune line when there were candidates', async () => {
+    const { subject, lines } = withLogs();
+    const host = fakeImageStore(
+      [
+        { id: 'grafana-1', tags: ['grafana:1.0'] },
+        { id: 'grafana-0', tags: ['grafana:0.9'] },
+      ],
+      ['grafana-1'],
+    );
+
+    await subject.default(host.docker, {
+      services: { grafana: { image: 'grafana:1.0' } },
+    });
+
+    assert.ok(
+      lines.some(
+        line =>
+          line.startsWith('info:') &&
+          line.includes('[image-prune] removed 1 older stack images'),
+      ),
+    );
+  });
+
+  it('warns once about an unknown UPDATE_IMAGE_PRUNE value', () => {
+    const { subject, lines } = withLogs();
+    process.env[IMAGE_PRUNE_ENV] = 'everything';
+
+    assert.equal(subject.getImagePruneMode(), 'stack');
+    assert.deepEqual(lines.filter(line => line.startsWith('warn:')).length, 1);
+    assert.ok(
+      lines[0]?.includes(
+        'UPDATE_IMAGE_PRUNE=everything is not stack, all or off',
+      ),
+    );
   });
 });

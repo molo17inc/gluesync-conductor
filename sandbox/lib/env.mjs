@@ -84,7 +84,8 @@ export const env = {
   // Ports the infra containers listen on inside the sandbox daemon (the infra compose file's own);
   // the DinD container publishes them to ports.backofficeAdmin / ports.dockerProxyAdmin on the host.
   infraPorts: { backofficeAdmin: 8088, dockerProxyAdmin: 8089 },
-  // Helper containers that stop the conductor's image prune from deleting the bases. They live in
+  // Helper containers that keep the bases in use, so an image prune that is not limited to the
+  // stack (UPDATE_IMAGE_PRUNE=all, or a conductor older than 0.14.9) cannot delete them. They live in
   // the sandbox daemon, so they cannot clash with anything on the host and need no per-sandbox name.
   keepPrefix: 'keep-',
 

@@ -265,8 +265,8 @@ const buildBases = async () => {
   const alpineMirror = process.env.ALPINE_MIRROR?.trim();
   if (alpineMirror) buildArgs.push('--build-arg', `ALPINE_MIRROR=${alpineMirror}`);
   await buildConductorBase(buildArgs);
-  // Keeper containers stop the conductor's post-update image prune from deleting the bases and the
-  // seeded images (the conductor pulls its helper images itself, so they must be there when it needs them).
+  // Keeper containers keep the bases and the seeded images in use, so an image prune that is not
+  // limited to the stack (UPDATE_IMAGE_PRUNE=all, or a conductor older than 0.14.9) cannot delete them (the conductor pulls its helper images itself, so they must be there when it needs them).
   const keepers = [
     [`${env.keepPrefix}conductor-base`, env.conductorBase],
     [`${env.keepPrefix}fake-base`, env.fakeBase],
