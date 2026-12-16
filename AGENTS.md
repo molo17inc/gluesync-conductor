@@ -146,7 +146,7 @@ These rules apply to every review, human or AI, of the merge request and of the 
   `CONDUCTOR_AUTH_FAIL_OPEN` and `GLUESYNC_FAKE_ERROR` stay debug switches that do nothing unless set.
 - **A secret never leaves where it is kept.** No token, cookie, voucher, proxy password, DR secret or licence in a log
   line, an error message, an API answer or a file that is not mode 0600: the voucher is never logged (!156), the DR
-  GET returns no secret and `gluesync-dr.env` is 0600 and reaches Core Hub only (!159), and `LOG_REDACTION` in
+  GET returns no secret and `gluesync-dr.env` is 0600 and reaches Core Hub only (!159): no other container gets it in its environment; Conductor itself reads it only to verify relayed requests (`resolveDrVerifier`, !204), and `LOG_REDACTION` in
   `utils/logger.ts` grows with any new place a secret can sit. No support dump, customer compose file, host listing or
   log goes into the repository (`debug-container/` already holds some; nothing is added there).
 - **A fix comes with the test that reproduces the bug, and a behaviour with its sandbox profile.** Unit specs

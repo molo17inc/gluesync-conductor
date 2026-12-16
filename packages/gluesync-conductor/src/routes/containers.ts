@@ -458,7 +458,7 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
         },
         409: {
           description:
-            'A different container action is already running (one at a time). A retry of the same action on the same ids joins the running one instead. The Retry-After header says when to ask again. Also the answer to an update of Core Hub or Chronos (or "update all") on a host whose Core Hub runs in a disaster-recovery pair: nothing is pulled or written, `details` points to the upgrade procedure. Also an update including Core Hub whose running pipelines did not enter maintenance mode within UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS: no image changed, the pipelines paused for it resumed, `details` names them.',
+            'A different container action is already running (one at a time). A retry of the same action on the same ids joins the running one instead. The Retry-After header says when to ask again. Also the answer to an update of Core Hub or Chronos (or "update all") on a host whose Core Hub runs in a disaster-recovery pair, unless the request carries pairRunId and that Core Hub reports STANDBY: nothing is pulled or written, `details` points to the upgrade procedure, with the reason in front when a pairRunId was refused. Also an update including Core Hub whose running pipelines did not enter maintenance mode within UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS: no image changed, the pipelines paused for it resumed, `details` names them.',
           type: 'object',
           properties: {
             success: { type: 'boolean', const: false },

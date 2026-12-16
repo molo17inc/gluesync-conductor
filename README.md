@@ -332,7 +332,7 @@ To update a Core Hub that is down (and so cannot pause anything), set `UPDATE_PI
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS` | `300` | How long Core Hub has to answer and the running pipelines to report maintenance mode before the update is refused (503 when Core Hub never answered, 409 when a drain did not finish) |
+| `UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS` | `300` | How long Core Hub has to answer and the running pipelines to report maintenance mode before the update is refused (503 when Core Hub never answered, 409 when a drain did not finish). An update request can shorten it for itself with `drainTimeoutSeconds` (see below), never lengthen it |
 | `UPDATE_MAINTENANCE_RESUME_TIMEOUT_SECONDS` | `300` | How long the update itself keeps trying to resume them before it replies; what is left is resumed at Core Hub's next handshake (see above), with no deadline |
 | `UPDATE_MAINTENANCE_RESUME_ON_RECONNECT` | `true` | `false` stops resuming the pipelines an update left in maintenance mode at each handshake with Core Hub; they are then tried only at the Conductor's start and when an update ends |
 | `UPDATE_PIPELINE_MAINTENANCE` | `true` | `false` turns the whole behaviour off, for example to update a Core Hub that is down |
@@ -357,6 +357,31 @@ Core Hub endpoints used (gluesync-kotlin `corehub/src/main/kotlin/com/molo17/glu
 | `GET /pipelines` (`isInMaintenanceMode`, `configurationCompleted`) | `PipelinesRoutes.kt` `basicPipelinesRoute`, `PipelineResponseDto` in commons-model |
 | `GET /pipelines/{id}/entities-status` (`isSyncActive`, `isMigrationActive`) | `PipelinesRoutes.kt`, `EntityStatus` in commons-model |
 | `POST /pipelines/{id}/commands/maintenance/enter` and `/exit` | `SyncCommandRoutes.kt` `maintenanceRoutes`, mounted by `RestRoutes.kt` `commandRoutes` |
+
+## Updates: per-request drain, versions and disaster-recovery pairs
+
+These are for Oneglue's remote site update; a request without the new fields behaves as before.
+
+**Drain per request.** An update request (`POST /containers` with `action: update`) may carry `drainTimeoutSeconds`, an integer of at least 30. It shortens `UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS` for that update and never lengthens it; a lower or missing value keeps the setting.
+
+**Versions in the handshake.** Once the container engine is known, the `/ext-module` handshake also sends `Module-Version` (this Conductor's version: `CONDUCTOR_VERSION`, else its image tag) and `Module-Runtime-Version` (the Docker or Podman engine version). A value that is empty, `unknown` or longer than 64 characters is not sent, and a version that cannot be read never holds back `Module-Environment`. Core Hub 2.3.4 and later report them as `managerVersion` and `runtimeVersion`.
+
+**Standby update of a DR pair.** An update that includes Core Hub or Chronos on a host with `GS_DR_ENABLED` is refused with **409**, as before, unless the request carries `pairRunId` (1 to 128 characters) **and** this host's Core Hub reports `STANDBY` on the open `GET /health` of its DR control port (`GS_DR_CONTROL_PORT`, HTTPS first, then HTTP). Such an update does not drain pipelines: a standby runs none and serves no REST API. Without the ID, on the active site, or when the role cannot be read, the update is refused as before, with the reason in front of `details`.
+
+**Requests the active Core Hub relays.** A standby's Core Hub serves no API, so Oneglue reaches this Conductor through the active Core Hub of the pair (gluesync-kotlin `DrPeerModuleRelay`). The active node checks the user, then forwards without the user's credentials, signed in `X-GS-DR-Auth` with the shared secret of the pair (the Core Hub DrHmac format over the method, the path with its query, and the SHA-256 of the body; 60 s replay window) and naming the user in `X-GS-DR-Relay-User` and `X-GS-DR-Relay-Role`. Conductor accepts such a request in place of the user check only on `GET /containers`, `/health`, `/version`, `/services/{id}/version[/{channel}]` and `POST /containers` with `action: update`, and runs it as `EXTERNAL_MODULE`:
+
+- another endpoint: **403**; a POST whose action is not `update`: **403**;
+- a bad, replayed or out-of-window signature: **401**, unsigned;
+- a body over 64 KiB: **413**, refused while it is read, before the signature is checked;
+- every answer to a verified request, refusals included, carries `X-GS-DR-Auth`, signed as this site's node id.
+
+The secret and the node id come from `GS_DR_SHARED_SECRET` and `GS_DR_NODE_ID` in Conductor's environment when set. Otherwise Conductor reads them from this site's `gluesync-dr.env`, the 0600 file its DR setup writes for Core Hub, at each relayed request, so a pair set up by Conductor needs no change to Conductor's service and a disable turns the path off at once. With no secret, the `X-GS-DR-Auth` header is ignored and the user check applies. The secret is never logged or returned.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GS_DR_SHARED_SECRET` | from `gluesync-dr.env` | The shared secret of the pair, to verify relayed requests and sign their answers. Set it only for a pair not set up by Conductor |
+| `GS_DR_NODE_ID` | from `gluesync-dr.env`, else `peer-module` | The node id this Conductor signs its answers with; a request signed with it is refused |
+| `GS_DR_CONTROL_PORT` | `1719` | The DR control port of this host's Core Hub, read for its role before a standby update |
 
 ## Updates: release channels and the downgrade guard
 
