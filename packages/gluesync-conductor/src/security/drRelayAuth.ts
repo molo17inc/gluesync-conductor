@@ -6,6 +6,8 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 
+import { readDisasterRecoveryEnv } from '../helpers/disasterRecoverySetup/disasterRecoverySetup';
+
 /**
  * Requests a disaster-recovery pair relays to this Conductor: while this
  * site's Core Hub is a standby it serves no API, so the active Core Hub of the
@@ -223,35 +225,89 @@ export const createDrHmacVerifier = (
   return { verify, signResponse };
 };
 
-const NO_VERIFIER = 'none';
-const verifiers = new Map<string, DrHmacVerifier | typeof NO_VERIFIER>();
+/** The variables of this site's DR env file, undefined when it is not there. */
+export type DrEnvFileReader = () => Promise<
+  Readonly<Record<string, string>> | undefined
+>;
 
-/**
- * The verifier of this Conductor, null when GS_DR_SHARED_SECRET is unset: the
- * signature path is then off and every request goes through the user check.
- */
-export const getDrVerifier = (): DrHmacVerifier | null => {
-  if (!verifiers.has('current')) {
-    const sharedSecret = process.env.GS_DR_SHARED_SECRET?.trim();
-    verifiers.set(
-      'current',
-      sharedSecret
-        ? createDrHmacVerifier({
-            sharedSecret,
-            nodeId: process.env.GS_DR_NODE_ID?.trim() || undefined,
-          })
-        : NO_VERIFIER,
-    );
-  }
-  const current = verifiers.get('current');
-  return current === undefined || current === NO_VERIFIER ? null : current;
+type DrRelayConfig = Readonly<{ sharedSecret: string; nodeId?: string }>;
+
+const configFrom = (
+  variables: Readonly<Record<string, string | undefined>> | undefined,
+): DrRelayConfig | null => {
+  const sharedSecret = variables?.GS_DR_SHARED_SECRET?.trim();
+  return sharedSecret
+    ? {
+        sharedSecret,
+        nodeId: variables?.GS_DR_NODE_ID?.trim() || undefined,
+      }
+    : null;
 };
 
-/** Tests only: forget the verifier (undefined), turn it off (null), or set one. */
+// One verifier per secret and node id, so its replay memory lasts across
+// requests and a setup, a join or a disable of the pair takes effect at once.
+const verifiers = new Map<string, DrHmacVerifier>();
+const readers = new Map<'current', DrEnvFileReader>();
+const overrides = new Map<'current', DrHmacVerifier | null>();
+
+const fingerprint = (config: DrRelayConfig): string =>
+  `${config.nodeId ?? ''}\n${sha256Hex(Buffer.from(config.sharedSecret))}`;
+
+const verifierFor = (config: DrRelayConfig): DrHmacVerifier => {
+  const key = fingerprint(config);
+  const known = verifiers.get(key);
+  if (known) {
+    return known;
+  }
+  verifiers.clear();
+  const created = createDrHmacVerifier(config);
+  verifiers.set(key, created);
+  return created;
+};
+
+const defaultReader: DrEnvFileReader = () => readDisasterRecoveryEnv();
+
+/**
+ * The verifier of this Conductor, null when the pair secret is unknown: the
+ * signature path is then off and every request goes through the user check.
+ * GS_DR_SHARED_SECRET (and GS_DR_NODE_ID) in Conductor's environment win;
+ * otherwise they are read from this site's gluesync-dr.env, the 0600 file the
+ * DR setup of this Conductor writes for Core Hub, so a stock pair needs no
+ * change to Conductor's service. A file that cannot be read means no secret.
+ * Read only for a request that carries X-GS-DR-Auth; the secret is never
+ * logged.
+ */
+export const resolveDrVerifier = async (): Promise<DrHmacVerifier | null> => {
+  if (overrides.has('current')) {
+    return overrides.get('current') ?? null;
+  }
+  const fromEnv = configFrom(process.env);
+  if (fromEnv) {
+    return verifierFor(fromEnv);
+  }
+  const read = readers.get('current') ?? defaultReader;
+  const fromFile = configFrom(await read().catch(() => undefined));
+  return fromFile ? verifierFor(fromFile) : null;
+};
+
+/**
+ * Tests only: forget every verifier and override (undefined), turn the path
+ * off (null), or set one verifier.
+ */
 export const resetDrVerifier = (next?: DrHmacVerifier | null): void => {
+  verifiers.clear();
   if (next === undefined) {
-    verifiers.delete('current');
+    overrides.delete('current');
   } else {
-    verifiers.set('current', next ?? NO_VERIFIER);
+    overrides.set('current', next);
+  }
+};
+
+/** Tests only: read the DR env file with `reader`, or the real one (undefined). */
+export const setDrEnvFileReader = (reader?: DrEnvFileReader): void => {
+  if (reader) {
+    readers.set('current', reader);
+  } else {
+    readers.delete('current');
   }
 };

@@ -6,7 +6,6 @@ import type {
 } from 'fastify';
 import fp from 'fastify-plugin';
 import { Readable } from 'node:stream';
-import { buffer } from 'node:stream/consumers';
 
 import { type CurrentUser } from './types';
 import {
@@ -22,7 +21,8 @@ import {
   DR_AUTH_HEADER,
   DR_RELAY_ROLE_HEADER,
   DR_RELAY_USER_HEADER,
-  getDrVerifier,
+  type DrHmacVerifier,
+  resolveDrVerifier,
   isRelayedBodyAllowed,
   isRelayedEndpoint,
 } from './drRelayAuth';
@@ -57,6 +57,45 @@ export interface AuthenticatedRequest extends FastifyRequest {
 const DR_PENDING = 'drRelayPending';
 const DR_RAW_BODY = 'drRawBody';
 const DR_SIGNED_REQUEST = 'drSignedRequest';
+// The verifier onRequest resolved for this request, used until its answer.
+const DR_VERIFIER = 'drVerifier';
+
+const requestVerifier = (req: unknown): DrHmacVerifier | undefined =>
+  Reflect.get(req as object, DR_VERIFIER) as DrHmacVerifier | undefined;
+
+/**
+ * The most a relayed body may hold. The signature is checked only once the
+ * body is read, so an unverified request must not make Conductor buffer an
+ * unbounded stream: a relayed POST /containers is a few hundred bytes.
+ */
+export const DR_RELAY_BODY_LIMIT_BYTES = 64 * 1024;
+
+const bodyTooLarge = (): Error =>
+  Object.assign(
+    new Error('A disaster-recovery relayed body is larger than allowed'),
+    { statusCode: 413 },
+  );
+
+/** The whole stream, refused with 413 as soon as it passes `limit` bytes. */
+/* eslint-disable functional/no-let, functional/no-loop-statements, no-restricted-syntax, functional/immutable-data -- the read has to stop in the middle of the stream, which no array method can do */
+const readCapped = async (
+  // eslint-disable-next-line functional/prefer-immutable-types -- the stream is consumed
+  payload: NodeJS.ReadableStream,
+  limit: number,
+): Promise<Buffer> => {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of payload) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += bytes.length;
+    if (total > limit) {
+      throw bodyTooLarge();
+    }
+    chunks.push(bytes);
+  }
+  return Buffer.concat(chunks);
+};
+/* eslint-enable functional/no-let, functional/no-loop-statements, no-restricted-syntax, functional/immutable-data */
 
 /** The bytes of a serialized answer, null for a stream, which is not signed. */
 const answerBytes = (payload: unknown): Buffer | null => {
@@ -83,7 +122,7 @@ const addDrRelayHooks: FastifyPluginCallback = (fastify, _opts, done) => {
     if (Reflect.get(req, DR_PENDING) !== true) {
       return payload;
     }
-    const raw = await buffer(payload);
+    const raw = await readCapped(payload, DR_RELAY_BODY_LIMIT_BYTES);
     Reflect.set(req, DR_RAW_BODY, raw);
     const replay = Readable.from([raw]);
     Reflect.set(replay, 'receivedEncodedLength', raw.length);
@@ -105,7 +144,7 @@ const addDrRelayHooks: FastifyPluginCallback = (fastify, _opts, done) => {
         (Reflect.get(req, DR_RAW_BODY) as Buffer | undefined) ??
         Buffer.alloc(0);
       const verified =
-        getDrVerifier()?.verify(
+        requestVerifier(req)?.verify(
           headerValue(req.headers[DR_AUTH_HEADER]),
           req.method,
           req.url,
@@ -159,8 +198,12 @@ const addDrRelayHooks: FastifyPluginCallback = (fastify, _opts, done) => {
       | string
       | undefined;
     const bytes = answerBytes(payload);
-    const verifier = getDrVerifier();
-    if (requestHeader !== undefined && bytes !== null && verifier !== null) {
+    const verifier = requestVerifier(req);
+    if (
+      requestHeader !== undefined &&
+      bytes !== null &&
+      verifier !== undefined
+    ) {
       reply.header(
         DR_AUTH_HEADER,
         verifier.signResponse(requestHeader, reply.statusCode, bytes),
@@ -172,7 +215,7 @@ const addDrRelayHooks: FastifyPluginCallback = (fastify, _opts, done) => {
   done();
 };
 
-const authPlugin: FastifyPluginCallback = (fastify, _opts, done) => {
+const authPlugin: FastifyPluginCallback = (fastify, opts, done) => {
   fastify.addHook(
     'onRequest',
     async (
@@ -180,7 +223,9 @@ const authPlugin: FastifyPluginCallback = (fastify, _opts, done) => {
       reply: Readonly<FastifyReply>,
     ) => {
       const drHeader = headerValue(req.headers[DR_AUTH_HEADER]);
-      const relayed = drHeader !== undefined && getDrVerifier() !== null;
+      const verifier =
+        drHeader === undefined ? null : await resolveDrVerifier();
+      const relayed = verifier !== null;
       // A relayed /health is verified and signed like the other relayed
       // reads: the active Core Hub passes back only a signed answer. Without
       // the header, /health stays open to probes.
@@ -199,6 +244,7 @@ const authPlugin: FastifyPluginCallback = (fastify, _opts, done) => {
           });
         }
         Reflect.set(req, DR_PENDING, true);
+        Reflect.set(req, DR_VERIFIER, verifier);
         return undefined;
       }
 
@@ -262,7 +308,7 @@ const authPlugin: FastifyPluginCallback = (fastify, _opts, done) => {
     },
   );
 
-  addDrRelayHooks(fastify, _opts, done);
+  addDrRelayHooks(fastify, opts, done);
 };
 
 export default fp(authPlugin, {

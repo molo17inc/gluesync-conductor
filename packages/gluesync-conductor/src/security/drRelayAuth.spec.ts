@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
-import { afterEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 import Fastify from 'fastify';
 
-import authPlugin, { requireContainerAction } from './auth';
+import { Readable } from 'node:stream';
+
+import authPlugin, {
+  DR_RELAY_BODY_LIMIT_BYTES,
+  requireContainerAction,
+} from './auth';
 import { type Introspector, setIntrospector } from './corehubIntrospect';
 import {
   type DrHmacVerifier,
@@ -13,6 +18,7 @@ import {
   isRelayedBodyAllowed,
   isRelayedEndpoint,
   resetDrVerifier,
+  setDrEnvFileReader,
 } from './drRelayAuth';
 
 // Vectors shared with gluesync-kotlin DrHmacCrossCheckTest: the Core Hub's
@@ -206,10 +212,17 @@ const buildApp = async () => {
 };
 
 describe('authPlugin with a relayed request', () => {
+  beforeEach(() => {
+    // No DR env file unless a case writes one
+    setDrEnvFileReader(async () => undefined);
+  });
+
   afterEach(() => {
     resetDrVerifier();
+    setDrEnvFileReader();
     setIntrospector(null);
     delete process.env.GS_DR_SHARED_SECRET;
+    delete process.env.GS_DR_NODE_ID;
   });
 
   it('accepts a signed read in place of the user check', async () => {
@@ -259,6 +272,70 @@ describe('authPlugin with a relayed request', () => {
         'content-type': 'application/json',
       },
       payload: POST_BODY,
+    });
+
+    assert.equal(response.statusCode, 200);
+    await app.close();
+  });
+
+  it('refuses with 413 a relayed body past the cap before reading the rest', async () => {
+    resetDrVerifier(verifier());
+    const app = await buildApp();
+    const chunk = Buffer.alloc(16 * 1024, 0x20);
+    const limitChunks = DR_RELAY_BODY_LIMIT_BYTES / chunk.length;
+    let pulled = 0;
+    // An endless chunked body with no Content-Length: only the cap stops it.
+    const endless = new Readable({
+      read() {
+        pulled += 1;
+        this.push(chunk);
+      },
+    });
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/containers',
+      headers: {
+        'X-GS-DR-Auth': POST_HEADER,
+        'content-type': 'application/json',
+        'transfer-encoding': 'chunked',
+      },
+      payload: endless,
+    });
+
+    assert.equal(response.statusCode, 413);
+    assert.equal(response.headers['x-gs-dr-auth'], undefined);
+    // The stream reads a few chunks ahead; the point is that it stops.
+    assert.ok(
+      pulled <= limitChunks * 4,
+      `read ${pulled} chunks of a ${limitChunks}-chunk cap`,
+    );
+    await app.close();
+  });
+
+  it('reads a relayed body of exactly the cap and verifies it', async () => {
+    const body = `{"action":"update","ids":["service-a"]}`.padEnd(
+      DR_RELAY_BODY_LIMIT_BYTES,
+      ' ',
+    );
+    const signature = drRelaySignature(
+      SECRET,
+      { ts: String(NOW), signer: 'site-a', nonce: NONCE },
+      'POST',
+      '/containers',
+      Buffer.from(body),
+    );
+    resetDrVerifier(verifier());
+    const app = await buildApp();
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/containers',
+      headers: {
+        'X-GS-DR-Auth': `${NOW}.site-a.${NONCE}.${signature}`,
+        'content-type': 'application/json',
+      },
+      payload: body,
     });
 
     assert.equal(response.statusCode, 200);
@@ -397,6 +474,117 @@ describe('authPlugin with a relayed request', () => {
     });
 
     assert.equal(response.statusCode, 403);
+    await app.close();
+  });
+
+  // The clock of a verifier the resolver builds is the real one: sign now.
+  const signNow = (path: string, nonce: string): string => {
+    const ts = String(Math.floor(Date.now() / 1000));
+    return `${ts}.site-a.${nonce}.${drRelaySignature(
+      SECRET,
+      { ts, signer: 'site-a', nonce },
+      'GET',
+      path,
+      Buffer.alloc(0),
+    )}`;
+  };
+  const nonceOf = (n: number): string => n.toString(16).padStart(32, '0');
+
+  it("reads the pair secret and node id from this site's DR env file", async () => {
+    resetDrVerifier();
+    setDrEnvFileReader(async () => ({
+      GS_DR_ENABLED: 'true',
+      GS_DR_NODE_ID: 'site-b',
+      GS_DR_SHARED_SECRET: SECRET,
+    }));
+    setIntrospector(refusingIntrospector());
+    const app = await buildApp();
+    const header = signNow(GET_PATH, nonceOf(1));
+
+    const response = await app.inject({
+      method: 'GET',
+      url: GET_PATH,
+      headers: { 'X-GS-DR-Auth': header },
+    });
+
+    assert.equal(response.statusCode, 200);
+    const [, signer] = String(response.headers['x-gs-dr-auth']).split('.');
+    assert.equal(signer, 'site-b');
+    // The same verifier answers the next request: a replay is still refused
+    const replayed = await app.inject({
+      method: 'GET',
+      url: GET_PATH,
+      headers: { 'X-GS-DR-Auth': header },
+    });
+    assert.equal(replayed.statusCode, 401);
+    await app.close();
+  });
+
+  it('turns the path off once the DR env file is gone', async () => {
+    resetDrVerifier();
+    const files = new Map<'current', Record<string, string> | undefined>([
+      ['current', { GS_DR_SHARED_SECRET: SECRET, GS_DR_NODE_ID: 'site-b' }],
+    ]);
+    setDrEnvFileReader(async () => files.get('current'));
+    setIntrospector(refusingIntrospector());
+    const app = await buildApp();
+    const first = await app.inject({
+      method: 'GET',
+      url: GET_PATH,
+      headers: { 'X-GS-DR-Auth': signNow(GET_PATH, nonceOf(2)) },
+    });
+    assert.equal(first.statusCode, 200);
+
+    files.set('current', undefined);
+    const after = await app.inject({
+      method: 'GET',
+      url: GET_PATH,
+      headers: { 'X-GS-DR-Auth': signNow(GET_PATH, nonceOf(3)) },
+    });
+
+    // The user check again, which refuses
+    assert.equal(after.statusCode, 401);
+    assert.equal(after.headers['x-gs-dr-auth'], undefined);
+    await app.close();
+  });
+
+  it('prefers GS_DR_SHARED_SECRET in the environment to the env file', async () => {
+    process.env.GS_DR_SHARED_SECRET = SECRET;
+    process.env.GS_DR_NODE_ID = 'site-b';
+    resetDrVerifier();
+    setDrEnvFileReader(async () => ({
+      GS_DR_SHARED_SECRET: 'another-secret',
+      GS_DR_NODE_ID: 'site-c',
+    }));
+    const app = await buildApp();
+
+    const response = await app.inject({
+      method: 'GET',
+      url: GET_PATH,
+      headers: { 'X-GS-DR-Auth': signNow(GET_PATH, nonceOf(4)) },
+    });
+
+    assert.equal(response.statusCode, 200);
+    const [, signer] = String(response.headers['x-gs-dr-auth']).split('.');
+    assert.equal(signer, 'site-b');
+    await app.close();
+  });
+
+  it('keeps the path off when the env file cannot be read', async () => {
+    resetDrVerifier();
+    setDrEnvFileReader(async () => {
+      throw new Error('EACCES');
+    });
+    setIntrospector(refusingIntrospector());
+    const app = await buildApp();
+
+    const response = await app.inject({
+      method: 'GET',
+      url: GET_PATH,
+      headers: { 'X-GS-DR-Auth': signNow(GET_PATH, nonceOf(5)) },
+    });
+
+    assert.equal(response.statusCode, 401);
     await app.close();
   });
 });
