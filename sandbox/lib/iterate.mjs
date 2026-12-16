@@ -123,10 +123,9 @@ const isStartupChecksBusy = r => r.status === 409 && !!r.headers?.['retry-after'
 // Waits until the Conductor's startup checks are over: its conductor-healer verdict (following a
 // reboot to heal if there is one). Returns whether they ended; if not, the round stays failed.
 const waitStartupChecks = async it => {
-  const started = Date.now();
   try {
     await waitConductorStartup({ timeoutMs: 180000 });
-    say(`  conductor startup checks over after ${Math.round((Date.now() - started) / 1000)}s: clicking again`);
+    say('  conductor startup checks over: clicking again');
     return true;
   } catch (e) {
     it.notes.push(`an update was refused while the conductor finished its startup checks, and ${e.message}`);
