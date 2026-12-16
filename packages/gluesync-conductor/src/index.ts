@@ -52,6 +52,7 @@ import {
   enterContainerAction,
   healChronosScrapeWhenFree,
   isContainerActionRunning,
+  runAsContainerActionWhenFree,
 } from './functions/container/doContainersAction/doContainersAction';
 import awaitDecidedOrchestrator from './helpers/orchestrator/awaitDecidedOrchestrator/awaitDecidedOrchestrator';
 import reconcileSelfImage from './helpers/swarm/reconcileSelfImage/reconcileSelfImage';
@@ -61,16 +62,17 @@ import envRoutes from './routes/env';
 import disasterRecoveryRoutes from './routes/disasterRecovery';
 import updateChannelsRoutes from './routes/updateChannels';
 import updateModeEmitter from './plugins/updateModeEmitter';
-import {
-  resumePipelinesAfterRestart,
-  startUpdateWatchdog,
-} from './helpers/updateWatchdog/updateWatchdog';
+import { startUpdateWatchdog } from './helpers/updateWatchdog/updateWatchdog';
 import createPipelineMaintenance, {
   isPipelineMaintenanceEnabled,
 } from './helpers/pipelineMaintenance/pipelineMaintenance';
 import createCoreHubPipelinesApi from './helpers/pipelineMaintenance/coreHubPipelinesApi';
 import createPausedPipelinesStore from './helpers/pipelineMaintenance/pausedPipelinesStore';
-import { ResumeOutcome } from './helpers/pipelineMaintenance/pipelineMaintenance.model';
+import createPipelineResumeWatcher, {
+  isResumeOnReconnectEnabled,
+  setPipelineResumeWatcher,
+} from './helpers/pipelineResumeWatcher/pipelineResumeWatcher';
+import { getGluesyncSdkClient } from './gluesyncSdkClient';
 import errorHandlerPlugin from './plugins/errorHandlerPlugin';
 import installShutdownHandlers from './helpers/installShutdownHandlers/installShutdownHandlers';
 import { getContainerEngine } from './helpers/containerRuntime/containerEngine';
@@ -318,13 +320,13 @@ const healConductorAtStartup = async (
   }
 };
 
-// Pipelines an interrupted update left in maintenance mode (their list is on
-// disk) are resumed once Core Hub answers, in the background, under the same
-// lock as an update. Not on a Swarm worker: only the manager updates.
-const resumePipelinesAtStartup = (
-  orchestrator: DecidedOrchestrator,
-  logger: Readonly<ReturnType<typeof getLogger>>,
-): void => {
+// Pipelines an update left in maintenance mode (their list is on disk) are
+// resumed as soon as Core Hub is back: at start, at every handshake of the
+// module link and when an update ends, under the same lock as an update, with
+// no deadline (GS-1567). Not on a Swarm worker: only the manager updates.
+const WATCHER_RESUME_ATTEMPT_MS = 30_000;
+
+const resumePipelinesAtStartup = (orchestrator: DecidedOrchestrator): void => {
   const updates =
     orchestrator?.mode === 'compose' ||
     (orchestrator?.mode === 'swarm' && orchestrator.isManager);
@@ -335,50 +337,36 @@ const resumePipelinesAtStartup = (
 
   const store = createPausedPipelinesStore();
   const api = createCoreHubPipelinesApi();
-  const maintenance = createPipelineMaintenance({ api, store });
+  // Each attempt of the watcher is short: the watcher itself tries again
+  const maintenance = createPipelineMaintenance({
+    api,
+    store,
+    resumeTimeoutMs: WATCHER_RESUME_ATTEMPT_MS,
+  });
+  const sdk = getGluesyncSdkClient(getLogger());
 
+  // Waits for the lock: an update that runs resumes its own pipelines, and
+  // what it leaves is taken right after it
   const resumeExclusively = async () => {
-    const result = new Map<'outcome', ResumeOutcome>();
-    const entry = enterContainerAction(
-      { action: 'resume-pipelines', ids: [] },
-      async () => {
-        const outcome = await maintenance.resume();
-        result.set('outcome', outcome);
-        return {
-          statusCode: 200,
-          body: { success: true, data: { containers: [] } },
-        };
-      },
+    const outcome = await runAsContainerActionWhenFree('resume-pipelines', () =>
+      maintenance.resume(),
     );
-    if (entry.kind === 'busy') {
-      return undefined;
-    }
-    await entry.outcome;
-    const outcome = result.get('outcome');
-    return outcome
-      ? {
-          resumed: outcome.resumed,
-          notResumed: outcome.notResumed.map(n => n.id),
-        }
-      : undefined;
+    return {
+      resumed: outcome.resumed,
+      notResumed: outcome.notResumed.map(n => n.id),
+    };
   };
 
-  resumePipelinesAfterRestart({
+  const watcher = createPipelineResumeWatcher({
     hasPausedPipelines: async () =>
       ((await store.read())?.pipelineIds.length ?? 0) > 0,
-    coreHubAnswers: () =>
-      api.listPipelines().then(
-        () => true,
-        () => false,
-      ),
-    isUpdateRunning: isContainerActionRunning,
+    isCoreHubConnected: () => sdk.isInitialized && sdk.token !== null,
+    onCoreHubConnected: listener => sdk.onConnected(listener),
     resumeExclusively,
-  }).catch((error: unknown) => {
-    logger.error(
-      { error },
-      '[watchdog] resuming the pipelines of an interrupted update failed',
-    );
+    resumeOnReconnect: isResumeOnReconnectEnabled(),
   });
+  setPipelineResumeWatcher(watcher);
+  watcher.start();
 };
 
 // What runs once the server listens: adoption and healing depend on the mode
@@ -404,7 +392,7 @@ const runPostListenStartup = async (
   const orchestrator = await awaitDecidedOrchestrator(docker);
 
   await prepareForOrchestrator(docker, orchestrator, logger);
-  resumePipelinesAtStartup(orchestrator, logger);
+  resumePipelinesAtStartup(orchestrator);
   await syncCollectLogsAtStartup(logger);
 
   if (orchestrator?.mode === 'compose') {

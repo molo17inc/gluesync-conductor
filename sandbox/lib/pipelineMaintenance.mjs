@@ -156,6 +156,47 @@ export const waitResumedAfterRestart = async (ctx, it) => {
   await liftPipelineChaos(ctx, it);
 };
 
+// pipelines-corehub-back-late (GS-1567): the new Core Hub starts, but neither its pipeline API nor
+// its module link answers until the update has given up resuming (UPDATE_MAINTENANCE_RESUME_TIMEOUT_SECONDS, 20 s in
+// the kit) and replied. The conductor must not leave the pipelines in maintenance mode: once Core
+// Hub answers they are resumed, with no restart and no new click.
+export const silenceNewCoreHub = async (ctx, it) => {
+  const before = it.pipelines?.coreHubBefore;
+  const changed = await waitFor('Core Hub on its new version', async () => (await tagOf(CORE_HUB)) !== before && (await tagOf(CORE_HUB)), {
+    timeoutMs: 300000,
+    intervalMs: 100,
+  });
+  if (!changed.ok) {
+    it.notes.push('Core Hub never changed version');
+    return;
+  }
+  // The chaos goes to the new process: one sent while the old one is still going away is lost
+  const newProcess = await waitFor(
+    'the new Core Hub process answers',
+    async () => (await corehub.admin('/__sandbox/state')).json?.version === changed.value,
+    { timeoutMs: 60000, intervalMs: 100 },
+  );
+  // The conductor is cut off as the customer's was: no pipeline API and no module link, so what
+  // resumes the pipelines is its new handshake once Core Hub is back
+  const set = await corehub.chaos({ pipelines: { noAnswer: true }, ws: { reject: true } });
+  const drop = await corehub.admin('/__sandbox/ws-drop', {});
+  it.pipelines.silenced = newProcess.ok && set.status === 200 && drop.status === 200;
+  it.pipelines.silencedAt = new Date().toISOString();
+  it.notes.push(`Core Hub ${changed.value} started: its pipeline API stops answering and its module sockets are dropped and refused at ${it.pipelines.silencedAt} (${JSON.stringify(drop.json)})`);
+  const replied = await waitFor(
+    'the update replied with the pipelines left in maintenance',
+    async () => it.api.find(a => a.method === 'POST' && a.path === '/containers' && a.json?.data?.containers?.find(c => c.id === CORE_HUB)?.pausedPipelines?.length),
+    { timeoutMs: 300000, intervalMs: 500 },
+  );
+  await corehub.chaos({ pipelines: null, ws: null });
+  it.pipelines.answersAgainAt = new Date().toISOString();
+  it.notes.push(
+    replied.ok
+      ? `the update replied after ${Math.round(replied.ms / 1000)}s; Core Hub answers again at ${it.pipelines.answersAgainAt}`
+      : `no update reply listed the paused pipelines; Core Hub answers again at ${it.pipelines.answersAgainAt}`,
+  );
+};
+
 export const collectPipelines = async (ctx, it) => {
   const pm = (it.pipelines ||= {});
   // A resume can still be running in the background: give it time before judging
@@ -215,7 +256,8 @@ const commonSteps = pm => {
 
 // Paused on the old Core Hub (once Core Hub is current no update pauses anything), resumed on the
 // new one, reported on Core Hub's reply item
-const updatedSteps = pm => {
+// replyResumes: false when Core Hub answers only after the update replied (pipelines-corehub-back-late)
+const updatedSteps = (pm, { replyResumes = true } = {}) => {
   // The first command Core Hub answered on its new version: by then every running pipeline must have
   // been in maintenance mode, entered on the old version
   const changedAt = pm.events.find(e => e.version === pm.coreHubAfter)?.ts ?? null;
@@ -232,7 +274,7 @@ const updatedSteps = pm => {
     step('pipelines.resumed-on-new-core-hub', resumedOnNew.length === RUNNING.length, `resumed on ${pm.coreHubAfter}: ${resumedOnNew.join(', ') || 'none'}`),
     step(
       'pipelines.reply-items',
-      !!reply && sameSet(reply.item.pausedPipelines, RUNNING) && sameSet(reply.item.resumedPipelines, RUNNING),
+      !!reply && sameSet(reply.item.pausedPipelines, RUNNING) && (!replyResumes || sameSet(reply.item.resumedPipelines, RUNNING)),
       reply ? `Core Hub item: paused ${reply.item.pausedPipelines}, resumed ${reply.item.resumedPipelines}` : 'no reply carried pausedPipelines on the Core Hub item',
     ),
   ];
@@ -318,6 +360,24 @@ const keepaliveSteps = pm => {
   ];
 };
 
+// Core Hub answered only after the update replied: every running pipeline must be resumed after
+// that, by the same conductor (no restart), before the profile's settle wait ends
+const lateSteps = pm => {
+  const exitsAfter = RUNNING.filter(id => eventsOf(pm, 'exited', id).some(e => pm.answersAgainAt && e.ts >= pm.answersAgainAt));
+  const dropped = pm.silencedAt ? pm.events.filter(e => e.op === 'dropped' && e.ts >= pm.silencedAt).length : 0;
+  const reply = pm.replies.find(r => r.item?.pausedPipelines?.length);
+  const leftOut = reply ? RUNNING.filter(id => !(reply.item.resumedPipelines || []).includes(id)) : [];
+  const firstExitAfter = pm.events.find(e => e.op === 'exited' && pm.answersAgainAt && e.ts >= pm.answersAgainAt)?.ts ?? null;
+  const handshake = pm.events.find(e => e.op === 'module-handshake' && e.tag === 'conductor' && pm.answersAgainAt && e.ts >= pm.answersAgainAt && (!firstExitAfter || e.ts <= firstExitAfter));
+  return [
+    step('pipelines.resumed-after-handshake', !!handshake && !!firstExitAfter, handshake ? `conductor handshake at ${handshake.ts}, first resume at ${firstExitAfter}` : 'no conductor handshake between Core Hub answering again and the resume'),
+    // With the module link refused the conductor has no token and may not reach the pipeline API at
+    // all: what matters is that the update replied without resuming them
+    step('pipelines.late-core-hub-silent', !!pm.silencedAt && pm.silenced === true && leftOut.length > 0, pm.silencedAt ? `${dropped} request(s) to the new Core Hub dropped; the update replied without resuming ${leftOut.join(', ') || 'anything'}` : 'Core Hub was never silenced'),
+    step('pipelines.resumed-once-back', exitsAfter.length === RUNNING.length, `resumed after Core Hub answered again (${pm.answersAgainAt}): ${exitsAfter.join(', ') || 'none'}`),
+  ];
+};
+
 const restartSteps = pm => {
   const after = pm.killedAt ? pm.events.filter(e => e.ts > pm.killedAt) : [];
   const firstEnterAfter = after.find(e => e.op === 'enter-requested')?.ts ?? '~';
@@ -334,11 +394,12 @@ export const pipelineChecks = it => {
   const { mode } = pm;
   return [
     ...commonSteps(pm),
-    ...(mode === 'rollback' ? rolledBackSteps(pm) : updatedSteps(pm)),
+    ...(mode === 'rollback' ? rolledBackSteps(pm) : updatedSteps(pm, { replyResumes: mode !== 'late' })),
     ...(mode === 'refused' ? refusedSteps(pm) : []),
     ...(mode === 'unreachable' ? unreachableSteps(pm, it) : []),
     ...(mode === 'restart' ? restartSteps(pm) : []),
     ...(mode === 'token-expired' ? tokenExpiredSteps(pm) : []),
     ...(mode === 'keepalive' ? keepaliveSteps(pm) : []),
+    ...(mode === 'late' ? lateSteps(pm) : []),
   ];
 };

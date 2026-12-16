@@ -48,6 +48,7 @@ import { courierInbound } from './courierInbound.mjs';
 import { logUploadWithVoucher } from './logUpload.mjs';
 import {
   collectPipelines,
+  silenceNewCoreHub,
   DRAIN_REFUSED_TEXT,
   ENTER_REFUSED_TEXT,
   UNREACHABLE_REFUSED_TEXT,
@@ -801,6 +802,15 @@ export const PROFILES = [
     before: (ctx, it) => seedPipelines(ctx, it, { mode: 'restart', chaos: { listDelayMs: 6000 } }),
     during: killConductorWhilePaused,
     beforeRound: waitResumedAfterRestart,
+    after: collectPipelines,
+  },
+  {
+    name: 'pipelines-corehub-back-late',
+    description:
+      "GS-1567: the new Core Hub starts but neither its pipeline API nor its module WebSocket answers for longer than the update keeps trying to resume (UPDATE_MAINTENANCE_RESUME_TIMEOUT_SECONDS=20 in the kit), so the update replies with the running pipelines still in maintenance mode. Once Core Hub answers again, the conductor's new handshake must resume them, with no restart and no new click, and the paused-pipelines file must be cleared.",
+    plan: () => ({ expect: 'updated', pipelines: true }),
+    before: (ctx, it) => seedPipelines(ctx, it, { mode: 'late' }),
+    during: silenceNewCoreHub,
     after: collectPipelines,
   },
   {
