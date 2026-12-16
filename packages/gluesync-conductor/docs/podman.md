@@ -139,8 +139,9 @@ changes their owner.
   `GET /distribution/{name}/json` (404). When the engine answers 404 or 501,
   Conductor asks Docker Hub itself with a manifest `HEAD` (anonymous pull token
   from `auth.docker.io`, through the proxy settings the other outbound calls
-  use) for Docker Hub images. This keeps the Chronos `-debian` choice on an
-  older CPU working.
+  use) for Docker Hub images. This keeps the Core Hub and Chronos `-debian`
+  choice on an older CPU working: either moves to `-debian` only when that tag
+  is found, locally or in its registry.
 - **Diagnostics.** `collect-logs` labels its report as Podman and does not count
   the commands Podman lacks (`docker stats`, the standalone `docker-compose`)
   as failures.

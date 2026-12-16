@@ -2,6 +2,7 @@ import { RawComposeService } from '../../models/composeFile.model';
 import detectCpuSupportsX8664V3 from '../detectCpuSupportsX86_64V3/detectCpuSupportsX86_64V3';
 import dockerImageExists from '../dockerImageExists/dockerImageExists';
 import parseImage from '../parseImage/parseImage';
+import { getLogger } from '../../utils/logger';
 
 export type ApplyCpuCompatibilityResult = {
   services: Readonly<Record<string, RawComposeService>>;
@@ -19,41 +20,22 @@ export type ApplyCpuCompatibilityToImage = (
 
 const DEBIAN_SUFFIX = '-debian';
 
-const stripDebianSuffix = (image: string): string => {
-  const parts = image.split(':');
-  return parts.length === 2
-    ? `${parts[0]}:${parts[1].replace(/-debian$/, '')}`
-    : `${image.replace(/-debian$/, '')}`;
-};
-
-const addDebianSuffix = (image: string): string => {
-  const parts = image.split(':');
-  return parts.length === 2
-    ? `${parts[0]}:${parts[1]}${DEBIAN_SUFFIX}`
-    : `${image}${DEBIAN_SUFFIX}`;
-};
+const DEBIAN_PRODUCTS: ReadonlySet<string> = new Set([
+  'gluesync-core-hub',
+  'gluesync-chronos',
+]);
 
 /**
- * Core Hub: the `-debian` variant has always existed, so it is applied (or
- * removed on a v3 CPU) without asking anyone.
- */
-const coreHubImage = (image: string, cpuSupportsV3: boolean): string => {
-  const hasDebianSuffix = image.includes(DEBIAN_SUFFIX);
-
-  if (!cpuSupportsV3) {
-    return hasDebianSuffix ? image : addDebianSuffix(image);
-  }
-
-  return hasDebianSuffix ? stripDebianSuffix(image) : image;
-};
-
-/**
- * Chronos has `-debian` tags only from 0.3.2 on (beta 0.1.68, alpha 0.0.325),
- * so on an old CPU the suffix is added only when that image exists.
+ * `-debian` image of Core Hub or Chronos for this CPU. Neither has the
+ * variant for every tag (Chronos only from 0.3.2, beta 0.1.68, alpha 0.0.325;
+ * a Core Hub build or a registry mirror may lack it), so on an old CPU the
+ * suffix is added only when that image exists: a compose naming a missing tag
+ * fails every later recreate with `manifest unknown`. On a v3 CPU the suffix
+ * is removed, without asking: the plain tag is the one always published.
  * - untagged is `latest`
  * - a digest pin or a Compose-interpolated tag is the customer's: left alone
  */
-const chronosImage = async (
+const debianVariantImage = async (
   image: string,
   cpuSupportsV3: boolean,
   imageExists: ImageExists,
@@ -82,8 +64,8 @@ const chronosImage = async (
     return candidate;
   }
 
-  console.log(
-    `[CPU] ${candidate} does not exist, keeping ${image} (no -debian variant for this Chronos version).`,
+  getLogger().warn(
+    `[CPU] ${candidate} does not exist, keeping ${image}: no -debian variant of this tag in its registry.`,
   );
   return image;
 };
@@ -99,15 +81,9 @@ export const cpuCompatibleImage = async (
 ): Promise<string> => {
   const { imageName } = parseImage(image);
 
-  if (imageName === 'gluesync-core-hub') {
-    return coreHubImage(image, cpuSupportsV3);
-  }
-
-  if (imageName === 'gluesync-chronos') {
-    return chronosImage(image, cpuSupportsV3, imageExists);
-  }
-
-  return image;
+  return DEBIAN_PRODUCTS.has(imageName)
+    ? debianVariantImage(image, cpuSupportsV3, imageExists)
+    : image;
 };
 
 /**
@@ -135,14 +111,14 @@ export const cpuCompatibleChronosUpdateImage = async (
 
   return cpuSupportsV3
     ? image
-    : chronosImage(image, cpuSupportsV3, imageExists);
+    : debianVariantImage(image, cpuSupportsV3, imageExists);
 };
 
 /**
  * Applies CPU compatibility suffix (-debian) to core-hub and chronos images
  * ONLY when running on Linux AND CPU does NOT support x86-64-v3 (and removes
- * it on a CPU that does). Chronos gets it only when the `-debian` image
- * exists (see `chronosImage`).
+ * it on a CPU that does). The suffix is added only when the `-debian` image
+ * exists (see `debianVariantImage`).
  *
  * Mirrors the style of addGluesyncHostToAgents and other service mutators.
  */
