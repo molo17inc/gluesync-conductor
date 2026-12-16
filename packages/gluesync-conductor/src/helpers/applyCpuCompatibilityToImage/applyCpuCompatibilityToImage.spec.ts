@@ -469,7 +469,18 @@ describe('cpuCompatibleUpdateImage', () => {
       ),
       `${CORE_HUB}:2.3.2`,
     );
-    assert.deepEqual(old.asked, [`${CORE_HUB}:2.3.2-debian`]);
+    assert.equal(
+      await old.cpuCompatibleUpdateImage(
+        `${CHRONOS}:0.3.3`,
+        false,
+        old.imageExists,
+      ),
+      `${CHRONOS}:0.3.3`,
+    );
+    assert.deepEqual(old.asked, [
+      `${CORE_HUB}:2.3.2-debian`,
+      `${CHRONOS}:0.3.3-debian`,
+    ]);
   });
 
   it('moves a plain Core Hub to <new>-debian on an old CPU when it exists, not when it is missing', async () => {

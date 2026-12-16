@@ -65,4 +65,26 @@ describe('imageRunsHere', () => {
       false,
     );
   });
+
+  it('reads the name a container was created with when its tag has moved since', async () => {
+    // Docker then lists the image ID in place of the name
+    const docker = {
+      listContainers: async () => [{ Id: 'c1', Image: 'sha256:0123abcd' }],
+      getContainer: (id: string) => ({
+        inspect: async () => ({
+          Id: id,
+          Config: { Image: 'molo17/gluesync-core-hub:2.3.1' },
+        }),
+      }),
+    } as never;
+
+    assert.equal(
+      await imageRunsHere('molo17/gluesync-core-hub:2.3.1', { docker }),
+      true,
+    );
+    assert.equal(
+      await imageRunsHere('molo17/gluesync-core-hub:2.3.0', { docker }),
+      false,
+    );
+  });
 });
