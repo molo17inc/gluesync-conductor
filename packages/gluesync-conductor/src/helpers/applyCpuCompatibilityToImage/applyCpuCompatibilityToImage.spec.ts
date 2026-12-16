@@ -58,13 +58,14 @@ const imagesOf = (services: Services): ReadonlyArray<string> =>
 
 describe('applyCpuCompatibilityToImage', () => {
   describe('on an old CPU (no x86-64-v3)', () => {
-    it('adds -debian to Core Hub without asking anyone', async () => {
+    it('adds -debian to Core Hub when that image exists', async () => {
       const {
         default: apply,
         imageExists,
         asked,
       } = load({
         cpuSupportsV3: false,
+        existing: [`${CORE_HUB}:2.3.1-debian`],
       });
       const services = servicesOf(`${CORE_HUB}:2.3.1`);
 
@@ -72,6 +73,67 @@ describe('applyCpuCompatibilityToImage', () => {
 
       assert.deepEqual(imagesOf(result.services), [`${CORE_HUB}:2.3.1-debian`]);
       assert.deepEqual(result.updatedIds, ['svc0']);
+      assert.deepEqual(asked, [`${CORE_HUB}:2.3.1-debian`]);
+    });
+
+    it('keeps Core Hub plain when its -debian image does not exist, and reports no update', async () => {
+      // A registry without the variant (a mirror, the sandbox registry, a
+      // build never published as -debian): moving to it leaves every later
+      // recreate on `manifest unknown`
+      const image = 'localhost:5000/molo17/gluesync-core-hub:2.3.0.100';
+      const {
+        default: apply,
+        imageExists,
+        asked,
+      } = load({
+        cpuSupportsV3: false,
+      });
+      const services = servicesOf(image);
+
+      const result = await apply(services, ['svc0'], false, imageExists);
+
+      assert.equal(result.services, services);
+      assert.deepEqual(result.updatedIds, []);
+      assert.deepEqual(asked, [`${image}-debian`]);
+    });
+
+    it('leaves a Core Hub that already is -debian alone, without asking', async () => {
+      const {
+        default: apply,
+        imageExists,
+        asked,
+      } = load({
+        cpuSupportsV3: false,
+      });
+      const services = servicesOf(`${CORE_HUB}:2.3.1-debian`);
+
+      const result = await apply(services, ['svc0'], false, imageExists);
+
+      assert.equal(result.services, services);
+      assert.deepEqual(asked, []);
+    });
+
+    it('leaves a digest-pinned or interpolated Core Hub tag to the customer', async () => {
+      const {
+        default: apply,
+        imageExists,
+        asked,
+      } = load({
+        cpuSupportsV3: false,
+        existing: ['anything'],
+      });
+      // eslint-disable-next-line no-template-curly-in-string -- Compose interpolation is the subject
+      const interpolated = `${CORE_HUB}:\${TAG:-2.3.1}`;
+      const services = servicesOf(`${CORE_HUB}:2.3.1@sha256:abc`, interpolated);
+
+      const result = await apply(
+        services,
+        ['svc0', 'svc1'],
+        false,
+        imageExists,
+      );
+
+      assert.equal(result.services, services);
       assert.deepEqual(asked, []);
     });
 
