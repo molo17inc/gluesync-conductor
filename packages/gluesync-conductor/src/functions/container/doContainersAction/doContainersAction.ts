@@ -90,7 +90,10 @@ import {
   takeConductorRestart,
 } from '../../../helpers/conductorRestartAfterUpdate/conductorRestartAfterUpdate';
 import { UpdatePipelinesReport } from './handleUpdate/updateNormalBulk.model';
-import { pruneAfterUpdate } from '../../../helpers/pruneStackImages/pruneStackImages';
+import {
+  pruneAfterUpdate,
+  stackImageIds,
+} from '../../../helpers/pruneStackImages/pruneStackImages';
 import { PruneOutcome } from '../../../helpers/pruneStackImages/pruneStackImages.model';
 
 const isWindows = process.env.IS_WINDOWS?.toLowerCase() === 'true' || false;
@@ -295,30 +298,6 @@ const isConductorOnlyUpdate = (
   conductorInfo?.needsUpdate === true &&
   (requestIds.length === 0 ||
     (requestIds.length === 1 && requestIds[0] === CONDUCTOR_NAME));
-
-// The compose file before and after the update: an update may move a service
-// to another repository (a third-party image retagged under molo17/), and the
-// older images of both are the stack's. A failed read keeps the first one.
-const pruneStackAfterUpdate = async (
-  docker: Readonly<Docker>,
-  composeBefore: Readonly<RawComposeFile>,
-): Promise<PruneOutcome> => {
-  const composeAfter = await readComposeFile({ raw: true }).catch(
-    (error: unknown) => {
-      logger.warn(
-        { error: errorMessage(error) },
-        '[image-prune] could not read the compose file after the update: pruning by the one read before it',
-      );
-
-      return undefined;
-    },
-  );
-
-  return pruneAfterUpdate(
-    docker,
-    composeAfter ? [composeBefore, composeAfter] : [composeBefore],
-  );
-};
 
 // Pruning through the Docker API only reaches the manager this Conductor runs
 // on: the other nodes keep their images, so it would be a partial clean-up
@@ -776,6 +755,12 @@ const performUpdate = async (
     requestIds,
   );
 
+  // What the stack runs before anything is pulled: an old image whose tag the
+  // update moves may keep no name to tell it is the stack's
+  const ranBefore = swarm
+    ? new Set<string>()
+    : await stackImageIds(req.server.docker, composeJson);
+
   const bulkIds =
     wantedIds.length === 0 && chronosInfo?.needsUpdate
       ? [CHRONOS_NAME]
@@ -809,7 +794,7 @@ const performUpdate = async (
   const chronosScrapeItems = await healChronosScrapeAfterUpdate(orchestrator);
   const pruneOutcome = swarm
     ? skipPruneOnSwarm()
-    : await pruneStackAfterUpdate(req.server.docker, composeJson);
+    : await pruneAfterUpdate(req.server.docker, composeJson, ranBefore);
 
   return ok({
     success: true,

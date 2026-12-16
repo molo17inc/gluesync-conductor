@@ -374,13 +374,19 @@ After an update on Docker Compose (and Podman, Windows), Conductor removes the
 older images of the stack it manages, and only those. An image is removed when:
 
 - every name it has is in a repository that a service of the compose file uses
-  (read before and after the update: `molo17/gluesync-*`, and the kit's
-  `traefik`, `prom/prometheus`, `grafana/grafana`, `portainer/portainer-ce` or
-  whatever the compose file names);
+  (`molo17/gluesync-*`, and the kit's `traefik`, `prom/prometheus`,
+  `grafana/grafana`, `portainer/portainer-ce` or whatever the compose file
+  names);
 - no container uses it, running or stopped;
 - each of its tags is older than a tag a container of that repository runs
   (`2.3.3.0` before `2.3.3.1`, `v3.6.0` before `v3.7.20`), or it has no tag
-  left at all and a container runs that repository.
+  left and either a container runs that repository or a container of a compose
+  service ran it before the update. The last case is an image whose tag the
+  update pulled again (`develop`): on Docker's containerd image store it keeps
+  neither tag nor digest.
+
+Older images of a repository that no container runs any more (one the compose
+file stopped naming, or a service that was removed) are kept.
 
 Images of any other repository on the host are never touched, nor a tag that
 cannot be ordered (`latest`, `lts`), nor an image that also carries a name

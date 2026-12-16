@@ -4,7 +4,7 @@ import { TagOrder } from '../imageTagOrder/imageTagOrder.model';
 import parseImage from '../parseImage/parseImage';
 import { qualifiedImageName } from '../containerRuntime/canonicalImage';
 import { getLogger } from '../../utils/logger';
-import { RawComposeFile } from '../../models/composeFile.model';
+import { LabelPrefix, RawComposeFile } from '../../models/composeFile.model';
 import {
   ImagePruneMode,
   PrunableImage,
@@ -54,14 +54,13 @@ export const repositoryKey = (reference: string): string => {
   return repository ? `${registry}/${repository}` : '';
 };
 
-// The repositories of every service the compose files name: the stack's
+// The repositories of every service the compose file names: the stack's
 // images, and the only ones this prune may touch
 const stackRepositories = (
-  composeFiles: ReadonlyArray<Readonly<RawComposeFile>>,
+  compose: Readonly<RawComposeFile>,
 ): ReadonlySet<string> =>
   new Set(
-    composeFiles
-      .flatMap(compose => Object.values(compose.services ?? {}))
+    Object.values(compose.services ?? {})
       .map(service => service?.image)
       .filter((image): image is string => typeof image === 'string')
       .map(repositoryKey)
@@ -106,16 +105,24 @@ const tagsInUse = (
  * Whether an image no container uses is an older version of a stack image:
  * every name it has is in a stack repository, every tag is older than a tag a
  * container of that repository runs, and an untagged one belongs to a
- * repository a container runs. An image that also carries a name outside the
- * stack, or a tag that cannot be ordered (`latest`, `lts`), is kept.
+ * repository a container runs. An untagged image a stack container ran before
+ * the update is the stack's too, even with no name left: on Docker's
+ * containerd image store an image whose tag moved keeps neither tag nor
+ * digest. An image that also carries a name outside the stack, or a tag that
+ * cannot be ordered (`latest`, `lts`), is kept.
  */
 const isOlderStackImage = (
   image: Readonly<ImageInfo>,
   stack: ReadonlySet<string>,
   inUse: ReadonlyMap<string, ReadonlyArray<string>>,
+  ranBefore: ReadonlySet<string>,
 ): boolean => {
   const tags = tagsOf(image);
   const repositories = [...tags, ...digestsOf(image)].map(repositoryKey);
+
+  if (tags.length === 0 && ranBefore.has(image.Id)) {
+    return repositories.every(key => stack.has(key));
+  }
 
   if (
     repositories.length === 0 ||
@@ -142,9 +149,10 @@ const uniqueBytes = (image: Readonly<ImageInfo>): number =>
  */
 export const findPrunableImages = async (
   docker: Readonly<PruneDocker>,
-  composeFiles: ReadonlyArray<Readonly<RawComposeFile>>,
+  compose: Readonly<RawComposeFile>,
+  ranBefore: ReadonlySet<string> = new Set(),
 ): Promise<ReadonlyArray<PrunableImage>> => {
-  const stack = stackRepositories(composeFiles);
+  const stack = stackRepositories(compose);
 
   if (stack.size === 0) {
     return [];
@@ -162,7 +170,7 @@ export const findPrunableImages = async (
 
   return images
     .filter(image => !usedIds.has(image.Id))
-    .filter(image => isOlderStackImage(image, stack, inUse))
+    .filter(image => isOlderStackImage(image, stack, inUse, ranBefore))
     .map(image => {
       const tags = tagsOf(image);
 
@@ -216,11 +224,15 @@ const removeAll = async (
  * other repository on the host. The space is what Docker reports as not shared
  * with another image. A failure is reported, never thrown.
  */
-const pruneStackImages: PruneStackImages = async (docker, composeFiles) => {
+const pruneStackImages: PruneStackImages = async (
+  docker,
+  compose,
+  ranBefore = new Set(),
+) => {
   const logger = getLogger();
 
   try {
-    const candidates = await findPrunableImages(docker, composeFiles);
+    const candidates = await findPrunableImages(docker, compose, ranBefore);
     const removed = await removeAll(docker, candidates);
 
     logger.info(
@@ -272,10 +284,46 @@ export const pruneAllUnusedImages = (
       }),
     );
 
+const COMPOSE_SERVICE_LABEL = `${LabelPrefix.COMPOSE}.service`;
+
+/**
+ * The image ids the containers of the compose file's services run, read before
+ * an update: once the update moved a tag, an old image may have no name left
+ * to tell it is the stack's. Empty when Docker does not answer; never throws.
+ */
+export const stackImageIds = async (
+  docker: Readonly<PruneDocker>,
+  compose: Readonly<RawComposeFile>,
+): Promise<ReadonlySet<string>> => {
+  const services = new Set(Object.keys(compose.services ?? {}));
+
+  return docker
+    .listContainers({ all: true })
+    .then(
+      containers =>
+        new Set(
+          containers
+            .filter(container =>
+              services.has(container.Labels?.[COMPOSE_SERVICE_LABEL] ?? ''),
+            )
+            .map(container => container.ImageID),
+        ),
+    )
+    .catch((error: unknown) => {
+      getLogger().warn(
+        { error: errorMessage(error) },
+        '[image-prune] could not list the containers before the update: only named images will be pruned',
+      );
+
+      return new Set<string>();
+    });
+};
+
 /** The post-update prune, as `UPDATE_IMAGE_PRUNE` says. */
 export const pruneAfterUpdate = (
   docker: Readonly<PruneDocker>,
-  composeFiles: ReadonlyArray<Readonly<RawComposeFile>>,
+  compose: Readonly<RawComposeFile>,
+  ranBefore: ReadonlySet<string> = new Set(),
 ): Promise<PruneOutcome> => {
   const mode = getImagePruneMode();
 
@@ -295,7 +343,7 @@ export const pruneAfterUpdate = (
     return pruneAllUnusedImages(docker);
   }
 
-  return pruneStackImages(docker, composeFiles);
+  return pruneStackImages(docker, compose, ranBefore);
 };
 
 export default pruneStackImages;

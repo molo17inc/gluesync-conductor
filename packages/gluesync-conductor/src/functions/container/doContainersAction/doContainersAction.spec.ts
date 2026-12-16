@@ -54,8 +54,6 @@ type Options = {
   // reconcileRunningImages: fails, or moves the compose file the update reads
   reconcileError?: unknown;
   reconciled?: unknown;
-  // What the compose file says once the bulk update has run
-  composeAfterUpdate?: unknown;
   availableBytes?: number;
   // Compose unless told otherwise; `null` is "Docker not answering"
   orchestrator?: unknown;
@@ -190,9 +188,6 @@ const load = (options: Options = {}) => {
         calls.order.push('read compose');
         if (options.composeError) {
           throw options.composeError;
-        }
-        if (calls.bulk.length > 0 && options.composeAfterUpdate) {
-          return options.composeAfterUpdate;
         }
         // What the reconcile wrote, once it has run
         return calls.order.includes('reconcile') && options.reconciled
@@ -1322,30 +1317,30 @@ describe('doContainersAction update', () => {
     );
   });
 
-  it('prunes by the compose file read after the update too', async () => {
+  it('prunes the nameless image a stack container ran before the update', async () => {
+    // The update pulls grafana:1.0 again: the old image keeps no name
     const host = fakeImageStore(
-      [
-        { id: 'retagged-1', tags: ['molo17/grafana:1.0'] },
-        { id: 'retagged-0', tags: ['molo17/grafana:0.9'] },
-        { id: 'grafana-0', tags: ['grafana:0.9'] },
-        { id: 'grafana-1', tags: ['grafana:1.0'] },
-      ],
-      ['retagged-1', 'grafana-1'],
+      [{ id: 'grafana-new', tags: ['grafana:1.0'] }, { id: 'grafana-old' }],
+      ['grafana-new'],
     );
     const loaded = load({
-      compose: { services: { grafana: { image: 'grafana:1' } } },
-      composeAfterUpdate: {
-        services: { grafana: { image: 'molo17/grafana:1.0' } },
-      },
+      compose: { services: { grafana: { image: 'grafana:1.0' } } },
     });
-    await run(loaded, { action: 'update', ids: ['grafana'] }, host.docker);
+    await run(loaded, { action: 'update', ids: ['grafana'] }, {
+      ...host.docker,
+      // Before the update the grafana container runs the old image
+      listContainers: async () =>
+        loaded.calls.bulk.length === 0
+          ? [
+              {
+                ImageID: 'grafana-old',
+                Labels: { 'com.docker.compose.service': 'grafana' },
+              },
+            ]
+          : [{ ImageID: 'grafana-new', Labels: {} }],
+    } as unknown as PruneDocker);
 
-    assert.deepEqual(loaded.calls.order, [
-      'reconcile',
-      'read compose',
-      'read compose',
-    ]);
-    assert.deepEqual(host.remaining().sort(), ['grafana-1', 'retagged-1']);
+    assert.deepEqual(host.remaining(), ['grafana-new']);
   });
 
   it('UPDATE_IMAGE_PRUNE=off prunes nothing', async () => {

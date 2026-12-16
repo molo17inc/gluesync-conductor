@@ -7,6 +7,7 @@ import pruneStackImages, {
   getImagePruneMode,
   pruneAfterUpdate,
   repositoryKey,
+  stackImageIds,
 } from './pruneStackImages';
 
 const kit = {
@@ -116,7 +117,7 @@ describe('pruneStackImages', () => {
       ],
     );
 
-    const outcome = await pruneStackImages(engine.docker, [kit]);
+    const outcome = await pruneStackImages(engine.docker, kit);
 
     assert.deepEqual(
       engine.remaining().sort(),
@@ -160,14 +161,12 @@ describe('pruneStackImages', () => {
       ['new', 'proxy'],
     );
 
-    await pruneStackImages(engine.docker, [
-      {
-        services: {
-          hub: { image: 'docker.io/molo17/gluesync-core-hub:2.3.3.1' },
-          proxy: { image: 'docker.io/traefik:v3.7.20' },
-        },
+    await pruneStackImages(engine.docker, {
+      services: {
+        hub: { image: 'docker.io/molo17/gluesync-core-hub:2.3.3.1' },
+        proxy: { image: 'docker.io/traefik:v3.7.20' },
       },
-    ]);
+    });
 
     assert.deepEqual(engine.remaining().sort(), ['mine', 'new', 'proxy']);
   });
@@ -187,15 +186,13 @@ describe('pruneStackImages', () => {
       ['new'],
     );
 
-    await pruneStackImages(engine.docker, [
-      {
-        services: {
-          hub: {
-            image: 'molo17/gluesync-core-hub:2.3.3.1-win-nanoserver-ltsc2022',
-          },
+    await pruneStackImages(engine.docker, {
+      services: {
+        hub: {
+          image: 'molo17/gluesync-core-hub:2.3.3.1-win-nanoserver-ltsc2022',
         },
       },
-    ]);
+    });
 
     assert.deepEqual(engine.remaining(), ['new']);
   });
@@ -206,7 +203,7 @@ describe('pruneStackImages', () => {
       { id: 'b', tags: ['molo17/gluesync-core-hub:2.3.3.1'] },
     ]);
 
-    const outcome = await pruneStackImages(engine.docker, [kit]);
+    const outcome = await pruneStackImages(engine.docker, kit);
 
     assert.deepEqual(engine.remaining(), ['a', 'b']);
     assert.deepEqual(outcome, {});
@@ -215,7 +212,7 @@ describe('pruneStackImages', () => {
   it('removes nothing when the compose file names no image', async () => {
     const engine = fakeImageStore([{ id: 'a', tags: ['nginx:1'] }]);
 
-    assert.deepEqual(await pruneStackImages(engine.docker, [{}]), {});
+    assert.deepEqual(await pruneStackImages(engine.docker, {}), {});
     assert.deepEqual(engine.listImagesOptions, []);
   });
 
@@ -234,7 +231,7 @@ describe('pruneStackImages', () => {
       ['new'],
     );
 
-    await pruneStackImages(engine.docker, [kit]);
+    await pruneStackImages(engine.docker, kit);
 
     assert.deepEqual(engine.removals, [
       'molo17/gluesync-core-hub:2.3.3.0',
@@ -254,7 +251,7 @@ describe('pruneStackImages', () => {
       ['molo17/gluesync-core-hub:2.3.3.0'],
     );
 
-    const outcome = await pruneStackImages(engine.docker, [kit]);
+    const outcome = await pruneStackImages(engine.docker, kit);
 
     assert.deepEqual(engine.remaining().sort(), ['new', 'old']);
     assert.deepEqual(outcome, {
@@ -273,7 +270,7 @@ describe('pruneStackImages', () => {
       ['molo17/gluesync-core-hub:2.3.3.0'],
     );
 
-    assert.deepEqual(await pruneStackImages(engine.docker, [kit]), {
+    assert.deepEqual(await pruneStackImages(engine.docker, kit), {
       pruneError:
         'Could not remove 1 older images of the stack: see the Conductor log',
     });
@@ -288,32 +285,97 @@ describe('pruneStackImages', () => {
           throw new Error('engine gone');
         },
       } as unknown as typeof engine.docker,
-      [kit],
+      kit,
     );
 
     assert.deepEqual(outcome, { pruneError: 'engine gone' });
   });
 
-  it('takes the repositories of every compose file it is given', async () => {
+  it('removes a nameless image the stack ran before the update (containerd image store)', async () => {
     const engine = fakeImageStore(
       [
-        { id: 'retagged-new', tags: ['molo17/traefik:v3.7.20'] },
-        { id: 'retagged-old', tags: ['molo17/traefik:v3.6.0'] },
-        { id: 'upstream-new', tags: ['traefik:v3.7.20'] },
-        { id: 'upstream-old', tags: ['traefik:v3.6.0'] },
+        { id: 'hub-new', tags: ['molo17/gluesync-core-hub:develop'] },
+        // develop pulled again: on the containerd store the old one keeps no name
+        { id: 'hub-old', mb: 7 },
+        // nameless too, but nothing of the stack ran it
+        { id: 'stranger' },
       ],
-      ['retagged-new', 'upstream-new'],
+      ['hub-new'],
     );
 
-    await pruneStackImages(engine.docker, [
-      { services: { proxy: { image: 'traefik:v3.7.20' } } },
-      { services: { proxy: { image: 'molo17/traefik:v3.7.20' } } },
-    ]);
+    const outcome = await pruneStackImages(
+      engine.docker,
+      kit,
+      new Set(['hub-old']),
+    );
+
+    assert.deepEqual(engine.remaining().sort(), ['hub-new', 'stranger']);
+    assert.deepEqual(engine.removals, ['hub-old']);
+    assert.deepEqual(outcome, {
+      pruneResult:
+        'Pruned 1 images, and reclaimed 7.00 MB disk space successfully',
+    });
+  });
+
+  it('keeps an image the stack ran before when it carries another name now', async () => {
+    const engine = fakeImageStore(
+      [
+        { id: 'hub-new', tags: ['molo17/gluesync-core-hub:2.3.3.1'] },
+        { id: 'hub-old', tags: ['someone/else:1.0'] },
+        { id: 'hub-older', digests: ['someone/else@sha256:ccc'] },
+      ],
+      ['hub-new'],
+    );
+
+    await pruneStackImages(
+      engine.docker,
+      kit,
+      new Set(['hub-old', 'hub-older']),
+    );
 
     assert.deepEqual(engine.remaining().sort(), [
-      'retagged-new',
-      'upstream-new',
+      'hub-new',
+      'hub-old',
+      'hub-older',
     ]);
+  });
+});
+
+describe('stackImageIds', () => {
+  const containers = [
+    {
+      ImageID: 'hub',
+      Labels: { 'com.docker.compose.service': 'gluesync-core-hub' },
+    },
+    { ImageID: 'proxy', Labels: { 'com.docker.compose.service': 'proxy' } },
+    { ImageID: 'other', Labels: { 'com.docker.compose.service': 'web' } },
+    { ImageID: 'plain' },
+  ];
+
+  it('lists the images the compose services run, stopped ones included', async () => {
+    const seen: unknown[] = [];
+    const docker = {
+      listContainers: async (opts: unknown) => {
+        seen.push(opts);
+        return containers;
+      },
+    } as unknown as Parameters<typeof stackImageIds>[0];
+
+    assert.deepEqual([...(await stackImageIds(docker, kit))].sort(), [
+      'hub',
+      'proxy',
+    ]);
+    assert.deepEqual(seen, [{ all: true }]);
+  });
+
+  it('is empty when Docker does not answer', async () => {
+    const docker = {
+      listContainers: async () => {
+        throw new Error('engine gone');
+      },
+    } as unknown as Parameters<typeof stackImageIds>[0];
+
+    assert.deepEqual([...(await stackImageIds(docker, kit))], []);
   });
 });
 
@@ -332,7 +394,7 @@ describe('pruneAfterUpdate', () => {
     delete process.env[IMAGE_PRUNE_ENV];
     const engine = engineWithOld();
 
-    await pruneAfterUpdate(engine.docker, [kit]);
+    await pruneAfterUpdate(engine.docker, kit);
 
     assert.deepEqual(engine.pruneCalls, []);
     assert.deepEqual(engine.remaining().sort(), ['new', 'nginx']);
@@ -342,7 +404,7 @@ describe('pruneAfterUpdate', () => {
     process.env[IMAGE_PRUNE_ENV] = 'off';
     const engine = engineWithOld();
 
-    assert.deepEqual(await pruneAfterUpdate(engine.docker, [kit]), {});
+    assert.deepEqual(await pruneAfterUpdate(engine.docker, kit), {});
     assert.deepEqual(engine.pruneCalls, []);
     assert.deepEqual(engine.removals, []);
   });
@@ -363,7 +425,7 @@ describe('pruneAfterUpdate', () => {
 
     const outcome = await pruneAfterUpdate(
       docker as unknown as typeof engine.docker,
-      [kit],
+      kit,
     );
 
     assert.deepEqual(engine.pruneCalls, [
@@ -386,7 +448,7 @@ describe('pruneAfterUpdate', () => {
     };
 
     assert.deepEqual(
-      await pruneAfterUpdate(docker as unknown as typeof engine.docker, [kit]),
+      await pruneAfterUpdate(docker as unknown as typeof engine.docker, kit),
       { pruneError: 'prune denied' },
     );
   });

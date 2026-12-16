@@ -24,7 +24,9 @@ export type PruneDocker = Pick<
 
 export type PruneStackImages = (
   docker: Readonly<PruneDocker>,
-  composeFiles: ReadonlyArray<Readonly<RawComposeFile>>,
+  compose: Readonly<RawComposeFile>,
+  // Image ids the stack's containers ran before the update (stackImageIds)
+  ranBefore?: ReadonlySet<string>,
 ) => Promise<PruneOutcome>;
 
 /** One image the stack prune removes, and the references it is removed by. */

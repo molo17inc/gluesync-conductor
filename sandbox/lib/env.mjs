@@ -31,8 +31,9 @@ export const requiredImages = {
   // The sandbox daemon: the registry, the FROM of sandbox/fakes/Dockerfile and of
   // packages/gluesync-conductor/Dockerfile, the ENOSPC test, the nsenter fallback in diskFault, and
   // the helper images the conductor itself runs (`docker run --rm docker:cli|docker:28 ...`, see
-  // autoReboot / restartAllServices: they pull what is not local, from Docker Hub). The conductor's
-  // image prune removes whatever is unused, so up() keeps all of these with keep-* containers.
+  // autoReboot / restartAllServices: they pull what is not local, from Docker Hub). A conductor that
+  // prunes every unused image after an update (0.14.8 and older, or UPDATE_IMAGE_PRUNE=all) would
+  // delete them, so up() keeps all of these with keep-* containers.
   inner: ['registry:2.8.3', NODE_IMAGE, 'alpine:3.20', 'docker:28', 'docker:cli'],
 };
 
