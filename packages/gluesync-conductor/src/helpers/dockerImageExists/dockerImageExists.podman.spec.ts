@@ -6,7 +6,7 @@ import loadWithStubs from '../../testing/loadWithStubs';
 
 const here = (p: string): string => path.resolve(__dirname, p);
 
-type Subject = { default: typeof import('./dockerImageExists').default };
+type Subject = typeof import('./dockerImageExists');
 
 const podmanError = Object.assign(new Error('unexpected - page not found'), {
   statusCode: 404,
@@ -25,9 +25,10 @@ const load = (hub: (image: string) => Promise<unknown>) => {
       },
       isDistributionUnavailable: (error: { statusCode?: number }) =>
         error.statusCode === 404 || error.statusCode === 501,
+      isDockerHubImage: (image: string) => !image.startsWith('registry.'),
     },
   });
-  return { exists: subject.default, asked };
+  return { exists: subject.default, lookup: subject.dockerImageLookup, asked };
 };
 
 const docker = (distribution: () => Promise<unknown>) =>
@@ -116,5 +117,34 @@ describe('dockerImageExists on an engine without GET /distribution', () => {
 
     assert.equal(await exists('molo17/x:1', { docker: local }), true);
     assert.deepEqual(asked, []);
+  });
+
+  it('tells a tag Docker Hub does not have from one nobody could check', async () => {
+    const missing = load(async () => undefined);
+    const unreachable = load(async () => {
+      throw new Error('ECONNREFUSED');
+    });
+    const elsewhere = load(async () => undefined);
+
+    assert.equal(
+      await missing.lookup('molo17/gluesync-core-hub:2.3.1-debian', {
+        docker: docker(fail(podmanError)),
+      }),
+      'missing',
+    );
+    assert.equal(
+      await unreachable.lookup('molo17/gluesync-core-hub:2.3.1-debian', {
+        docker: docker(fail(podmanError)),
+      }),
+      'unknown',
+    );
+    // Podman cannot ask another registry: not a "no"
+    assert.equal(
+      await elsewhere.lookup('registry.example.com/molo17/x:1-debian', {
+        docker: docker(fail(podmanError)),
+      }),
+      'unknown',
+    );
+    assert.deepEqual(elsewhere.asked, []);
   });
 });

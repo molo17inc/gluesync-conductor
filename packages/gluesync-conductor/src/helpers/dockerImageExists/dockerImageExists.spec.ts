@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import dockerImageExists from './dockerImageExists';
+import dockerImageExists, { dockerImageLookup } from './dockerImageExists';
 
 type Lookups = Readonly<{
   inspect: () => Promise<unknown>;
@@ -78,6 +78,68 @@ describe('dockerImageExists', () => {
         timeoutMs: 20,
       }),
       false,
+    );
+  });
+
+  it("reads the daemon's manifest unknown as missing, and nothing else", async () => {
+    // What the daemon answers when the registry has no such tag
+    const manifestUnknown = Object.assign(
+      new Error(
+        '(HTTP code 404) unexpected - manifest unknown: manifest unknown ',
+      ),
+      { statusCode: 404 },
+    );
+    const unreachable = Object.assign(
+      new Error(
+        '(HTTP code 500) server error - Get "https://localhost:5000/v2/": context deadline exceeded ',
+      ),
+      { statusCode: 500 },
+    );
+    const unauthorized = Object.assign(
+      new Error(
+        '(HTTP code 401) unexpected - unauthorized: authentication required ',
+      ),
+      { statusCode: 401 },
+    );
+    const lookup = (distribution: () => Promise<unknown>) =>
+      dockerImageLookup(
+        'localhost:5000/molo17/gluesync-core-hub:2.3.1-debian',
+        {
+          docker: fakeDocker({ inspect: fail, distribution }),
+        },
+      );
+
+    assert.equal(await lookup(ok), 'found');
+    assert.equal(
+      await lookup(async () => {
+        throw manifestUnknown;
+      }),
+      'missing',
+    );
+    assert.equal(
+      await lookup(async () => {
+        throw unreachable;
+      }),
+      'unknown',
+    );
+    assert.equal(
+      await lookup(async () => {
+        throw unauthorized;
+      }),
+      'unknown',
+    );
+    assert.equal(
+      await dockerImageLookup('molo17/x:1-debian', {
+        docker: fakeDocker({
+          inspect: fail,
+          distribution: () =>
+            new Promise(() => {
+              // never settles
+            }),
+        }),
+        timeoutMs: 20,
+      }),
+      'unknown',
     );
   });
 });

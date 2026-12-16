@@ -1,6 +1,9 @@
 import { RawComposeService } from '../../models/composeFile.model';
 import detectCpuSupportsX8664V3 from '../detectCpuSupportsX86_64V3/detectCpuSupportsX86_64V3';
-import dockerImageExists from '../dockerImageExists/dockerImageExists';
+import {
+  dockerImageLookup,
+  ImageLookup,
+} from '../dockerImageExists/dockerImageExists';
 import parseImage from '../parseImage/parseImage';
 import { getLogger } from '../../utils/logger';
 
@@ -9,38 +12,47 @@ export type ApplyCpuCompatibilityResult = {
   updatedIds: ReadonlyArray<string>;
 };
 
-export type ImageExists = (image: string) => Promise<boolean>;
+export type LookupImage = (image: string) => Promise<ImageLookup>;
 
 export type ApplyCpuCompatibilityToImage = (
   services: Readonly<Record<string, RawComposeService>>,
   serviceIds: ReadonlyArray<string>,
   isWindows: boolean,
-  imageExists?: ImageExists,
+  lookupImage?: LookupImage,
 ) => Promise<ApplyCpuCompatibilityResult>;
 
 const DEBIAN_SUFFIX = '-debian';
 
-const DEBIAN_PRODUCTS: ReadonlySet<string> = new Set([
-  'gluesync-core-hub',
-  'gluesync-chronos',
+/**
+ * The `-debian` variant each product takes on an old CPU, and what to do when
+ * nobody can tell whether that tag exists (registry unreachable, refusing
+ * the daemon's credentials, a non-Docker Hub image on Podman):
+ * - Core Hub publishes it with its releases, and its plain image may not
+ *   run on such a CPU: it moves, as it always did;
+ * - Chronos has it only from 0.3.2 on (beta 0.1.68, alpha 0.0.325): it stays.
+ */
+const MOVE_WHEN_UNKNOWN: ReadonlyMap<string, boolean> = new Map([
+  ['gluesync-core-hub', true],
+  ['gluesync-chronos', false],
 ]);
 
 /**
- * `-debian` image of Core Hub or Chronos for this CPU. Neither has the
- * variant for every tag (Chronos only from 0.3.2, beta 0.1.68, alpha 0.0.325;
- * a Core Hub build or a registry mirror may lack it), so on an old CPU the
- * suffix is added only when that image exists: a compose naming a missing tag
- * fails every later recreate with `manifest unknown`. On a v3 CPU the suffix
- * is removed, without asking: the plain tag is the one always published.
+ * `-debian` image of Core Hub or Chronos for this CPU. On an old CPU the
+ * suffix is added unless the registry answers that the tag does not exist (a
+ * registry mirror, a build never published as `-debian`): a compose naming a
+ * missing tag fails every later recreate with `manifest unknown`. When the
+ * lookup cannot tell, `MOVE_WHEN_UNKNOWN` decides. On a v3 CPU the suffix is
+ * removed, without asking: the plain tag is the one always published.
  * - untagged is `latest`
  * - a digest pin or a Compose-interpolated tag is the customer's: left alone
  */
 const debianVariantImage = async (
   image: string,
   cpuSupportsV3: boolean,
-  imageExists: ImageExists,
+  lookupImage: LookupImage,
 ): Promise<string> => {
-  const { fullName, tag, digest, interpolatedTag } = parseImage(image);
+  const { fullName, tag, digest, interpolatedTag, imageName } =
+    parseImage(image);
 
   if (digest || interpolatedTag) {
     return image;
@@ -59,15 +71,27 @@ const debianVariantImage = async (
   }
 
   const candidate = `${fullName}:${tag || 'latest'}${DEBIAN_SUFFIX}`;
+  const lookup = await lookupImage(candidate);
 
-  if (await imageExists(candidate)) {
+  if (lookup === 'found') {
     return candidate;
   }
 
+  if (lookup === 'missing') {
+    getLogger().warn(
+      `[CPU] ${candidate} does not exist, keeping ${image}: the registry has no -debian variant of this tag.`,
+    );
+    return image;
+  }
+
+  const move = MOVE_WHEN_UNKNOWN.get(imageName) ?? false;
+
   getLogger().warn(
-    `[CPU] ${candidate} does not exist, keeping ${image}: no -debian variant of this tag in its registry.`,
+    `[CPU] could not check whether ${candidate} exists (registry not reachable or refused), ${
+      move ? `moving ${image} to it` : `keeping ${image}`
+    }.`,
   );
-  return image;
+  return move ? candidate : image;
 };
 
 /**
@@ -77,12 +101,12 @@ const debianVariantImage = async (
 export const cpuCompatibleImage = async (
   image: string,
   cpuSupportsV3: boolean,
-  imageExists: ImageExists = dockerImageExists,
+  lookupImage: LookupImage = dockerImageLookup,
 ): Promise<string> => {
   const { imageName } = parseImage(image);
 
-  return DEBIAN_PRODUCTS.has(imageName)
-    ? debianVariantImage(image, cpuSupportsV3, imageExists)
+  return MOVE_WHEN_UNKNOWN.has(imageName)
+    ? debianVariantImage(image, cpuSupportsV3, lookupImage)
     : image;
 };
 
@@ -95,7 +119,7 @@ export const cpuCompatibleImage = async (
 export const cpuCompatibleChronosUpdateImage = async (
   image: string,
   isWindows: boolean,
-  imageExists: ImageExists = dockerImageExists,
+  lookupImage: LookupImage = dockerImageLookup,
 ): Promise<string> => {
   const { imageName, tag } = parseImage(image);
 
@@ -111,14 +135,14 @@ export const cpuCompatibleChronosUpdateImage = async (
 
   return cpuSupportsV3
     ? image
-    : debianVariantImage(image, cpuSupportsV3, imageExists);
+    : debianVariantImage(image, cpuSupportsV3, lookupImage);
 };
 
 /**
  * Applies CPU compatibility suffix (-debian) to core-hub and chronos images
  * ONLY when running on Linux AND CPU does NOT support x86-64-v3 (and removes
- * it on a CPU that does). The suffix is added only when the `-debian` image
- * exists (see `debianVariantImage`).
+ * it on a CPU that does). The suffix is not added when the registry says
+ * the `-debian` image does not exist (see `debianVariantImage`).
  *
  * Mirrors the style of addGluesyncHostToAgents and other service mutators.
  */
@@ -126,7 +150,7 @@ const applyCpuCompatibilityToImage: ApplyCpuCompatibilityToImage = async (
   services,
   serviceIds,
   isWindows,
-  imageExists = dockerImageExists,
+  lookupImage = dockerImageLookup,
 ) => {
   if (isWindows) {
     return { services, updatedIds: [] };
@@ -144,7 +168,7 @@ const applyCpuCompatibilityToImage: ApplyCpuCompatibilityToImage = async (
       const nextImage = await cpuCompatibleImage(
         service.image,
         cpuSupportsV3,
-        imageExists,
+        lookupImage,
       );
 
       return nextImage === service.image

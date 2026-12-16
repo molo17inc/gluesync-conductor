@@ -9,7 +9,8 @@
 // own (runc allows a bind mount on /proc/cpuinfo, as lxcfs does). The mount is added to the conductor's
 // service in the compose file before the update: the conductor's self-update recreates it from that file,
 // and the new conductor's startup adoption runs the CPU check. `after` records what the compose file names
-// and takes the mount out again; the next iteration's self-update drops it from the running conductor.
+// and takes the mount out again once that adoption is over; the next iteration's self-update drops it from
+// the running conductor.
 //
 // The CPU check reads /proc/cpuinfo only on x86_64: on another architecture (a sandbox on Apple silicon)
 // it assumes a capable CPU and the fault cannot take effect, which the checks report as a WARN.
@@ -19,7 +20,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { env } from './env.mjs';
-import { docker } from './util.mjs';
+import { docker, waitFor } from './util.mjs';
 
 const FAKE_CPUINFO = 'sandbox-cpuinfo';
 const MOUNT_LINE = `      - ./${FAKE_CPUINFO}:/proc/cpuinfo:ro\n`;
@@ -57,7 +58,22 @@ export const fakeCpuWithoutAvx2 = async (ctx, it) => {
   it.notes.push(`cpu-without-avx2: fake /proc/cpuinfo (no avx2) mounted on the conductor, daemon arch ${it.cpu.arch}`);
 };
 
+// What the conductor logs once its startup adoption (where the CPU check runs) is over (src/index.ts)
+const ADOPTION_DONE = /All services already had a Conductor type|Applied Conductor labels to services|No services adopted/;
+
 export const restoreCpu = async (ctx, it) => {
+  // The self-updated conductor's startup work writes the compose file: read and rewrite it only after that
+  const adopted = await waitFor(
+    'startup adoption on the fake CPU',
+    async () => {
+      await ctx.collector.sync();
+      const lines = ctx.collector.since('gluesync-conductor', it.startedAt).map(l => l.line);
+      const oldCpuAt = lines.findIndex(l => l.includes(CPU_MISSING_AVX2));
+      return oldCpuAt !== -1 && lines.slice(oldCpuAt).some(l => ADOPTION_DONE.test(l));
+    },
+    { timeoutMs: 60000, intervalMs: 1000 },
+  );
+  if (!adopted.ok) it.notes.push('cpu-without-avx2: no startup adoption on the fake CPU seen within 60 s');
   const compose = fs.readFileSync(composeFile(), 'utf8');
   it.cpu = { ...it.cpu, coreHubImage: imageOf(compose, 'gluesync-core-hub'), chronosImage: imageOf(compose, 'gluesync-chronos') };
   if (MOUNT_LINE_RE.test(compose)) fs.writeFileSync(composeFile(), compose.replace(MOUNT_LINE_RE, ''));

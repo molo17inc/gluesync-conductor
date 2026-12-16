@@ -15,9 +15,12 @@ const CHRONOS = 'molo17/gluesync-chronos';
 const load = ({
   cpuSupportsV3,
   existing = [],
+  unreachable = false,
 }: Readonly<{
   cpuSupportsV3: boolean;
   existing?: ReadonlyArray<string>;
+  // the lookup cannot tell (registry down, credentials refused)
+  unreachable?: boolean;
 }>) => {
   const asked: string[] = [];
   const detections: number[] = [];
@@ -35,14 +38,17 @@ const load = ({
         },
       },
       [path.resolve(__dirname, '../dockerImageExists/dockerImageExists')]: {
-        default: async () => false,
+        dockerImageLookup: async () => 'unknown',
       },
     },
   );
 
   const imageExists = async (image: string) => {
     asked.push(image);
-    return existing.includes(image);
+    if (existing.includes(image)) {
+      return 'found' as const;
+    }
+    return unreachable ? ('unknown' as const) : ('missing' as const);
   };
 
   return { ...subject, imageExists, asked, detections };
@@ -95,6 +101,36 @@ describe('applyCpuCompatibilityToImage', () => {
       assert.equal(result.services, services);
       assert.deepEqual(result.updatedIds, []);
       assert.deepEqual(asked, [`${image}-debian`]);
+    });
+
+    it('moves Core Hub to -debian, as before, when nobody can tell whether it exists', async () => {
+      // Registry down or refusing the daemon's credentials: the plain image
+      // may not run on this CPU, so Core Hub moves as it always did
+      const {
+        default: apply,
+        imageExists,
+        asked,
+      } = load({
+        cpuSupportsV3: false,
+        unreachable: true,
+      });
+
+      const result = await apply(
+        servicesOf(`${CORE_HUB}:2.3.1`, `${CHRONOS}:0.3.2`),
+        ['svc0', 'svc1'],
+        false,
+        imageExists,
+      );
+
+      assert.deepEqual(imagesOf(result.services), [
+        `${CORE_HUB}:2.3.1-debian`,
+        `${CHRONOS}:0.3.2`,
+      ]);
+      assert.deepEqual(result.updatedIds, ['svc0']);
+      assert.deepEqual(asked, [
+        `${CORE_HUB}:2.3.1-debian`,
+        `${CHRONOS}:0.3.2-debian`,
+      ]);
     });
 
     it('leaves a Core Hub that already is -debian alone, without asking', async () => {
