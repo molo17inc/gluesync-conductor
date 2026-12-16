@@ -17,11 +17,14 @@ const load = ({
   cpuSupportsV3,
   existing = [],
   unreachable = false,
+  running = [],
 }: Readonly<{
   cpuSupportsV3: boolean;
   existing?: ReadonlyArray<string>;
   // the lookup cannot tell (registry down, credentials refused)
   unreachable?: boolean;
+  // images of running containers on this host
+  running?: ReadonlyArray<string>;
 }>) => {
   const asked: string[] = [];
   const detections: number[] = [];
@@ -40,6 +43,9 @@ const load = ({
       },
       [path.resolve(__dirname, '../dockerImageLookup/dockerImageLookup')]: {
         default: async () => 'unknown',
+      },
+      [path.resolve(__dirname, '../imageRunsHere/imageRunsHere')]: {
+        default: async (image: string) => running.includes(image),
       },
     },
   );
@@ -132,6 +138,27 @@ describe('applyCpuCompatibilityToImage', () => {
         `${CORE_HUB}:2.3.1-debian`,
         `${CHRONOS}:0.3.2-debian`,
       ]);
+    });
+
+    it('keeps a plain Core Hub that already runs here when nobody can tell whether -debian exists', async () => {
+      // An earlier start found no -debian and kept it plain: a start while
+      // the registry is down must not move it to that missing tag
+      const {
+        default: apply,
+        imageExists,
+        asked,
+      } = load({
+        cpuSupportsV3: false,
+        unreachable: true,
+        running: [`${CORE_HUB}:2.3.1`],
+      });
+      const services = servicesOf(`${CORE_HUB}:2.3.1`);
+
+      const result = await apply(services, ['svc0'], false, imageExists);
+
+      assert.equal(result.services, services);
+      assert.deepEqual(result.updatedIds, []);
+      assert.deepEqual(asked, [`${CORE_HUB}:2.3.1-debian`]);
     });
 
     it('leaves a Core Hub that already is -debian alone, without asking', async () => {

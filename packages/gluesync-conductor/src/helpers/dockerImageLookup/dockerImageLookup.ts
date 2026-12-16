@@ -22,7 +22,7 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 
 // The timer is cleared as soon as the lookup settles, so it never keeps the
 // process alive
-const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
+export const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
   const timer: { id?: NodeJS.Timeout } = {};
 
   return Promise.race([

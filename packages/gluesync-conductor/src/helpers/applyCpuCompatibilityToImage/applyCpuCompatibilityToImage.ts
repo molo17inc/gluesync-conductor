@@ -3,6 +3,7 @@ import detectCpuSupportsX8664V3 from '../detectCpuSupportsX86_64V3/detectCpuSupp
 import dockerImageLookup, {
   ImageLookup,
 } from '../dockerImageLookup/dockerImageLookup';
+import imageRunsHere from '../imageRunsHere/imageRunsHere';
 import parseImage from '../parseImage/parseImage';
 import { getLogger } from '../../utils/logger';
 
@@ -27,7 +28,9 @@ const DEBIAN_SUFFIX = '-debian';
  * nobody can tell whether that tag exists (registry unreachable, refusing
  * the daemon's credentials, a non-Docker Hub image on Podman):
  * - Core Hub publishes it with its releases, and its plain image may not
- *   run on such a CPU: it moves, as it always did;
+ *   run on such a CPU: it moves, as it always did, unless a container of the
+ *   plain image already runs here (an earlier start found no `-debian` and
+ *   kept it: one start with the registry down must not undo that);
  * - Chronos has it only from 0.3.2 on (beta 0.1.68, alpha 0.0.325): it stays.
  */
 const MOVE_WHEN_UNKNOWN: ReadonlyMap<string, boolean> = new Map([
@@ -35,16 +38,6 @@ const MOVE_WHEN_UNKNOWN: ReadonlyMap<string, boolean> = new Map([
   ['gluesync-chronos', false],
 ]);
 
-/**
- * `-debian` image of Core Hub or Chronos for this CPU. On an old CPU the
- * suffix is added unless the registry answers that the tag does not exist (a
- * registry mirror, a build never published as `-debian`): a compose naming a
- * missing tag fails every later recreate with `manifest unknown`. When the
- * lookup cannot tell, `MOVE_WHEN_UNKNOWN` decides. On a v3 CPU the suffix is
- * removed, without asking: the plain tag is the one always published.
- * - untagged is `latest`
- * - a digest pin or a Compose-interpolated tag is the customer's: left alone
- */
 // Warnings already logged by a lookup of `lookupOncePerImage`: adoption runs
 // the rules twice with it and one start says each thing once
 const warnedBy = new WeakMap<LookupImage, Set<string>>();
@@ -59,6 +52,17 @@ const warnOnce = (lookupImage: LookupImage, message: string): void => {
   getLogger().warn(message);
 };
 
+/**
+ * `-debian` image of Core Hub or Chronos for this CPU. On an old CPU the
+ * suffix is added unless the registry answers that the tag does not exist (a
+ * registry mirror, a build never published as `-debian`): a compose naming a
+ * missing tag fails every later recreate with `manifest unknown`. When the
+ * lookup cannot tell, `MOVE_WHEN_UNKNOWN` decides, and a plain image already
+ * running here stays. On a v3 CPU the suffix is
+ * removed, without asking: the plain tag is the one always published.
+ * - untagged is `latest`
+ * - a digest pin or a Compose-interpolated tag is the customer's: left alone
+ */
 const debianVariantImage = async (
   image: string,
   cpuSupportsV3: boolean,
@@ -100,7 +104,9 @@ const debianVariantImage = async (
     return image;
   }
 
-  const move = moveWhenUnknown ?? MOVE_WHEN_UNKNOWN.get(imageName) ?? false;
+  const move =
+    (moveWhenUnknown ?? MOVE_WHEN_UNKNOWN.get(imageName) ?? false) &&
+    !(await imageRunsHere(image));
 
   warnOnce(
     lookupImage,
