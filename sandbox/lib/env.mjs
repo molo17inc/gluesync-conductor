@@ -31,8 +31,9 @@ export const requiredImages = {
   // The sandbox daemon: the registry, the FROM of sandbox/fakes/Dockerfile and of
   // packages/gluesync-conductor/Dockerfile, the ENOSPC test, the nsenter fallback in diskFault, and
   // the helper images the conductor itself runs (`docker run --rm docker:cli|docker:28 ...`, see
-  // autoReboot / restartAllServices: they pull what is not local, from Docker Hub). The conductor's
-  // image prune removes whatever is unused, so up() keeps all of these with keep-* containers.
+  // autoReboot / restartAllServices: they pull what is not local, from Docker Hub). A conductor that
+  // prunes every unused image after an update (one built before the stack-only clean-up, or with
+  // UPDATE_IMAGE_PRUNE=all) would delete them, so up() keeps all of these with keep-* containers.
   inner: ['registry:2.8.3', NODE_IMAGE, 'alpine:3.20', 'docker:28', 'docker:cli'],
 };
 
@@ -83,7 +84,8 @@ export const env = {
   // Ports the infra containers listen on inside the sandbox daemon (the infra compose file's own);
   // the DinD container publishes them to ports.backofficeAdmin / ports.dockerProxyAdmin on the host.
   infraPorts: { backofficeAdmin: 8088, dockerProxyAdmin: 8089 },
-  // Helper containers that stop the conductor's image prune from deleting the bases. They live in
+  // Helper containers that keep the bases in use, so an image prune that is not limited to the
+  // stack (UPDATE_IMAGE_PRUNE=all, or a conductor older than 0.14.9) cannot delete them. They live in
   // the sandbox daemon, so they cannot clash with anything on the host and need no per-sandbox name.
   keepPrefix: 'keep-',
 

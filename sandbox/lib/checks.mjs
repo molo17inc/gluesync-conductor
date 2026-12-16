@@ -9,6 +9,7 @@ import { drChecks } from './disasterRecovery.mjs';
 import { logUploadChecks } from './logUpload.mjs';
 import { pipelineChecks } from './pipelineMaintenance.mjs';
 import { courierChecks } from './courierInbound.mjs';
+import { imagePruneChecks } from './imagePrune.mjs';
 
 // severity is what a failure means; it defaults to 'fail'.
 const result = (area, id, ok, detail, severity, evidence) => ({
@@ -810,6 +811,7 @@ const featureChecks = ({ it, plan, conductorLogs }) => [
   ...(plan.logUpload ? logUploadChecks(it, conductorLogs).map(s => result('logs', s.id, s.ok, s.detail, s.severity)) : []),
   ...(plan.pipelines ? pipelineChecks(it).map(s => result('pipelines', s.id, s.ok, s.detail, s.severity)) : []),
   ...(plan.courierInbound ? courierChecks(it).map(s => result('courier', s.id, s.ok, s.detail, s.severity)) : []),
+  ...(plan.imagePrune ? imagePruneChecks(it).map(s => result('images', s.id, s.ok, s.detail, s.severity)) : []),
 ];
 
 export const runChecks = x => [

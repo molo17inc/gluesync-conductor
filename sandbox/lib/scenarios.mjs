@@ -26,6 +26,7 @@
 //   logUpload     the log-upload-voucher profile: steps recorded in it.logUpload (see logUpload.mjs)
 //   pipelines     the pipelines-* profiles: evidence recorded in it.pipelines (see pipelineMaintenance.mjs)
 //   courierInbound  the courier-inbound profile: steps recorded in it.courier (see courierInbound.mjs)
+//   imagePrune    the image-prune-scope profile: evidence recorded in it.imagePrune (see imagePrune.mjs)
 //   faultActive   (on the profile, not the plan) (ctx, it) => boolean | Promise<boolean>: true while the
 //                 profile's Docker fault is in effect. The driver waits for it to end before it judges
 //                 a round, so rounds that fail inside the fault do not count as "no progress"
@@ -45,6 +46,7 @@ import { composeProblem } from './composeSampler.mjs';
 import { releaseDiskFault, startDiskFault } from './diskFault.mjs';
 import { DR_REFUSED_TEXT, enableDrByHand, guardOnSingleServices, guidedSetup } from './disasterRecovery.mjs';
 import { courierInbound } from './courierInbound.mjs';
+import { recordPrune, seedBystanders } from './imagePrune.mjs';
 import { logUploadWithVoucher } from './logUpload.mjs';
 import {
   collectPipelines,
@@ -810,6 +812,14 @@ export const PROFILES = [
     // Core Hub starts: put back without labels, the heal's recreate, the opt-out setup, the wired kit put back
     plan: () => ({ expect: 'updated', courierInbound: true, extraCoreHubStarts: 4 }),
     after: courierInbound,
+  },
+  {
+    name: 'image-prune-scope',
+    description:
+      'Two images no container uses are added to the sandbox daemon before the update: one of an unrelated repository and one of a molo17 repository the kit does not run, with an old version tag. The update\'s image prune must keep both (it used to remove every unused image on the host) and still remove the grafana image the kit ran before the update.',
+    plan: () => ({ expect: 'updated', imagePrune: true }),
+    before: seedBystanders,
+    after: recordPrune,
   },
   {
     name: 'conductor-bad-release',

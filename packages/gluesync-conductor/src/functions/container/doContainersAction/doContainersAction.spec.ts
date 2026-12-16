@@ -6,6 +6,8 @@ import { AxiosError } from 'axios';
 import { ComposeFileCorruptError } from '../../../helpers/composeFile/ensureValidCompose/composeFile.errors';
 import { DiskFullError } from '../../../helpers/file/safeWriteFile/safeWriteFile.errors';
 import loadWithStubs from '../../../testing/loadWithStubs';
+import fakeImageStore from '../../../testing/fakeImageStore';
+import type { PruneDocker } from '../../../helpers/pruneStackImages/pruneStackImages.model';
 import { UpdateRefusedByPipelinesError } from '../../../helpers/pipelineMaintenance/pipelineMaintenance.errors';
 import type { DoContainersActionHandler } from './doContainersAction.model';
 
@@ -68,7 +70,12 @@ type ChronosScrapeCall = {
   exclusive: (perform: () => Promise<unknown>) => Promise<unknown>;
 };
 
-const ENV_KEYS = ['IS_WINDOWS', 'HELPER_IMAGE_BASE', 'CORE_HUB_NAME'];
+const ENV_KEYS = [
+  'IS_WINDOWS',
+  'HELPER_IMAGE_BASE',
+  'CORE_HUB_NAME',
+  'UPDATE_IMAGE_PRUNE',
+];
 const saved = new Map(ENV_KEYS.map(k => [k, process.env[k]]));
 
 afterEach(() => {
@@ -385,12 +392,14 @@ type Docker = {
   ping?: () => Promise<unknown>;
   pruneImages?: (opts: unknown) => Promise<unknown>;
   listContainers?: (opts: unknown) => Promise<unknown>;
+  listImages?: (opts: unknown) => Promise<unknown>;
+  getImage?: (reference: string) => { remove: () => Promise<unknown> };
 };
 
 const run = async (
   loaded: ReturnType<typeof load>,
   body: Record<string, unknown>,
-  docker: Docker = {},
+  docker: Docker | PruneDocker = {},
 ) => {
   const reply = fakeReply();
   const req = {
@@ -399,6 +408,9 @@ const run = async (
       docker: {
         ping: async () => 'OK',
         pruneImages: async () => ({ ImagesDeleted: [], SpaceReclaimed: 0 }),
+        listContainers: async () => [],
+        listImages: async () => [],
+        getImage: () => ({ remove: async () => [] }),
         ...docker,
       },
     },
@@ -940,7 +952,16 @@ describe('doContainersAction restart', () => {
 });
 
 describe('doContainersAction update', () => {
-  const prune = (result: unknown) => ({ pruneImages: async () => result });
+  // Grafana 1.0 runs, 0.9 is its older image; nginx is not the stack's
+  const grafanaHost = () =>
+    fakeImageStore(
+      [
+        { id: 'grafana-1', tags: ['grafana:1.0'] },
+        { id: 'grafana-0', tags: ['grafana:0.9'], mb: 3 },
+        { id: 'nginx', tags: ['nginx:1.27'], mb: 100 },
+      ],
+      ['grafana-1'],
+    );
 
   it('reconciles the compose file with the running images before taking the rollback images (GS-1485)', async () => {
     const loaded = load({
@@ -1104,7 +1125,7 @@ describe('doContainersAction update', () => {
     const reply = await run(
       loaded,
       { action: 'update', ids: ['grafana', 'chronos'], releaseChannel: 'beta' },
-      prune({ ImagesDeleted: [{}, {}], SpaceReclaimed: 3 * 1024 * 1024 }),
+      grafanaHost().docker,
     );
 
     assert.equal(reply.statusCode, 200);
@@ -1112,7 +1133,7 @@ describe('doContainersAction update', () => {
       success: true,
       data: {
         pruneResult:
-          'Pruned 2 images, and reclaimed 3.00 MB disk space successfully',
+          'Pruned 1 images, and reclaimed 3.00 MB disk space successfully',
         containers: [
           { id: 'grafana', status: 'OK', message: 'grafana updated' },
           { id: 'chronos', status: 'ERROR', message: 'pull failed' },
@@ -1260,21 +1281,17 @@ describe('doContainersAction update', () => {
   });
 
   it('adds nothing to the reply when the prune removed no image', async () => {
-    const reply = await run(
-      load(),
-      { action: 'update', ids: ['a'] },
-      prune({ SpaceReclaimed: 0 }),
-    );
+    const reply = await run(load(), { action: 'update', ids: ['a'] });
     assert.equal('pruneResult' in body(reply).data, false);
     assert.equal('pruneError' in body(reply).data, false);
   });
 
   it('reports a failed prune without failing the update', async () => {
     const reply = await run(
-      load(),
+      load({ compose: { services: { a: { image: 'molo17/a:1.0' } } } }),
       { action: 'update', ids: ['a'] },
       {
-        pruneImages: async () => {
+        listImages: async () => {
           throw new Error('prune denied');
         },
       },
@@ -1284,19 +1301,137 @@ describe('doContainersAction update', () => {
     assert.equal(body(reply).data.containers.length, 1);
   });
 
-  it('prunes unused images, not only dangling ones', async () => {
-    const seen: unknown[] = [];
-    await run(
-      load(),
-      { action: 'update', ids: ['a'] },
-      {
-        pruneImages: async opts => {
-          seen.push(opts);
-          return { SpaceReclaimed: 0 };
-        },
-      },
+  it('prunes only older images of the stack, never the other unused images of the host (16 Dec 2026)', async () => {
+    const host = grafanaHost();
+    const reply = await run(
+      load({ compose: { services: { grafana: { image: 'grafana:1' } } } }),
+      { action: 'update', ids: ['grafana'] },
+      host.docker,
     );
-    assert.deepEqual(seen, [
+
+    assert.deepEqual(host.pruneCalls, []);
+    assert.deepEqual(host.remaining().sort(), ['grafana-1', 'nginx']);
+    assert.equal(
+      body(reply).data.pruneResult,
+      'Pruned 1 images, and reclaimed 3.00 MB disk space successfully',
+    );
+  });
+
+  it('prunes the nameless image a stack container ran before the update', async () => {
+    // The update pulls grafana:1.0 again: the old image keeps no name
+    const host = fakeImageStore(
+      [{ id: 'grafana-new', tags: ['grafana:1.0'] }, { id: 'grafana-old' }],
+      ['grafana-new'],
+    );
+    const loaded = load({
+      compose: { services: { grafana: { image: 'grafana:1.0' } } },
+    });
+    await run(loaded, { action: 'update', ids: ['grafana'] }, {
+      ...host.docker,
+      // Before the update the grafana container runs the old image
+      listContainers: async () =>
+        loaded.calls.bulk.length === 0
+          ? [
+              {
+                Id: 'grafana',
+                ImageID: 'grafana-old',
+                Labels: {
+                  'com.docker.compose.service': 'grafana',
+                  'com.docker.compose.project': 'gluesync',
+                },
+              },
+            ]
+          : [{ ImageID: 'grafana-new', Labels: {} }],
+      // The project of the Conductor's own container
+      getContainer: () => ({
+        inspect: async () => ({
+          Config: { Labels: { 'com.docker.compose.project': 'gluesync' } },
+        }),
+      }),
+    } as unknown as PruneDocker);
+
+    assert.deepEqual(host.remaining(), ['grafana-new']);
+  });
+
+  it('logs a Docker error reading its own compose project and still prunes by version', async () => {
+    const host = grafanaHost();
+    const loaded = load({
+      compose: { services: { grafana: { image: 'grafana:1.0' } } },
+    });
+    await run(loaded, { action: 'update', ids: ['grafana'] }, {
+      ...host.docker,
+      getContainer: () => ({
+        inspect: async () => {
+          throw new Error('docker is not answering');
+        },
+      }),
+    } as unknown as PruneDocker);
+
+    assert.ok(
+      loaded.calls.logs.some(
+        line =>
+          line.startsWith('warn:') &&
+          line.includes("could not read the Conductor's own compose project") &&
+          line.includes('docker is not answering'),
+      ),
+    );
+    assert.deepEqual(host.remaining().sort(), ['grafana-1', 'nginx']);
+  });
+
+  ['off', 'all'].forEach(mode => {
+    it(`UPDATE_IMAGE_PRUNE=${mode} reads nothing of the stack before the update`, async () => {
+      const host = grafanaHost();
+      const reads: string[] = [];
+      await run(
+        load({
+          env: { UPDATE_IMAGE_PRUNE: mode },
+          compose: { services: { grafana: { image: 'grafana:1.0' } } },
+        }),
+        { action: 'update', ids: ['grafana'] },
+        {
+          ...host.docker,
+          listContainers: async (options: unknown) => {
+            reads.push('listContainers');
+            return host.docker.listContainers(options as never);
+          },
+          getContainer: () => ({
+            inspect: async () => {
+              reads.push('inspect');
+              return { Config: { Labels: {} } };
+            },
+          }),
+        } as unknown as PruneDocker,
+      );
+
+      assert.deepEqual(reads, []);
+    });
+  });
+
+  it('UPDATE_IMAGE_PRUNE=off prunes nothing', async () => {
+    const host = grafanaHost();
+    const reply = await run(
+      load({
+        env: { UPDATE_IMAGE_PRUNE: 'off' },
+        compose: { services: { grafana: { image: 'grafana:1' } } },
+      }),
+      { action: 'update', ids: ['grafana'] },
+      host.docker,
+    );
+
+    assert.deepEqual(host.removals, []);
+    assert.deepEqual(host.pruneCalls, []);
+    assert.equal('pruneResult' in body(reply).data, false);
+  });
+
+  it('UPDATE_IMAGE_PRUNE=all prunes every unused image, as before', async () => {
+    const host = grafanaHost();
+    await run(
+      load({ env: { UPDATE_IMAGE_PRUNE: 'all' } }),
+      { action: 'update', ids: ['grafana'] },
+      host.docker,
+    );
+
+    assert.deepEqual(host.pruneCalls, [
       { force: true, filters: { dangling: { false: true } } },
     ]);
   });
@@ -1927,6 +2062,10 @@ describe('doContainersAction on Docker Swarm', () => {
             pruned += 1;
             return { ImagesDeleted: [{}], SpaceReclaimed: 1 };
           },
+          listImages: async () => {
+            pruned += 1;
+            return [];
+          },
         },
       );
 
@@ -2199,7 +2338,10 @@ describe('doContainersAction update: pipelines in maintenance mode', () => {
     const reply = await run(
       loaded,
       { action: 'update', ids: [] },
-      { pruneImages: async (o: unknown) => pruned.push(o) },
+      {
+        pruneImages: async (o: unknown) => pruned.push(o),
+        listImages: async (o: unknown) => pruned.push(o),
+      },
     );
 
     assert.equal(reply.statusCode, 409);

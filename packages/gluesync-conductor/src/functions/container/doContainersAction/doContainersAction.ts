@@ -90,6 +90,16 @@ import {
   takeConductorRestart,
 } from '../../../helpers/conductorRestartAfterUpdate/conductorRestartAfterUpdate';
 import { UpdatePipelinesReport } from './handleUpdate/updateNormalBulk.model';
+import {
+  getImagePruneMode,
+  pruneAfterUpdate,
+  stackImageIds,
+} from '../../../helpers/pruneStackImages/pruneStackImages';
+import {
+  ImagePruneMode,
+  PruneOutcome,
+} from '../../../helpers/pruneStackImages/pruneStackImages.model';
+import ownComposeProject from '../../../helpers/ownComposeProject/ownComposeProject';
 
 const isWindows = process.env.IS_WINDOWS?.toLowerCase() === 'true' || false;
 const helperImageWindows = process.env.HELPER_IMAGE_BASE || '';
@@ -100,7 +110,6 @@ type Request = Parameters<DoContainersActionHandler>[0];
 type Docker = Request['server']['docker'];
 type ContainerAction = (id: string) => Promise<any>;
 type Ids = ReadonlyArray<string>;
-type PruneOutcome = Readonly<{ pruneResult?: string; pruneError?: string }>;
 
 const CONDUCTOR_NAME = 'gluesync-conductor';
 const CHRONOS_NAME = 'gluesync-chronos';
@@ -295,29 +304,6 @@ const isConductorOnlyUpdate = (
   (requestIds.length === 0 ||
     (requestIds.length === 1 && requestIds[0] === CONDUCTOR_NAME));
 
-// Equivalent intent: `docker image prune -a -f`, images not referenced by any
-// container. A failure is reported in the reply, it does not fail the update.
-const pruneImages = (docker: Readonly<Docker>): Promise<PruneOutcome> =>
-  docker
-    .pruneImages({ force: true, filters: { dangling: { false: true } } })
-    .then((resultPrune): PruneOutcome => {
-      const deletedCount = resultPrune.ImagesDeleted?.length ?? 0;
-      const reclaimedMb = (resultPrune.SpaceReclaimed / (1024 * 1024)).toFixed(
-        2,
-      );
-
-      return deletedCount > 0
-        ? {
-            pruneResult: `Pruned ${deletedCount} images, and reclaimed ${reclaimedMb} MB disk space successfully`,
-          }
-        : {};
-    })
-    .catch(
-      (error: unknown): PruneOutcome => ({
-        pruneError: errorMessage(error),
-      }),
-    );
-
 // Pruning through the Docker API only reaches the manager this Conductor runs
 // on: the other nodes keep their images, so it would be a partial clean-up
 const skipPruneOnSwarm = (): PruneOutcome => {
@@ -327,6 +313,45 @@ const skipPruneOnSwarm = (): PruneOutcome => {
 
   return {};
 };
+
+// UPDATE_IMAGE_PRUNE, read once per update; undefined on Swarm, which prunes
+// nothing.
+const pruneModeFor = (swarm: boolean): ImagePruneMode | undefined =>
+  swarm ? undefined : getImagePruneMode();
+
+// What the stack runs before anything is pulled: an old image whose tag the
+// update moves may keep no name, or a tag that cannot be ordered, to tell it
+// is the stack's. Read only for the stack prune, the one mode that uses it.
+const stackImagesBeforeUpdate = async (
+  docker: Readonly<Docker>,
+  composeJson: Readonly<RawComposeFile>,
+  pruneMode: ImagePruneMode | undefined,
+): Promise<ReadonlySet<string>> => {
+  if (pruneMode !== 'stack') {
+    return new Set();
+  }
+
+  const project = await ownComposeProject(docker).catch((error: unknown) => {
+    logger.warn(
+      { error: errorMessage(error) },
+      "[image-prune] could not read the Conductor's own compose project",
+    );
+
+    return undefined;
+  });
+
+  return stackImageIds(docker, composeJson, project);
+};
+
+const pruneImagesAfterUpdate = (
+  docker: Readonly<Docker>,
+  composeJson: Readonly<RawComposeFile>,
+  ranBefore: ReadonlySet<string>,
+  pruneMode: ImagePruneMode | undefined,
+): Promise<PruneOutcome> =>
+  pruneMode === undefined
+    ? Promise.resolve(skipPruneOnSwarm())
+    : pruneAfterUpdate(docker, composeJson, ranBefore, pruneMode);
 
 // If the grafana image carries the new embedded-dashboard tag, its host bind
 // mounts are stripped and the container recreated so the baked-in
@@ -774,6 +799,13 @@ const performUpdate = async (
     requestIds,
   );
 
+  const pruneMode = pruneModeFor(swarm);
+  const ranBefore = await stackImagesBeforeUpdate(
+    req.server.docker,
+    composeJson,
+    pruneMode,
+  );
+
   const bulkIds =
     wantedIds.length === 0 && chronosInfo?.needsUpdate
       ? [CHRONOS_NAME]
@@ -805,9 +837,12 @@ const performUpdate = async (
   const proxyItems = await healProxyErrorPagesAfterUpdate(req, orchestrator);
   const courierItems = await healCourierInboundAfterUpdate(req, orchestrator);
   const chronosScrapeItems = await healChronosScrapeAfterUpdate(orchestrator);
-  const pruneOutcome = swarm
-    ? skipPruneOnSwarm()
-    : await pruneImages(req.server.docker);
+  const pruneOutcome = await pruneImagesAfterUpdate(
+    req.server.docker,
+    composeJson,
+    ranBefore,
+    pruneMode,
+  );
 
   return ok({
     success: true,

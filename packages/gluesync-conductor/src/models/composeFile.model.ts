@@ -3,6 +3,10 @@ export enum LabelPrefix {
   COMPOSE = 'com.docker.compose',
 }
 
+/** The labels Compose puts on each container it creates. */
+export const COMPOSE_SERVICE_LABEL = `${LabelPrefix.COMPOSE}.service`;
+export const COMPOSE_PROJECT_LABEL = `${LabelPrefix.COMPOSE}.project`;
+
 export type ComposeServiceFieldConfig = Readonly<{
   separator: string;
 }>;
