@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 
 import loadWithStubs from '../../testing/loadWithStubs';
 import { RawComposeService } from '../../models/composeFile.model';
+import { getLogger } from '../../utils/logger';
 
 type Subject = typeof import('./applyCpuCompatibilityToImage');
 
@@ -428,6 +429,22 @@ describe('cpuCompatibleUpdateImage', () => {
     );
   });
 
+  it('keeps a plain Core Hub or Chronos when nobody can tell whether <new>-debian exists', async () => {
+    // At update time the plain tag is one adoption chose (or a v3 CPU wrote):
+    // a registry blip must not move it to a tag that likely is not there
+    const old = load({ cpuSupportsV3: false, unreachable: true });
+
+    assert.equal(
+      await old.cpuCompatibleUpdateImage(
+        `${CORE_HUB}:2.3.2`,
+        false,
+        old.imageExists,
+      ),
+      `${CORE_HUB}:2.3.2`,
+    );
+    assert.deepEqual(old.asked, [`${CORE_HUB}:2.3.2-debian`]);
+  });
+
   it('moves a plain Core Hub to <new>-debian on an old CPU when it exists, not when it is missing', async () => {
     // A Core Hub kept plain because its old tag had no -debian (a mirror):
     // the new version may have it
@@ -476,5 +493,39 @@ describe('lookupOncePerImage', () => {
       `${CORE_HUB}:2.3.1-debian`,
       `${CHRONOS}:0.3.2-debian`,
     ]);
+  });
+});
+
+describe('one adoption run', () => {
+  it('logs the outcome of each -debian lookup once, however often the rules run', async () => {
+    const {
+      default: apply,
+      lookupOncePerImage,
+      imageExists,
+      asked,
+    } = load({ cpuSupportsV3: false });
+    const services = servicesOf(`${CORE_HUB}:2.3.1`);
+    const warnings: string[] = [];
+    const logger = getLogger();
+    const warn = logger.warn.bind(logger);
+    // eslint-disable-next-line functional/immutable-data -- capture the warnings of this test
+    logger.warn = ((message: string) => {
+      warnings.push(message);
+    }) as typeof logger.warn;
+
+    try {
+      const lookup = lookupOncePerImage(imageExists);
+      await apply(services, ['svc0'], false, lookup);
+      await apply(services, ['svc0'], false, lookup);
+    } finally {
+      // eslint-disable-next-line functional/immutable-data -- restore the logger
+      logger.warn = warn;
+    }
+
+    assert.deepEqual(asked, [`${CORE_HUB}:2.3.1-debian`]);
+    assert.equal(
+      warnings.filter(w => w.includes('-debian does not exist')).length,
+      1,
+    );
   });
 });

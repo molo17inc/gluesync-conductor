@@ -147,4 +147,21 @@ describe('dockerImageLookup on an engine without GET /distribution', () => {
     );
     assert.deepEqual(elsewhere.asked, []);
   });
+
+  it('cannot tell when Docker Hub does not answer in time', async () => {
+    const { lookup } = load(
+      () =>
+        new Promise(() => {
+          // never settles
+        }),
+    );
+
+    assert.equal(
+      await lookup('molo17/gluesync-core-hub:2.3.1-debian', {
+        docker: docker(fail(podmanError)),
+        timeoutMs: 20,
+      }),
+      'unknown',
+    );
+  });
 });

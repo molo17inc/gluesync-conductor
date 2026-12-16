@@ -51,8 +51,9 @@ const registrySaysMissing = (error: unknown): boolean =>
  * What the Docker daemon knows of `image` (name:tag): present locally
  * (offline installs load images into the daemon) or, failing that, known to
  * its registry. The registry lookup goes through the daemon
- * (`GET /distribution/{name}/json`), so the daemon's proxy, mirror and
- * credentials apply and no image is pulled.
+ * (`GET /distribution/{name}/json`), so the daemon's proxy and mirror apply
+ * and no image is pulled. No registry credentials are sent with it: a registry
+ * that needs a login answers `unknown`.
  *
  * An engine without that API (Podman answers 404 or 501) is not a daemon that
  * knows the registry: the image is then looked up on Docker Hub itself (a
@@ -98,7 +99,9 @@ const dockerImageLookup: DockerImageLookup = async (
     return 'unknown';
   }
 
-  return dockerHubManifest(image, { timeoutMs })
+  // Token and HEAD each have the axios timeout, which a slow trickle resets:
+  // the lookup as a whole keeps the same cap as the daemon's
+  return withTimeout(dockerHubManifest(image, { timeoutMs }), timeoutMs)
     .then((manifest): ImageLookup => (manifest ? 'found' : 'missing'))
     .catch((): ImageLookup => 'unknown');
 };

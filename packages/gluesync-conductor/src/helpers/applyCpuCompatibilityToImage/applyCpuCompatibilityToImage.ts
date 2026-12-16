@@ -45,10 +45,26 @@ const MOVE_WHEN_UNKNOWN: ReadonlyMap<string, boolean> = new Map([
  * - untagged is `latest`
  * - a digest pin or a Compose-interpolated tag is the customer's: left alone
  */
+// Warnings already logged by a lookup of `lookupOncePerImage`: adoption runs
+// the rules twice with it and one start says each thing once
+const warnedBy = new WeakMap<LookupImage, Set<string>>();
+
+const warnOnce = (lookupImage: LookupImage, message: string): void => {
+  const warned = warnedBy.get(lookupImage);
+
+  if (warned?.has(message)) {
+    return;
+  }
+  warned?.add(message);
+  getLogger().warn(message);
+};
+
 const debianVariantImage = async (
   image: string,
   cpuSupportsV3: boolean,
   lookupImage: LookupImage,
+  // Defaults to `MOVE_WHEN_UNKNOWN` for the product
+  moveWhenUnknown?: boolean,
 ): Promise<string> => {
   const { fullName, tag, digest, interpolatedTag, imageName } =
     parseImage(image);
@@ -77,15 +93,17 @@ const debianVariantImage = async (
   }
 
   if (lookup === 'missing') {
-    getLogger().warn(
+    warnOnce(
+      lookupImage,
       `[CPU] ${candidate} does not exist, keeping ${image}: the registry has no -debian variant of this tag.`,
     );
     return image;
   }
 
-  const move = MOVE_WHEN_UNKNOWN.get(imageName) ?? false;
+  const move = moveWhenUnknown ?? MOVE_WHEN_UNKNOWN.get(imageName) ?? false;
 
-  getLogger().warn(
+  warnOnce(
+    lookupImage,
     `[CPU] could not check whether ${candidate} exists (registry not reachable or refused), ${
       move ? `moving ${image} to it` : `keeping ${image}`
     }.`,
@@ -96,14 +114,14 @@ const debianVariantImage = async (
 /**
  * `lookup` asked once per image: adoption applies the CPU rules twice in one
  * run (labelled services, then all of them), and each lookup can take the
- * registry timeout and logs its outcome.
+ * registry timeout; its outcome is logged once.
  */
 export const lookupOncePerImage = (
   lookup: LookupImage = dockerImageLookup,
 ): LookupImage => {
   const answers = new Map<string, Promise<ImageLookup>>();
 
-  return image => {
+  const once: LookupImage = image => {
     const known = answers.get(image);
     if (known) {
       return known;
@@ -113,6 +131,9 @@ export const lookupOncePerImage = (
     answers.set(image, answer);
     return answer;
   };
+
+  warnedBy.set(once, new Set());
+  return once;
 };
 
 /**
@@ -133,9 +154,9 @@ export const cpuCompatibleImage = async (
 
 /**
  * Image a Core Hub or Chronos service must have after an update to `image`
- * (already on the new version): `-debian` on an old Linux CPU by the rules of
- * `debianVariantImage` (a plain tag kept because the old version had no
- * `-debian`, the new one may have it), else as is. It only ever adds the
+ * (already on the new version): `-debian` on an old Linux CPU when that tag
+ * is found (a plain tag kept because the old version had no `-debian`, the
+ * new one may have it), else as is, even when the lookup cannot tell. It only ever adds the
  * suffix: an image that already has it keeps it, and no other service is
  * touched.
  */
@@ -156,9 +177,11 @@ export const cpuCompatibleUpdateImage = async (
 
   const cpuSupportsV3 = detectCpuSupportsX8664V3();
 
+  // A plain tag here is one adoption kept (or a v3 CPU wrote): only a found
+  // `-debian` moves it, a registry blip does not
   return cpuSupportsV3
     ? image
-    : debianVariantImage(image, cpuSupportsV3, lookupImage);
+    : debianVariantImage(image, cpuSupportsV3, lookupImage, false);
 };
 
 /**
