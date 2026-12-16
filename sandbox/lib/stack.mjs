@@ -31,6 +31,7 @@ export const callConductor = async (ctx, label, method, p, { token, cookie, body
     ms: res.ms,
     error: res.error,
     contentType: res.headers?.['content-type'],
+    ...(res.headers?.['retry-after'] ? { retryAfter: res.headers['retry-after'] } : {}),
     json: res.json,
     text: res.json === undefined ? res.text?.slice(0, 1000) : undefined,
   };
