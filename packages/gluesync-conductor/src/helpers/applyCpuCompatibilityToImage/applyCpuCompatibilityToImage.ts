@@ -58,8 +58,8 @@ const warnOnce = (lookupImage: LookupImage, message: string): void => {
  * registry mirror, a build never published as `-debian`): a compose naming a
  * missing tag fails every later recreate with `manifest unknown`. When the
  * lookup cannot tell, `MOVE_WHEN_UNKNOWN` decides, and a plain image already
- * running here stays. On a v3 CPU the suffix is
- * removed, without asking: the plain tag is the one always published.
+ * running here stays. On a v3 CPU the suffix is removed, without asking: the
+ * plain tag is the one always published.
  * - untagged is `latest`
  * - a digest pin or a Compose-interpolated tag is the customer's: left alone
  */
