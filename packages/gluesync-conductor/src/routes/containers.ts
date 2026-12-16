@@ -383,6 +383,19 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
             enum: releaseChannelTypes,
             description: `Specify release channel between : (${releaseChannelTypes.map(channel => `${channel}`)})`,
           },
+          drainTimeoutSeconds: {
+            type: 'integer',
+            minimum: 30,
+            description:
+              'Update only: how long, in seconds, the pipelines may take to enter maintenance mode before Core Hub changes. Shortens UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS for this update, never lengthens it.',
+          },
+          pairRunId: {
+            type: 'string',
+            minLength: 1,
+            maxLength: 128,
+            description:
+              'Update only: the ID of a disaster-recovery pair update cycle. With it, Core Hub and Chronos are updated on a host whose Core Hub reports STANDBY on its control port, without draining pipelines (a standby runs none and serves no REST API); the active site is still refused with 409.',
+          },
           allowDowngrade: {
             type: 'array',
             items: { type: 'string' },
@@ -445,7 +458,7 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
         },
         409: {
           description:
-            'A different container action is already running (one at a time). A retry of the same action on the same ids joins the running one instead. The Retry-After header says when to ask again. Also the answer to an update of Core Hub or Chronos (or "update all") on a host whose Core Hub runs in a disaster-recovery pair: nothing is pulled or written, `details` points to the upgrade procedure. Also an update including Core Hub whose running pipelines did not enter maintenance mode within UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS: no image changed, the pipelines paused for it resumed, `details` names them.',
+            'A different container action is already running (one at a time). A retry of the same action on the same ids joins the running one instead. The Retry-After header says when to ask again. Also the answer to an update of Core Hub or Chronos (or "update all") on a host whose Core Hub runs in a disaster-recovery pair, unless the request carries pairRunId and that Core Hub reports STANDBY: nothing is pulled or written, `details` points to the upgrade procedure, with the reason in front when a pairRunId was refused. Also an update including Core Hub whose running pipelines did not enter maintenance mode within UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS: no image changed, the pipelines paused for it resumed, `details` names them.',
           type: 'object',
           properties: {
             success: { type: 'boolean', const: false },

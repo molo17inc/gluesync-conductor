@@ -43,6 +43,9 @@ export class GluesyncSDKClient {
 
   private _renewal: Promise<string | null> | null = null;
 
+  // Called on every handshake with CoreHub, the first and each reconnection
+  private readonly _connectedListeners = new Set<() => void>();
+
   // How long a renewal waits after closing the old connection: CoreHub removes
   // a module by tag, address and port when its socket closes, so a close it
   // handles after the new handshake would drop the new connection
@@ -122,6 +125,19 @@ export class GluesyncSDKClient {
    */
   public get client(): GluesyncClient | null {
     return this._client;
+  }
+
+  /**
+   * Calls the listener on every handshake with CoreHub: the first one and
+   * each one after CoreHub came back (a restart, an update). A listener that
+   * throws is logged and does not stop the others. Returns the function that
+   * removes it.
+   */
+  public onConnected(listener: () => void): () => void {
+    this._connectedListeners.add(listener);
+    return () => {
+      this._connectedListeners.delete(listener);
+    };
   }
 
   /**
@@ -591,6 +607,13 @@ export class GluesyncSDKClient {
     this._token = token;
     this._isInitialized = true;
     this._log('info', 'Connected to CoreHub successfully! Token received.');
+    this._connectedListeners.forEach(listener => {
+      try {
+        listener();
+      } catch (error) {
+        this._log('error', `A CoreHub connection listener failed: ${error}`);
+      }
+    });
   };
 
   /**

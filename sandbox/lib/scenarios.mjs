@@ -26,6 +26,8 @@
 //   logUpload     the log-upload-voucher profile: steps recorded in it.logUpload (see logUpload.mjs)
 //   pipelines     the pipelines-* profiles: evidence recorded in it.pipelines (see pipelineMaintenance.mjs)
 //   courierInbound  the courier-inbound profile: steps recorded in it.courier (see courierInbound.mjs)
+//   imagePrune    the image-prune-scope profile: evidence recorded in it.imagePrune (see imagePrune.mjs)
+//   cpuWithoutAvx2  the cpu-without-avx2 profile: evidence recorded in it.cpu (see cpuWithoutAvx2.mjs)
 //   faultActive   (on the profile, not the plan) (ctx, it) => boolean | Promise<boolean>: true while the
 //                 profile's Docker fault is in effect. The driver waits for it to end before it judges
 //                 a round, so rounds that fail inside the fault do not count as "no progress"
@@ -45,9 +47,12 @@ import { composeProblem } from './composeSampler.mjs';
 import { releaseDiskFault, startDiskFault } from './diskFault.mjs';
 import { DR_REFUSED_TEXT, enableDrByHand, guardOnSingleServices, guidedSetup } from './disasterRecovery.mjs';
 import { courierInbound } from './courierInbound.mjs';
+import { recordPrune, seedBystanders } from './imagePrune.mjs';
+import { fakeCpuWithoutAvx2, restoreCpu } from './cpuWithoutAvx2.mjs';
 import { logUploadWithVoucher } from './logUpload.mjs';
 import {
   collectPipelines,
+  silenceNewCoreHub,
   DRAIN_REFUSED_TEXT,
   ENTER_REFUSED_TEXT,
   UNREACHABLE_REFUSED_TEXT,
@@ -62,7 +67,7 @@ import {
 } from './pipelineMaintenance.mjs';
 import { backofficeAdmin, kitCompose } from './setup.mjs';
 import { callConductor, containers, corehub, dockerProxy, health, waitConductor } from './stack.mjs';
-import { docker, now, sleep, waitFor } from './util.mjs';
+import { docker, dockerBin, now, run, sleep, waitFor } from './util.mjs';
 
 const ALL = Object.keys(SERVICES);
 const except = (...keep) => ALL.filter(s => !keep.includes(s));
@@ -130,6 +135,31 @@ const stopProxyAfterRecreate = async (ctx, it) => {
 };
 
 const containerOf = async service => (await containers()).find(c => c.service === service && c.state === 'running');
+
+// A hand edit of the kit compose file. Two things made the conductor restore its last-good copy
+// over the edit:
+// - it reads and rewrites the file all the time, so it could read it half-written: it is frozen
+//   meanwhile;
+// - on Docker Desktop for Mac, a write from the host can stay invisible past the old file size to
+//   the containers (the conductor saw a longer file cut at its old length): the file is written
+//   from inside the sandbox daemon, in place (`cat >` keeps the inode its single-file mount holds).
+const editComposeByHand = async (ctx, it, edit) => {
+  const file = path.join(env.kitDir, 'docker-compose.yml');
+  const conductor = await containerOf('gluesync-conductor');
+  const paused = conductor ? (await docker(['pause', conductor.id])).code === 0 : false;
+  if (!paused) it.notes.push('could not pause the conductor for the compose edit: it may read the file half-written');
+  ctx.sampler?.pause();
+  try {
+    const written = await run(dockerBin(), ['exec', '-i', env.dindName, 'sh', '-c', 'cat > "$1"', 'sh', file], {
+      input: edit(fs.readFileSync(file, 'utf8')),
+      timeoutMs: 30000,
+    });
+    if (written.code !== 0) throw new Error(`compose edit failed in the sandbox daemon: ${written.err || written.out}`);
+  } finally {
+    ctx.sampler?.resume();
+    if (paused) await docker(['unpause', conductor.id]);
+  }
+};
 
 // Disk-fault sizes. The kit's conductor runs with CONDUCTOR_UPDATE_MIN_FREE_BYTES=65536 and
 // CONDUCTOR_WRITE_RESERVE_BYTES=4096, so a 256 KiB tmpfs is a meaningful "disk".
@@ -577,24 +607,36 @@ export const PROFILES = [
   },
   {
     name: 'compose-customization',
-    description: 'A customer edit (env var, label with $$, a comment) is added before the update and must survive it.',
-    plan: () => ({ expect: 'updated', customization: true }),
+    description:
+      'A customer edit (env var, label with $$, a comment) is added before the update and must survive it. The conductor and grafana also get a bare `- CUSTOMER_PASSTHROUGH` (takes the host value) and `CUSTOMER_VERSION=1.10`, and grafana a `depends_on`: the new conductor\'s startup adoption removes it, which rewrites every service through mergeServices, and both entries must come out as written (not dropped, not 1.1).',
+    // The new conductor's startup adoption recreates grafana, so the next click can meet its 409
+    // "finishing its startup checks": the user clicks again.
+    plan: () => ({ expect: 'updated', customization: true, minRounds: 6, expectedDrift: [{ service: 'grafana', key: 'depends_on' }] }),
     before: async (ctx, it) => {
-      const file = path.join(env.kitDir, 'docker-compose.yml');
-      const text = fs.readFileSync(file, 'utf8');
       const marker = /(\n {2}grafana:\n)/;
-      if (!marker.test(text)) {
+      if (!marker.test(fs.readFileSync(path.join(env.kitDir, 'docker-compose.yml'), 'utf8'))) {
         it.notes.push('could not find grafana block to customise');
         return;
       }
       // Replacer functions: in a replacement string "$$" would collapse to "$".
-      const edited = text
-        .replace(marker, m => `${m}    # customer note: keep the CUSTOMER_SETTING below\n`)
-        .replace(/(\n {2}grafana:\n(?:.*\n)*? {4}environment:\n)/, m => `${m}      - CUSTOMER_SETTING=keep-me\n`)
-        .replace(/(\n {2}grafana:\n(?:.*\n)*? {4}labels:\n)/, m => `${m}      - customer.note=costs $$5 per month\n`);
-      fs.writeFileSync(file, edited);
-      const r = await kitCompose(['up', '-d', 'grafana']);
-      it.notes.push(`customised grafana in compose (up exit ${r.code})`);
+      const verbatim = '      - CUSTOMER_PASSTHROUGH\n      - CUSTOMER_VERSION=1.10\n';
+      // The kit lives on between iterations: the edit of the previous one goes first, so each line
+      // is there once (a name written twice is merged into one, which reads as a change)
+      const previous = [
+        /^ {4}# customer note: keep the CUSTOMER_SETTING below\n(?: {4}depends_on:\n {6}- gluesync-core-hub\n)?/gm,
+        /^ {6}- (?:CUSTOMER_SETTING=keep-me|CUSTOMER_PASSTHROUGH|CUSTOMER_VERSION=1\.10|customer\.note=costs \$\$5 per month)\n/gm,
+      ];
+      await editComposeByHand(ctx, it, original =>
+        previous
+          .reduce((text, re) => text.replace(re, ''), original)
+          .replace(marker, m => `${m}    # customer note: keep the CUSTOMER_SETTING below\n    depends_on:\n      - gluesync-core-hub\n`)
+          .replace(/(\n {2}grafana:\n(?:.*\n)*? {4}environment:\n)/, m => `${m}      - CUSTOMER_SETTING=keep-me\n${verbatim}`)
+          .replace(/(\n {2}grafana:\n(?:.*\n)*? {4}labels:\n)/, m => `${m}      - customer.note=costs $$5 per month\n`)
+          .replace(/(\n {2}gluesync-conductor:\n(?:.*\n)*? {4}environment:\n)/, m => `${m}${verbatim}`),
+      );
+      // --no-deps: grafana's new depends_on must not bring Core Hub up again
+      const r = await kitCompose(['up', '-d', '--no-deps', 'grafana']);
+      it.notes.push(`customised grafana and the conductor in compose (grafana up exit ${r.code})`);
     },
   },
   {
@@ -767,12 +809,37 @@ export const PROFILES = [
     after: collectPipelines,
   },
   {
+    name: 'pipelines-corehub-back-late',
+    description:
+      "GS-1567: the new Core Hub starts but neither its pipeline API nor its module WebSocket answers for longer than the update keeps trying to resume (UPDATE_MAINTENANCE_RESUME_TIMEOUT_SECONDS=20 in the kit), so the update replies with the running pipelines still in maintenance mode. Once Core Hub answers again, the conductor's new handshake must resume them, with no restart and no new click, and the paused-pipelines file must be cleared.",
+    plan: () => ({ expect: 'updated', pipelines: true }),
+    before: (ctx, it) => seedPipelines(ctx, it, { mode: 'late' }),
+    during: silenceNewCoreHub,
+    after: collectPipelines,
+  },
+  {
     name: 'courier-inbound',
     description:
       'After the update, the kit loses its Courier wiring (the courier entry point in traefik.yml, 8090:8090 on reverse-proxy, the courier labels on Core Hub, and the running containers with them) and the conductor is restarted: its heal must put every piece back, keep the customer traefik.yml byte for byte and certs.yml untouched, back both files up, recreate the proxy and Core Hub exactly once each and log it. A second start must change nothing; with the opt-out label on the proxy a start must change nothing either. The kit is left wired.',
     // Core Hub starts: put back without labels, the heal's recreate, the opt-out setup, the wired kit put back
     plan: () => ({ expect: 'updated', courierInbound: true, extraCoreHubStarts: 4 }),
     after: courierInbound,
+  },
+  {
+    name: 'image-prune-scope',
+    description:
+      'Two images no container uses are added to the sandbox daemon before the update: one of an unrelated repository and one of a molo17 repository the kit does not run, with an old version tag. The update\'s image prune must keep both (it used to remove every unused image on the host) and still remove the grafana image the kit ran before the update.',
+    plan: () => ({ expect: 'updated', imagePrune: true }),
+    before: seedBystanders,
+    after: recordPrune,
+  },
+  {
+    name: 'cpu-without-avx2',
+    description:
+      'The conductor runs on a CPU without x86-64-v3 (no AVX2): a fake /proc/cpuinfo is bind-mounted on it before the update, so the conductor that its self-update starts runs the startup CPU check on an old CPU. The sandbox registry has no -debian tag: Core Hub and Chronos must keep their plain tag, the conductor must log that the -debian tag does not exist, and the update must converge.',
+    plan: () => ({ expect: 'updated', cpuWithoutAvx2: true, expectedDrift: [{ service: 'gluesync-conductor', key: 'volumes' }] }),
+    before: fakeCpuWithoutAvx2,
+    after: restoreCpu,
   },
   {
     name: 'conductor-bad-release',

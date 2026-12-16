@@ -31,9 +31,39 @@ const envSeconds = (name: string, fallbackSeconds: number): number => {
   return (Number.isFinite(raw) && raw > 0 ? raw : fallbackSeconds) * 1000;
 };
 
+// The shortest drain a request may ask for (drainTimeoutSeconds)
+export const MIN_REQUEST_DRAIN_TIMEOUT_SECONDS = 30;
+
+/**
+ * The drain timeout of one update, in ms: the one the request asked for
+ * (drainTimeoutSeconds) when it is shorter than
+ * UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS (default 300), else that setting.
+ * A request can shorten the pause to fit its budget, never lengthen it.
+ */
+export const drainTimeoutForRequest = (requestSeconds?: number): number => {
+  const configuredMs = envSeconds(
+    'UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS',
+    DEFAULT_DRAIN_TIMEOUT_SECONDS,
+  );
+  return requestSeconds !== undefined &&
+    Number.isFinite(requestSeconds) &&
+    requestSeconds >= MIN_REQUEST_DRAIN_TIMEOUT_SECONDS
+    ? Math.min(requestSeconds * 1000, configuredMs)
+    : configuredMs;
+};
+
 /** UPDATE_PIPELINE_MAINTENANCE=false turns the whole thing off. */
 export const isPipelineMaintenanceEnabled = (): boolean =>
   process.env.UPDATE_PIPELINE_MAINTENANCE?.trim().toLowerCase() !== 'false';
+
+/**
+ * Whether an update drains the pipelines before Core Hub's image changes.
+ * Never on the standby site of a disaster-recovery pair (`standbyUpdate`): its
+ * Core Hub runs no pipeline and serves no REST API, so the drain could only
+ * wait for an answer that never comes and refuse the update.
+ */
+export const drainsPipelinesFor = (standbyUpdate: boolean): boolean =>
+  !standbyUpdate && isPipelineMaintenanceEnabled();
 
 const realClock: MaintenanceClock = {
   now: () => Date.now(),
@@ -181,8 +211,8 @@ const createPipelineMaintenance = (
     );
     const left = outcome.notResumed.map(n => n.id);
 
-    // What is still in maintenance stays on disk: the next start of the
-    // Conductor (or the next update) tries again
+    // What is still in maintenance stays on disk: pipelineResumeWatcher tries
+    // again as soon as Core Hub answers (or the next update does)
     try {
       if (left.length > 0) {
         await store.write({
@@ -208,7 +238,7 @@ const createPipelineMaintenance = (
     if (left.length > 0) {
       logger.error(
         { notResumed: outcome.notResumed },
-        '[pipeline-maintenance] pipelines still in maintenance mode, retried at the next Conductor start',
+        '[pipeline-maintenance] pipelines still in maintenance mode, resumed as soon as Core Hub answers again',
       );
     }
     return outcome;
@@ -344,7 +374,7 @@ const createPipelineMaintenance = (
       outcome.resumed.length > 0 ? ` Resumed: ${list(outcome.resumed)}.` : '';
     const notResumedText =
       outcome.notResumed.length > 0
-        ? ` Still in maintenance mode (the Conductor retries at its next start): ${list(outcome.notResumed.map(n => n.id))}.`
+        ? ` Still in maintenance mode (resumed as soon as Core Hub answers again): ${list(outcome.notResumed.map(n => n.id))}.`
         : '';
     throw new UpdateRefusedByPipelinesError(
       drain.statusCode,

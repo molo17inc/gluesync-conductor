@@ -324,7 +324,7 @@ When an update (`POST /containers {"action": "update"}`) changes Core Hub's imag
 3. The pipelines are resumed as soon as Core Hub passes the stability check of the update (`UPDATE_VERIFY_SECONDS`), without waiting for the modules (Chronos, Grafana, Prometheus, the proxy), which carry no sync. If Core Hub fails and is rolled back, they are resumed on the previous version after the rollback.
    On Windows the Conductor cannot reach a recreated Core Hub until it restarts (Windows NAT keeps the old DNS answer), so it restarts itself once the whole update (stability check, rollback, reply) is done, and the restarted Conductor resumes the pipelines from the file below. The reply says `Resumed once the Conductor has restarted: …`.
 
-The list of paused pipelines is written to `.conductor/update-paused-pipelines.json` next to the compose/stack file before the first pipeline is paused, and removed once all are resumed. A Conductor restarted in the middle of an update resumes them by itself once Core Hub answers (under the same lock as an update). Pipelines that could not be resumed stay in the file and are tried again at the next Conductor start or by the next update.
+The list of paused pipelines is written to `.conductor/update-paused-pipelines.json` next to the compose/stack file before the first pipeline is paused, and removed once all are resumed. Pipelines still in the file are resumed as soon as Core Hub is back, however long that takes: the Conductor tries at its start, every time its module connection makes a new handshake with Core Hub (Core Hub restarted, updated, or reachable again), and when an update ends. Waiting for Core Hub has no deadline: a Core Hub that takes longer than `UPDATE_MAINTENANCE_RESUME_TIMEOUT_SECONDS` to answer after an update (GS-1567) gets its pipelines back at its next handshake instead of keeping them in maintenance mode until someone takes them out by hand. Each attempt waits for the lock of container actions, so it runs after an update or restart in progress, and holds it for at most 30 seconds. While Core Hub is connected but does not take a pipeline out, the Conductor tries again after 10 seconds, doubling, up to 6 attempts (about 5 minutes); then it waits for the next handshake, update or start. A pipeline that is gone is dropped from the file. `UPDATE_MAINTENANCE_RESUME_ON_RECONNECT=false` stops the attempts on handshakes: the pipelines are then tried only at the Conductor's start and when an update ends.
 
 A Conductor self-update and an update of the modules alone do not pause anything. A Core Hub without the pipeline API (before 2.2.9) has nothing to pause: the update goes on as before and the reply says so.
 
@@ -332,8 +332,9 @@ To update a Core Hub that is down (and so cannot pause anything), set `UPDATE_PI
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS` | `300` | How long Core Hub has to answer and the running pipelines to report maintenance mode before the update is refused (503 when Core Hub never answered, 409 when a drain did not finish) |
-| `UPDATE_MAINTENANCE_RESUME_TIMEOUT_SECONDS` | `300` | How long the Conductor keeps trying to resume them (Core Hub restarting, the SDK reconnecting) before it leaves them in the file for later |
+| `UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS` | `300` | How long Core Hub has to answer and the running pipelines to report maintenance mode before the update is refused (503 when Core Hub never answered, 409 when a drain did not finish). An update request can shorten it for itself with `drainTimeoutSeconds` (see below), never lengthen it |
+| `UPDATE_MAINTENANCE_RESUME_TIMEOUT_SECONDS` | `300` | How long the update itself keeps trying to resume them before it replies; what is left is resumed at Core Hub's next handshake (see above), with no deadline |
+| `UPDATE_MAINTENANCE_RESUME_ON_RECONNECT` | `true` | `false` stops resuming the pipelines an update left in maintenance mode at each handshake with Core Hub; they are then tried only at the Conductor's start and when an update ends |
 | `UPDATE_PIPELINE_MAINTENANCE` | `true` | `false` turns the whole behaviour off, for example to update a Core Hub that is down |
 | `COREHUB_KEEPALIVE_INTERVAL_SECONDS` | `300` | How often the Conductor reads Core Hub's `GET /system/conditions` (`/authentication/me` on a Core Hub before 2.3.2, which redirects the path to its web UI) with its module token. The read keeps the session behind the token alive, and a token Core Hub refuses is renewed with a new handshake at once. `0` turns it off |
 
@@ -357,6 +358,31 @@ Core Hub endpoints used (gluesync-kotlin `corehub/src/main/kotlin/com/molo17/glu
 | `GET /pipelines/{id}/entities-status` (`isSyncActive`, `isMigrationActive`) | `PipelinesRoutes.kt`, `EntityStatus` in commons-model |
 | `POST /pipelines/{id}/commands/maintenance/enter` and `/exit` | `SyncCommandRoutes.kt` `maintenanceRoutes`, mounted by `RestRoutes.kt` `commandRoutes` |
 
+## Updates: per-request drain, versions and disaster-recovery pairs
+
+These are for Oneglue's remote site update; a request without the new fields behaves as before.
+
+**Drain per request.** An update request (`POST /containers` with `action: update`) may carry `drainTimeoutSeconds`, an integer of at least 30. It shortens `UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS` for that update and never lengthens it; a lower or missing value keeps the setting.
+
+**Versions in the handshake.** Once the container engine is known, the `/ext-module` handshake also sends `Module-Version` (this Conductor's version: `CONDUCTOR_VERSION`, else its image tag) and `Module-Runtime-Version` (the Docker or Podman engine version). A value that is empty, `unknown` or longer than 64 characters is not sent, and a version that cannot be read never holds back `Module-Environment`. Core Hub 2.3.4 and later report them as `managerVersion` and `runtimeVersion`.
+
+**Standby update of a DR pair.** An update that includes Core Hub or Chronos on a host with `GS_DR_ENABLED` is refused with **409**, as before, unless the request carries `pairRunId` (1 to 128 characters) **and** this host's Core Hub reports `STANDBY` on the open `GET /health` of its DR control port (`GS_DR_CONTROL_PORT`, HTTPS first, then HTTP). Such an update does not drain pipelines: a standby runs none and serves no REST API. Without the ID, on the active site, or when the role cannot be read, the update is refused as before, with the reason in front of `details`.
+
+**Requests the active Core Hub relays.** A standby's Core Hub serves no API, so Oneglue reaches this Conductor through the active Core Hub of the pair (gluesync-kotlin `DrPeerModuleRelay`). The active node checks the user, then forwards without the user's credentials, signed in `X-GS-DR-Auth` with the shared secret of the pair (the Core Hub DrHmac format over the method, the path with its query, and the SHA-256 of the body; 60 s replay window) and naming the user in `X-GS-DR-Relay-User` and `X-GS-DR-Relay-Role`. Conductor accepts such a request in place of the user check only on `GET /containers`, `/health`, `/version`, `/services/{id}/version[/{channel}]` and `POST /containers` with `action: update`, and runs it as `EXTERNAL_MODULE`:
+
+- another endpoint: **403**; a POST whose action is not `update`: **403**;
+- a bad, replayed or out-of-window signature: **401**, unsigned;
+- a body over 64 KiB: **413**, refused while it is read, before the signature is checked;
+- every answer to a verified request, refusals included, carries `X-GS-DR-Auth`, signed as this site's node id.
+
+The secret and the node id come from `GS_DR_SHARED_SECRET` and `GS_DR_NODE_ID` in Conductor's environment when set. Otherwise Conductor reads them from this site's `gluesync-dr.env`, the 0600 file its DR setup writes for Core Hub, at each relayed request, so a pair set up by Conductor needs no change to Conductor's service and a disable turns the path off at once. With no secret, the `X-GS-DR-Auth` header is ignored and the user check applies. The secret is never logged or returned.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GS_DR_SHARED_SECRET` | from `gluesync-dr.env` | The shared secret of the pair, to verify relayed requests and sign their answers. Set it only for a pair not set up by Conductor |
+| `GS_DR_NODE_ID` | from `gluesync-dr.env`, else `peer-module` | The node id this Conductor signs its answers with; a request signed with it is refused |
+| `GS_DR_CONTROL_PORT` | `1719` | The DR control port of this host's Core Hub, read for its role before a standby update |
+
 ## Updates: release channels and the downgrade guard
 
 An update never moves a service to an older version than the one it runs unless
@@ -367,6 +393,45 @@ holds back Core Hub and every other agent, each with an `ERROR` item naming
 the refused service, so read the items, not only `success`. In dev mode each
 component can follow its own release channel. Details, and how versions are
 ordered: [docs/release-channels.md](packages/gluesync-conductor/docs/release-channels.md).
+
+## Updates: image clean-up
+
+After an update on Docker Compose (and Podman, Windows), Conductor removes the
+older images of the stack it manages, and only those. An image is removed when:
+
+- every name it has is in a repository that a service of the compose file uses
+  (`molo17/gluesync-*`, the kit's `molo17/traefik`, `molo17/prometheus`,
+  `molo17/grafana`, `molo17/portainer`, or whatever else the compose file
+  names);
+- no container uses it, running or stopped;
+- a container of a compose service of Conductor's own compose project ran it
+  before the update, whatever its tag (`latest`, `develop`) and even with no
+  name left (an image whose tag the update pulled again keeps neither tag nor
+  digest on Docker's containerd image store); or each of its tags is older than
+  a tag a container of that repository runs (`2.3.3.0` before `2.3.3.1`; a
+  leading `v`, `v3.6.0` before `v3.7.20`, is read too), and an image with no
+  tag left belongs to a repository a container runs.
+
+Older images of a repository that no container runs any more (one the compose
+file stopped naming, or a service that was removed) are kept.
+
+Images of any other repository on the host are never touched, nor an image
+that also carries a name outside the stack, nor an image the stack did not run
+whose tag cannot be ordered (`latest`, `lts`). Removal is never forced: each
+tag is untagged in turn, and an image that a container took meanwhile stays.
+The update reply carries `pruneResult`
+(`Pruned N images, and reclaimed X MB disk space successfully`, the space
+Docker reports as not shared with another image) or `pruneError`; a failed
+clean-up never fails the update. Swarm prunes nothing (the Docker API
+only reaches the manager).
+
+Before this change (Conductor 0.14.8, and the 0.14.9 alphas built before it)
+the clean-up was `docker image prune -a`: every image no container used was
+deleted, Gluesync's or not.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `UPDATE_IMAGE_PRUNE` | `stack` | `stack`: the clean-up above. `all`: every unused image on the host, as before this change. `off`: no clean-up. Any other value is read as `stack`, with a warning in the log |
 
 ## Docker Labels
 
@@ -504,6 +569,10 @@ yarn test
 # Build for production
 yarn build
 ```
+
+## Contributing
+
+How code is written here, what a review checks, the quality gates and the release steps are in [AGENTS.md](./AGENTS.md).
 
 ## License
 

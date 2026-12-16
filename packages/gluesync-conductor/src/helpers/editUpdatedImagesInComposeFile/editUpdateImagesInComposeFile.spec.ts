@@ -24,13 +24,11 @@ const load = () => {
         __dirname,
         '../applyCpuCompatibilityToImage/applyCpuCompatibilityToImage',
       )]: {
-        // Stands for "this host needs -debian and the image exists"
-        cpuCompatibleChronosUpdateImage: async (
-          image: string,
-          isWindows: boolean,
-        ) => {
+        // Stands for "this host needs -debian and the image exists", for
+        // Core Hub and Chronos as the real one
+        cpuCompatibleUpdateImage: async (image: string, isWindows: boolean) => {
           cpuCalls.push([image, isWindows]);
-          return image.includes('gluesync-chronos') &&
+          return /gluesync-(chronos|core-hub):/.test(image) &&
             !image.endsWith('-debian')
             ? `${image}-debian`
             : image;
@@ -78,7 +76,7 @@ describe('editUpdateImagesInComposeFile', () => {
     assert.deepEqual(written, [{ services: { grafana } }]);
   });
 
-  describe('CPU compatibility of Chronos', () => {
+  describe('CPU compatibility of Core Hub and Chronos', () => {
     const versions = {
       agentVersion: null,
       modules: [{ id: 'gluesync-chronos', version: '0.3.2' }],
@@ -107,6 +105,36 @@ describe('editUpdateImagesInComposeFile', () => {
             'gluesync-chronos': {
               image: 'molo17/gluesync-chronos:0.3.2-debian',
               labels,
+            },
+          },
+        },
+      ]);
+    });
+
+    it('asks for the -debian variant of the new Core Hub too', async () => {
+      const { edit, written, cpuCalls } = load();
+      const coreHubLabels = ['com.molo17.conductor.type=core-hub'];
+
+      await edit(
+        ['gluesync-core-hub'],
+        {
+          services: {
+            'gluesync-core-hub': {
+              image: 'molo17/gluesync-core-hub:2.3.1',
+              labels: coreHubLabels,
+            },
+          },
+        },
+        { agentVersion: '2.3.2', modules: [] },
+      );
+
+      assert.deepEqual(cpuCalls, [['molo17/gluesync-core-hub:2.3.2', false]]);
+      assert.deepEqual(written, [
+        {
+          services: {
+            'gluesync-core-hub': {
+              image: 'molo17/gluesync-core-hub:2.3.2-debian',
+              labels: coreHubLabels,
             },
           },
         },

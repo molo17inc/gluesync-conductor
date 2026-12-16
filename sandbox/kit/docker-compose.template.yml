@@ -121,6 +121,9 @@ services:
       # The pipelines-drain-timeout profile drains one pipeline for 15 s: the default (300 s) is
       # scaled down so that is a timeout.
       - UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS=8
+      # The pipelines-corehub-back-late profile keeps the new Core Hub silent until the update has
+      # given up resuming: the default (300 s) is scaled down.
+      - UPDATE_MAINTENANCE_RESUME_TIMEOUT_SECONDS=20
       # The pipelines-module-token-keepalive profile waits for the keepalive to find an expired
       # module token: the default (300 s) is scaled down.
       - COREHUB_KEEPALIVE_INTERVAL_SECONDS=15

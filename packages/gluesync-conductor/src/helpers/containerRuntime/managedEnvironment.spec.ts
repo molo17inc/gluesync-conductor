@@ -7,6 +7,7 @@ import { resetContainerEngineCache } from './containerEngine';
 import {
   getManagedEnvironment,
   managedEnvironmentHeaders,
+  moduleVersionHeaders,
   reportManagedEnvironment,
   toManagedEnvironment,
 } from './managedEnvironment';
@@ -156,12 +157,58 @@ const headerTarget = () => {
   };
 };
 
+describe('moduleVersionHeaders', () => {
+  it('sends Module-Version and Module-Runtime-Version when known', () => {
+    assert.deepEqual(
+      moduleVersionHeaders({ version: ' 0.14.8 ', runtimeVersion: '29.0.1' }),
+      { 'Module-Version': '0.14.8', 'Module-Runtime-Version': '29.0.1' },
+    );
+  });
+
+  it('leaves out an empty, unknown or over-long value', () => {
+    assert.deepEqual(
+      moduleVersionHeaders({ version: 'unknown', runtimeVersion: '' }),
+      {},
+    );
+    assert.deepEqual(moduleVersionHeaders({ version: '9'.repeat(65) }), {});
+    assert.deepEqual(moduleVersionHeaders({}), {});
+  });
+});
+
 describe('reportManagedEnvironment', () => {
+  it('sends the Conductor version with the environment', async () => {
+    const target = headerTarget();
+    await reportManagedEnvironment(
+      target,
+      () => fakeDocker({ podman: true }),
+      1500,
+      async () => '0.14.8',
+    );
+    assert.deepEqual(target.headers(), {
+      'Module-Environment': 'conductor-podman',
+      'Module-Version': '0.14.8',
+      'Module-Runtime-Version': '5.8.2',
+    });
+  });
+
+  it('still sends the environment when the version cannot be read', async () => {
+    const target = headerTarget();
+    await reportManagedEnvironment(
+      target,
+      () => fakeDocker({ podman: true }),
+      1500,
+      () => Promise.reject(new Error('no tag')),
+    );
+    assert.equal(target.headers()['Module-Environment'], 'conductor-podman');
+    assert.equal(target.headers()['Module-Version'], undefined);
+  });
+
   it('sends Module-Environment once the engine has answered', async () => {
     const target = headerTarget();
     await reportManagedEnvironment(target, () => fakeDocker({ podman: true }));
     assert.deepEqual(target.headers(), {
       'Module-Environment': 'conductor-podman',
+      'Module-Runtime-Version': '5.8.2',
     });
   });
 
@@ -194,6 +241,7 @@ describe('reportManagedEnvironment', () => {
     });
     assert.deepEqual(target.headers(), {
       'Module-Environment': 'conductor-docker',
+      'Module-Runtime-Version': '29.0.1',
     });
   });
 

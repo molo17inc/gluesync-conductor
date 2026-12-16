@@ -26,8 +26,8 @@ export type NotResumed = Readonly<{ id: string; error: string }>;
 
 export type ResumeOutcome = Readonly<{
   resumed: ReadonlyArray<string>;
-  // Still in maintenance mode: kept on disk, tried again at the next start of
-  // the Conductor or by the next update
+  // Still in maintenance mode: kept on disk, tried again as soon as Core Hub
+  // answers (pipelineResumeWatcher) or by the next update
   notResumed: ReadonlyArray<NotResumed>;
 }>;
 

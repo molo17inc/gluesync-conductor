@@ -6,6 +6,7 @@
 // Each hook records `it.dr.steps`: one { id, ok, detail, severity? } per expectation, turned into
 // checks by drChecks (checks.mjs).
 
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
@@ -326,6 +327,45 @@ const firstSiteGuards = async (ctx, it, pairing) => {
   step(it, 'dr.pairing-code-again', shown.status === 200 && !!shownPairing && stable(shownPairing) === stable(pairing), `HTTP ${shown.status}, same content as the first answer: ${!!shownPairing && stable(shownPairing) === stable(pairing)}`);
 };
 
+// Requests the active Core Hub of a pair relays (gluesync-kotlin DrPeerModuleRelay), signed the Core Hub
+// DrHmac way with the secret the setup wrote. The conductor gets no GS_DR_* variable: it must read the
+// secret from gluesync-dr.env itself. Signed as the peer, answered as this site.
+const RELAY_SIGNER = PEER.nodeId;
+const signRelay = (secret, method, p, body = '') => {
+  const ts = String(Math.floor(Date.now() / 1000));
+  const nonce = randomBytes(16).toString('hex');
+  const sha = createHash('sha256').update(body).digest('hex');
+  const canonical = ['request', ts, RELAY_SIGNER, nonce, method, p, sha].join('\n');
+  return `${ts}.${RELAY_SIGNER}.${nonce}.${createHmac('sha256', secret).update(canonical).digest('hex')}`;
+};
+const relayed = (it, label, p, header) => callConductor(it, label, 'GET', p, { headers: { 'x-gs-dr-auth': header, 'x-gs-dr-relay-user': 'sbx-user', 'x-gs-dr-relay-role': 'MANAGER' } });
+
+// While the first site is set up: a signed read is answered and signed as this site, a replay and an
+// endpoint outside the relay list are refused.
+const relayWhileSetUp = async (it) => {
+  const secret = readEnvFile()?.GS_DR_SHARED_SECRET;
+  if (!secret) {
+    step(it, 'dr.relay-read-signed', false, `no shared secret in ${DR_ENV_FILE} to sign with`);
+    return;
+  }
+  const header = signRelay(secret, 'GET', '/containers');
+  const read = await relayed(it, 'dr: relayed read', '/containers', header);
+  const answerSigner = String(read.headers?.['x-gs-dr-auth'] ?? '').split('.')[1];
+  step(it, 'dr.relay-read-signed', read.status === 200 && answerSigner === FIRST.nodeId, `signed GET /containers with no user token -> HTTP ${read.status}, answer signed as ${answerSigner || 'nobody'} (expected ${FIRST.nodeId})`);
+  const replay = await relayed(it, 'dr: relayed read replayed', '/containers', header);
+  step(it, 'dr.relay-replay-refused', replay.status === 401, `the same header again -> HTTP ${replay.status}`);
+  const other = await relayed(it, 'dr: relayed read outside the list', '/disaster-recovery/setup', signRelay(secret, 'GET', '/disaster-recovery/setup'));
+  step(it, 'dr.relay-other-endpoint-refused', other.status === 403, `signed GET /disaster-recovery/setup -> HTTP ${other.status}`);
+  return secret;
+};
+
+// Once disabled the env file is gone: the same kind of request goes through the user check again.
+const relayAfterDisable = async (it, secret) => {
+  if (!secret) return;
+  const res = await relayed(it, 'dr: relayed read after disable', '/containers', signRelay(secret, 'GET', '/containers'));
+  step(it, 'dr.relay-off-after-disable', res.status === 401 && !res.headers?.['x-gs-dr-auth'], `signed GET /containers with ${DR_ENV_FILE} removed -> HTTP ${res.status}`);
+};
+
 const disableFirstSite = async (ctx, it, original) => {
   const off = await change(ctx, it, 'dr: disable (first site)', '/disaster-recovery/disable', { confirm: true }, 'disable');
   changeStep(it, 'dr.disable-accepted', off);
@@ -381,7 +421,9 @@ export const guidedSetup = async (ctx, it) => {
   if (!first) return;
   await firstSiteState(ctx, it, dr);
   await firstSiteGuards(ctx, it, first.pairing);
+  const relaySecret = await relayWhileSetUp(it);
   await disableFirstSite(ctx, it, original);
+  await relayAfterDisable(it, relaySecret);
 
   // ---- second site
   await joinSecondSite(ctx, it, dr, original, first.accepted);

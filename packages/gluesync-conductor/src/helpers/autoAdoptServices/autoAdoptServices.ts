@@ -1,5 +1,4 @@
 import {
-  composeServiceFieldConfig,
   LabelPrefix,
   RawComposeFile,
   RawComposeService,
@@ -10,7 +9,7 @@ import fetchAllServicesInCompose from '../fetchAllServicesInCompose/fetchAllServ
 import { THIRD_PARTY_SERVICES } from '../fetchAllServicesInCompose/fetchAllServicesInCompose.model';
 import parseImage from '../parseImage/parseImage';
 import { inferTypeFromAgentsJson } from '../inferServiceType/inferServiceType';
-import extractKeyValue from '../composeFile/extractKeyValue/extractKeyValue';
+import { toEntryList } from '../composeFile/composeEntries/composeEntries';
 import removeDependsOnFromServices from '../removeDependsOnFromServices/removeDependsOnFromServices';
 import addGluesyncHostToAgents from '../addGluesyncHostToAgents/addGluesyncHostToAgents';
 import addNetworkToServices from '../addNetworkToServices/addNetworkToServices';
@@ -23,7 +22,9 @@ import removeContainerNameFromServices from '../removeContainerNameFromServices/
 import addGluesyncHostToChronos from '../addGluesyncHostToChronos/addGluesyncHostToChronos';
 import applyCoreHubProductionTweaks from '../applyCoreHubProductionTweaks/applyCoreHubProductionTweaks';
 import addEnvToGrafana from '../addEnvToGrafana/addEnvToGrafana';
-import applyCpuCompatibilityToImage from '../applyCpuCompatibilityToImage/applyCpuCompatibilityToImage';
+import applyCpuCompatibilityToImage, {
+  lookupOncePerImage,
+} from '../applyCpuCompatibilityToImage/applyCpuCompatibilityToImage';
 import addPortToCoreHub from '../addPortToCoreHub/addPortToCoreHub';
 import addStackMountToCoreHub from '../addStackMountToCoreHub/addStackMountToCoreHub';
 import healTraefikConf, {
@@ -365,15 +366,8 @@ const adoptManagedService = (
     ctx,
   );
 
-  // Normalize environment
-  const normalizedEnv = extractKeyValue(
-    composeServiceFieldConfig.environment.separator,
-    platformAdjustedService.environment,
-  );
-
-  const envArray = Object.entries(normalizedEnv).map(
-    ([key, value]) => `${key}=${value}`,
-  );
+  // List form, each entry as written
+  const envArray = toEntryList(platformAdjustedService.environment);
 
   return {
     id,
@@ -469,6 +463,8 @@ const autoAdoptServices = async (): Promise<{
   unmatchedIds: readonly string[];
 }> => {
   try {
+    // The CPU rules run twice below: each `-debian` lookup once
+    const lookupImage = lookupOncePerImage();
     const { composeJson, chronosUpdatedIds } = healChronosRouters(
       await readComposeFile({ raw: true }),
     );
@@ -575,6 +571,7 @@ const autoAdoptServices = async (): Promise<{
       coreHubTweakedServices,
       adjustedIds,
       isWindows,
+      lookupImage,
     );
 
     // Add network to ALL services present in compose (except conductor)
@@ -733,6 +730,7 @@ const autoAdoptServices = async (): Promise<{
       mergedServices,
       allServiceIds,
       isWindows,
+      lookupImage,
     );
 
     const { services: portAddedServices, updatedIds: portAddedIds } =

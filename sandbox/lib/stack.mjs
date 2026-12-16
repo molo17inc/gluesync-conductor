@@ -15,8 +15,8 @@ const corehubUrl = p => `https://127.0.0.1:${env.ports.corehub}${p}`;
 // Every conductor call made by the runner goes through here so the report has a
 // full API transcript per iteration. `via: 'proxy'` sends it through the kit's
 // reverse proxy instead of the conductor's published port.
-export const callConductor = async (ctx, label, method, p, { token, cookie, body, timeoutMs = 30000, via } = {}) => {
-  const headers = {};
+export const callConductor = async (ctx, label, method, p, { token, cookie, body, timeoutMs = 30000, via, headers: extraHeaders = {} } = {}) => {
+  const headers = { ...extraHeaders };
   if (token) headers.authorization = `Bearer ${token}`;
   if (cookie) headers.cookie = cookie;
   const started = now();

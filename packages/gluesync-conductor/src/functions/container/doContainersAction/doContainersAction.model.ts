@@ -29,6 +29,12 @@ export type DoContainersActionBody = Readonly<{
   // Services that may move to an older version than the one they run (a
   // channel whose catalog row is behind). Without it a downgrade is refused.
   allowDowngrade?: ReadonlyArray<string>;
+  // Update only: shortens the drain of the pipelines before Core Hub's image
+  // changes (never past UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS)
+  drainTimeoutSeconds?: number;
+  // Update only: a step of a disaster-recovery pair update cycle. Core Hub and
+  // Chronos are then updated on a host whose Core Hub reports STANDBY.
+  pairRunId?: string;
 }>;
 
 export type DoContainersActionResponse =

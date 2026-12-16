@@ -9,6 +9,8 @@ import { drChecks } from './disasterRecovery.mjs';
 import { logUploadChecks } from './logUpload.mjs';
 import { pipelineChecks } from './pipelineMaintenance.mjs';
 import { courierChecks } from './courierInbound.mjs';
+import { imagePruneChecks } from './imagePrune.mjs';
+import { cpuChecks } from './cpuWithoutAvx2.mjs';
 
 // severity is what a failure means; it defaults to 'fail'.
 const result = (area, id, ok, detail, severity, evidence) => ({
@@ -74,8 +76,21 @@ const composeDrift = (pre, post, preServices, services) => {
 const customizationChecks = post => {
   const keep = ['CUSTOMER_SETTING=keep-me', 'customer.note=costs $$5 per month'];
   const missing = keep.filter(k => !post.compose.text.includes(k));
+  // In the conductor and in grafana, each exactly as written (a bare name, and 1.10 not 1.1)
+  const verbatim = [/^\s+- CUSTOMER_PASSTHROUGH\s*$/gm, /^\s+- CUSTOMER_VERSION=1\.10\s*$/gm];
+  const altered = verbatim
+    .map(re => [re.source, (post.compose.text.match(re) || []).length])
+    .filter(([, count]) => count !== 2);
   return [
     result('compose', 'compose.customer-edits-kept', missing.length === 0, missing.length ? `customer edits lost: ${missing.join(', ')}` : 'customer env var and label kept'),
+    result(
+      'compose',
+      'compose.customer-env-verbatim',
+      altered.length === 0,
+      altered.length
+        ? `env entries not kept as written in the conductor and grafana: ${altered.map(([re, n]) => `${re} found ${n}/2`).join('; ')}`
+        : 'bare CUSTOMER_PASSTHROUGH and CUSTOMER_VERSION=1.10 kept as written in the conductor and grafana',
+    ),
     result(
       'compose',
       'compose.customer-comment-kept',
@@ -797,6 +812,8 @@ const featureChecks = ({ it, plan, conductorLogs }) => [
   ...(plan.logUpload ? logUploadChecks(it, conductorLogs).map(s => result('logs', s.id, s.ok, s.detail, s.severity)) : []),
   ...(plan.pipelines ? pipelineChecks(it).map(s => result('pipelines', s.id, s.ok, s.detail, s.severity)) : []),
   ...(plan.courierInbound ? courierChecks(it).map(s => result('courier', s.id, s.ok, s.detail, s.severity)) : []),
+  ...(plan.imagePrune ? imagePruneChecks(it).map(s => result('images', s.id, s.ok, s.detail, s.severity)) : []),
+  ...(plan.cpuWithoutAvx2 ? cpuChecks(it, conductorLogs).map(s => result('cpu', s.id, s.ok, s.detail, s.severity)) : []),
 ];
 
 export const runChecks = x => [

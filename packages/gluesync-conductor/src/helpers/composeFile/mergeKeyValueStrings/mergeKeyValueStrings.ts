@@ -1,4 +1,5 @@
 import extractKeyValue from '../extractKeyValue/extractKeyValue';
+import { mergeEntryLists, toEntryList } from '../composeEntries/composeEntries';
 
 import { composeServiceFieldConfig } from '../../../models/composeFile.model';
 import { KeyValueEntry } from '../extractKeyValue/extractKeyValue.model';
@@ -37,6 +38,13 @@ const mergeComposeKeyValueField: MergeComposeKeyValueField = (
 
   if (!separator) {
     throw new Error(`Separator not defined for field "${field}"`);
+  }
+
+  // Each entry stays as written: a bare `KEY` passes the host's value
+  // through, and `1.10` is not the number 1.1
+  if (field === 'environment' || field === 'labels') {
+    const merged = mergeEntryLists([toEntryList(input1), toEntryList(input2)]);
+    return merged.length === 0 ? undefined : merged;
   }
 
   const first = splitEntries(input1);
