@@ -338,14 +338,13 @@ export const stackImageIds = (
     });
 };
 
-/** The post-update prune, as `UPDATE_IMAGE_PRUNE` says. */
+/** The post-update prune, as `UPDATE_IMAGE_PRUNE` (or `mode`) says. */
 export const pruneAfterUpdate = (
   docker: Readonly<PruneDocker>,
   compose: Readonly<RawComposeFile>,
   ranBefore: ReadonlySet<string> = new Set(),
+  mode: ImagePruneMode = getImagePruneMode(),
 ): Promise<PruneOutcome> => {
-  const mode = getImagePruneMode();
-
   if (mode === 'off') {
     getLogger().info(
       `[image-prune] ${IMAGE_PRUNE_ENV}=off: no image is pruned`,

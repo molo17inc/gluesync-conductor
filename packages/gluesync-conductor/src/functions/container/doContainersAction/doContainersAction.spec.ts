@@ -1353,6 +1353,79 @@ describe('doContainersAction update', () => {
     assert.deepEqual(host.remaining(), ['grafana-new']);
   });
 
+  it('logs a Docker error reading its own compose project and still prunes by version', async () => {
+    const host = grafanaHost();
+    const loaded = load({
+      compose: { services: { grafana: { image: 'grafana:1.0' } } },
+    });
+    await run(loaded, { action: 'update', ids: ['grafana'] }, {
+      ...host.docker,
+      getContainer: () => ({
+        inspect: async () => {
+          throw new Error('docker is not answering');
+        },
+      }),
+    } as unknown as PruneDocker);
+
+    assert.ok(
+      loaded.calls.logs.some(
+        line =>
+          line.startsWith('warn:') &&
+          line.includes("could not read the Conductor's own compose project") &&
+          line.includes('docker is not answering'),
+      ),
+    );
+    assert.deepEqual(host.remaining().sort(), ['grafana-1', 'nginx']);
+  });
+
+  it('logs no prune line when no image was a candidate', async () => {
+    const host = fakeImageStore(
+      [
+        { id: 'grafana-1', tags: ['grafana:1.0'] },
+        { id: 'nginx', tags: ['nginx:1.27'] },
+      ],
+      ['grafana-1'],
+    );
+    const loaded = load({
+      compose: { services: { grafana: { image: 'grafana:1.0' } } },
+    });
+    await run(loaded, { action: 'update', ids: ['grafana'] }, host.docker);
+
+    assert.equal(
+      loaded.calls.logs.some(line => line.includes('older stack images')),
+      false,
+    );
+  });
+
+  ['off', 'all'].forEach(mode => {
+    it(`UPDATE_IMAGE_PRUNE=${mode} reads nothing of the stack before the update`, async () => {
+      const host = grafanaHost();
+      const reads: string[] = [];
+      await run(
+        load({
+          env: { UPDATE_IMAGE_PRUNE: mode },
+          compose: { services: { grafana: { image: 'grafana:1.0' } } },
+        }),
+        { action: 'update', ids: ['grafana'] },
+        {
+          ...host.docker,
+          listContainers: async (options: unknown) => {
+            reads.push('listContainers');
+            return host.docker.listContainers(options as never);
+          },
+          getContainer: () => ({
+            inspect: async () => {
+              reads.push('inspect');
+              return { Config: { Labels: {} } };
+            },
+          }),
+        } as unknown as PruneDocker,
+      );
+
+      assert.equal(reads.includes('inspect'), false);
+    });
+  });
+
   it('UPDATE_IMAGE_PRUNE=off prunes nothing', async () => {
     const host = grafanaHost();
     const reply = await run(

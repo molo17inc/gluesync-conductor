@@ -91,10 +91,14 @@ import {
 } from '../../../helpers/conductorRestartAfterUpdate/conductorRestartAfterUpdate';
 import { UpdatePipelinesReport } from './handleUpdate/updateNormalBulk.model';
 import {
+  getImagePruneMode,
   pruneAfterUpdate,
   stackImageIds,
 } from '../../../helpers/pruneStackImages/pruneStackImages';
-import { PruneOutcome } from '../../../helpers/pruneStackImages/pruneStackImages.model';
+import {
+  ImagePruneMode,
+  PruneOutcome,
+} from '../../../helpers/pruneStackImages/pruneStackImages.model';
 import ownComposeProject from '../../../helpers/ownComposeProject/ownComposeProject';
 
 const isWindows = process.env.IS_WINDOWS?.toLowerCase() === 'true' || false;
@@ -310,15 +314,20 @@ const skipPruneOnSwarm = (): PruneOutcome => {
   return {};
 };
 
+// UPDATE_IMAGE_PRUNE, read once per update; undefined on Swarm, which prunes
+// nothing.
+const pruneModeFor = (swarm: boolean): ImagePruneMode | undefined =>
+  swarm ? undefined : getImagePruneMode();
+
 // What the stack runs before anything is pulled: an old image whose tag the
 // update moves may keep no name, or a tag that cannot be ordered, to tell it
-// is the stack's. Nothing on Swarm, which prunes nothing.
+// is the stack's. Read only for the stack prune, the one mode that uses it.
 const stackImagesBeforeUpdate = async (
   docker: Readonly<Docker>,
   composeJson: Readonly<RawComposeFile>,
-  swarm: boolean,
+  pruneMode: ImagePruneMode | undefined,
 ): Promise<ReadonlySet<string>> => {
-  if (swarm) {
+  if (pruneMode !== 'stack') {
     return new Set();
   }
 
@@ -338,11 +347,11 @@ const pruneImagesAfterUpdate = (
   docker: Readonly<Docker>,
   composeJson: Readonly<RawComposeFile>,
   ranBefore: ReadonlySet<string>,
-  swarm: boolean,
+  pruneMode: ImagePruneMode | undefined,
 ): Promise<PruneOutcome> =>
-  swarm
+  pruneMode === undefined
     ? Promise.resolve(skipPruneOnSwarm())
-    : pruneAfterUpdate(docker, composeJson, ranBefore);
+    : pruneAfterUpdate(docker, composeJson, ranBefore, pruneMode);
 
 // If the grafana image carries the new embedded-dashboard tag, its host bind
 // mounts are stripped and the container recreated so the baked-in
@@ -790,10 +799,11 @@ const performUpdate = async (
     requestIds,
   );
 
+  const pruneMode = pruneModeFor(swarm);
   const ranBefore = await stackImagesBeforeUpdate(
     req.server.docker,
     composeJson,
-    swarm,
+    pruneMode,
   );
 
   const bulkIds =
@@ -831,7 +841,7 @@ const performUpdate = async (
     req.server.docker,
     composeJson,
     ranBefore,
-    swarm,
+    pruneMode,
   );
 
   return ok({
