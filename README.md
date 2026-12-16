@@ -392,10 +392,11 @@ file stopped naming, or a service that was removed) are kept.
 Images of any other repository on the host are never touched, nor an image
 that also carries a name outside the stack, nor an image the stack did not run
 whose tag cannot be ordered (`latest`, `lts`). Removal is never forced: each
-tag is untagged in turn, and an image that a container took meanwhile stays. The update reply carries
-`pruneResult` (`Pruned N images, and reclaimed X MB disk space successfully`,
-the space Docker reports as not shared with another image) or `pruneError`; a
-failed clean-up never fails the update. Swarm prunes nothing (the Docker API
+tag is untagged in turn, and an image that a container took meanwhile stays.
+The update reply carries `pruneResult`
+(`Pruned N images, and reclaimed X MB disk space successfully`, the space
+Docker reports as not shared with another image) or `pruneError`; a failed
+clean-up never fails the update. Swarm prunes nothing (the Docker API
 only reaches the manager).
 
 Before this change (Conductor 0.14.8, and the 0.14.9 alphas built before it)

@@ -322,7 +322,14 @@ const stackImagesBeforeUpdate = async (
     return new Set();
   }
 
-  const project = await ownComposeProject(docker).catch(() => undefined);
+  const project = await ownComposeProject(docker).catch((error: unknown) => {
+    logger.warn(
+      { error: errorMessage(error) },
+      "[image-prune] could not read the Conductor's own compose project",
+    );
+
+    return undefined;
+  });
 
   return stackImageIds(docker, composeJson, project);
 };

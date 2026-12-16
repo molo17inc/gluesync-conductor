@@ -240,13 +240,15 @@ const pruneStackImages: PruneStackImages = async (
     const candidates = await findPrunableImages(docker, compose, ranBefore);
     const removed = await removeAll(docker, candidates);
 
-    logger.info(
-      {
-        removed: removed.flatMap(image => image.references),
-        kept: candidates.length - removed.length,
-      },
-      `[image-prune] removed ${removed.length} older stack images`,
-    );
+    if (candidates.length > 0) {
+      logger.info(
+        {
+          removed: removed.flatMap(image => image.references),
+          kept: candidates.length - removed.length,
+        },
+        `[image-prune] removed ${removed.length} older stack images`,
+      );
+    }
 
     if (removed.length === 0 && candidates.length > 0) {
       return {
