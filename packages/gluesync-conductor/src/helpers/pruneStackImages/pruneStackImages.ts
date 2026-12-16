@@ -297,7 +297,7 @@ export const pruneAllUnusedImages = (
  * compose project) count, so a same-named service of another project never
  * does. Empty when the project or Docker's answer is unknown; never throws.
  */
-export const stackImageIds = async (
+export const stackImageIds = (
   docker: Readonly<PruneDocker>,
   compose: Readonly<RawComposeFile>,
   project: string | undefined,
@@ -307,7 +307,7 @@ export const stackImageIds = async (
       "[image-prune] the Conductor's own compose project is unknown: only images with a version tag will be pruned",
     );
 
-    return new Set();
+    return Promise.resolve(new Set<string>());
   }
 
   const services = new Set(Object.keys(compose.services ?? {}));

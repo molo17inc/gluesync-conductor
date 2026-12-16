@@ -44,6 +44,18 @@ export const recordPrune = async (ctx, it) => {
   await Promise.all(BYSTANDERS.map(r => docker(['rmi', r])));
 };
 
+const keptDetail = (p, gone) => {
+  if (!p.seeded) return 'could not seed the bystander images';
+  if (gone.length) return `the update pruned images that are not the kit's: ${gone.join(', ')}`;
+  return `kept ${Object.keys(p.bystandersKept).join(', ')}`;
+};
+
+const removedDetail = (p, moved) => {
+  if (!moved) return `grafana did not move to a new image (${p.grafanaBefore} -> ${p.grafanaAfter})`;
+  if (p.grafanaBeforeKept) return `the older grafana image ${p.grafanaBefore} is still on the host after the update`;
+  return `removed ${p.grafanaBefore}; the update said: ${p.pruneResults.join(' | ') || 'nothing'}`;
+};
+
 export const imagePruneChecks = it => {
   const p = it.imagePrune;
   if (!p) return [{ id: 'images.prune-scope', ok: false, detail: 'the profile recorded nothing' }];
@@ -55,20 +67,12 @@ export const imagePruneChecks = it => {
     {
       id: 'images.prune-keeps-host-images',
       ok: p.seeded && gone.length === 0,
-      detail: !p.seeded
-        ? 'could not seed the bystander images'
-        : gone.length
-          ? `the update pruned images that are not the kit's: ${gone.join(', ')}`
-          : `kept ${Object.keys(p.bystandersKept).join(', ')}`,
+      detail: keptDetail(p, gone),
     },
     {
       id: 'images.prune-removes-older-stack-images',
       ok: !!moved && p.grafanaBeforeKept === false,
-      detail: !moved
-        ? `grafana did not move to a new image (${p.grafanaBefore} -> ${p.grafanaAfter})`
-        : p.grafanaBeforeKept
-          ? `the older grafana image ${p.grafanaBefore} is still on the host after the update`
-          : `removed ${p.grafanaBefore}; the update said: ${p.pruneResults.join(' | ') || 'nothing'}`,
+      detail: removedDetail(p, moved),
     },
   ];
 };

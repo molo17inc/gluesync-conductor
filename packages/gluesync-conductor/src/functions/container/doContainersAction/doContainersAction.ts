@@ -310,6 +310,33 @@ const skipPruneOnSwarm = (): PruneOutcome => {
   return {};
 };
 
+// What the stack runs before anything is pulled: an old image whose tag the
+// update moves may keep no name, or a tag that cannot be ordered, to tell it
+// is the stack's. Nothing on Swarm, which prunes nothing.
+const stackImagesBeforeUpdate = async (
+  docker: Readonly<Docker>,
+  composeJson: Readonly<RawComposeFile>,
+  swarm: boolean,
+): Promise<ReadonlySet<string>> => {
+  if (swarm) {
+    return new Set();
+  }
+
+  const project = await ownComposeProject(docker).catch(() => undefined);
+
+  return stackImageIds(docker, composeJson, project);
+};
+
+const pruneImagesAfterUpdate = (
+  docker: Readonly<Docker>,
+  composeJson: Readonly<RawComposeFile>,
+  ranBefore: ReadonlySet<string>,
+  swarm: boolean,
+): Promise<PruneOutcome> =>
+  swarm
+    ? Promise.resolve(skipPruneOnSwarm())
+    : pruneAfterUpdate(docker, composeJson, ranBefore);
+
 // If the grafana image carries the new embedded-dashboard tag, its host bind
 // mounts are stripped and the container recreated so the baked-in
 // dashboards/datasources are used. Idempotent no-op otherwise.
@@ -756,15 +783,11 @@ const performUpdate = async (
     requestIds,
   );
 
-  // What the stack runs before anything is pulled: an old image whose tag the
-  // update moves may keep no name to tell it is the stack's
-  const ranBefore = swarm
-    ? new Set<string>()
-    : await stackImageIds(
-        req.server.docker,
-        composeJson,
-        await ownComposeProject(req.server.docker).catch(() => undefined),
-      );
+  const ranBefore = await stackImagesBeforeUpdate(
+    req.server.docker,
+    composeJson,
+    swarm,
+  );
 
   const bulkIds =
     wantedIds.length === 0 && chronosInfo?.needsUpdate
@@ -797,9 +820,12 @@ const performUpdate = async (
   const proxyItems = await healProxyErrorPagesAfterUpdate(req, orchestrator);
   const courierItems = await healCourierInboundAfterUpdate(req, orchestrator);
   const chronosScrapeItems = await healChronosScrapeAfterUpdate(orchestrator);
-  const pruneOutcome = swarm
-    ? skipPruneOnSwarm()
-    : await pruneAfterUpdate(req.server.docker, composeJson, ranBefore);
+  const pruneOutcome = await pruneImagesAfterUpdate(
+    req.server.docker,
+    composeJson,
+    ranBefore,
+    swarm,
+  );
 
   return ok({
     success: true,
