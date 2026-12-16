@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it, mock } from 'node:test';
 import { AxiosError } from 'axios';
@@ -1333,8 +1334,18 @@ describe('doContainersAction update', () => {
         loaded.calls.bulk.length === 0
           ? [
               {
+                Id: 'self',
+                Names: [`/${os.hostname()}`],
+                ImageID: 'conductor',
+                Labels: { 'com.docker.compose.project': 'gluesync' },
+              },
+              {
+                Id: 'grafana',
                 ImageID: 'grafana-old',
-                Labels: { 'com.docker.compose.service': 'grafana' },
+                Labels: {
+                  'com.docker.compose.service': 'grafana',
+                  'com.docker.compose.project': 'gluesync',
+                },
               },
             ]
           : [{ ImageID: 'grafana-new', Labels: {} }],

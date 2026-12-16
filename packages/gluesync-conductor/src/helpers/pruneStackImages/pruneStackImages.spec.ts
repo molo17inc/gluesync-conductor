@@ -342,30 +342,62 @@ describe('pruneStackImages', () => {
 });
 
 describe('stackImageIds', () => {
+  const service = (name: string, project = 'gluesync') => ({
+    'com.docker.compose.service': name,
+    'com.docker.compose.project': project,
+  });
   const containers = [
     {
-      ImageID: 'hub',
-      Labels: { 'com.docker.compose.service': 'gluesync-core-hub' },
+      Id: 'c0nduct0r1234567',
+      Names: ['/gluesync-conductor'],
+      ImageID: 'conductor',
+      Labels: service('gluesync-conductor'),
     },
-    { ImageID: 'proxy', Labels: { 'com.docker.compose.service': 'proxy' } },
-    { ImageID: 'other', Labels: { 'com.docker.compose.service': 'web' } },
-    { ImageID: 'plain' },
+    { Id: 'a', ImageID: 'hub', Labels: service('gluesync-core-hub') },
+    { Id: 'b', ImageID: 'proxy', Labels: service('proxy') },
+    { Id: 'c', ImageID: 'web', Labels: service('web') },
+    // Another project's service with a name the kit uses too
+    { Id: 'd', ImageID: 'their-grafana', Labels: service('grafana', 'shop') },
+    { Id: 'e', ImageID: 'plain' },
   ];
-
-  it('lists the images the compose services run, stopped ones included', async () => {
-    const seen: unknown[] = [];
-    const docker = {
+  const listing = (list: unknown[], seen: unknown[] = []) =>
+    ({
       listContainers: async (opts: unknown) => {
         seen.push(opts);
-        return containers;
+        return list;
       },
-    } as unknown as Parameters<typeof stackImageIds>[0];
+    }) as unknown as Parameters<typeof stackImageIds>[0];
 
-    assert.deepEqual([...(await stackImageIds(docker, kit))].sort(), [
-      'hub',
-      'proxy',
-    ]);
+  it("lists the images the compose services of the Conductor's own project run", async () => {
+    const seen: unknown[] = [];
+
+    assert.deepEqual(
+      [
+        ...(await stackImageIds(listing(containers, seen), kit, 'c0nduct0r12')),
+      ].sort(),
+      ['hub', 'proxy'],
+    );
     assert.deepEqual(seen, [{ all: true }]);
+  });
+
+  it('finds its own container by the hostname the compose file gave it', async () => {
+    assert.deepEqual(
+      [
+        ...(await stackImageIds(
+          listing(containers),
+          kit,
+          'gluesync-conductor',
+        )),
+      ].sort(),
+      ['hub', 'proxy'],
+    );
+  });
+
+  it('is empty when its own project is unknown', async () => {
+    assert.deepEqual(
+      [...(await stackImageIds(listing(containers), kit, 'elsewhere'))],
+      [],
+    );
   });
 
   it('is empty when Docker does not answer', async () => {
@@ -375,7 +407,7 @@ describe('stackImageIds', () => {
       },
     } as unknown as Parameters<typeof stackImageIds>[0];
 
-    assert.deepEqual([...(await stackImageIds(docker, kit))], []);
+    assert.deepEqual([...(await stackImageIds(docker, kit, 'x'))], []);
   });
 });
 

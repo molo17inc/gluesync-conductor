@@ -1,4 +1,5 @@
-import type { ImageInfo, ListImagesOptions } from 'dockerode';
+import os from 'node:os';
+import type { ContainerInfo, ImageInfo, ListImagesOptions } from 'dockerode';
 import compareImageTags from '../imageTagOrder/imageTagOrder';
 import { TagOrder } from '../imageTagOrder/imageTagOrder.model';
 import parseImage from '../parseImage/parseImage';
@@ -285,38 +286,59 @@ export const pruneAllUnusedImages = (
     );
 
 const COMPOSE_SERVICE_LABEL = `${LabelPrefix.COMPOSE}.service`;
+const COMPOSE_PROJECT_LABEL = `${LabelPrefix.COMPOSE}.project`;
+
+// This Conductor's own container among the listed ones: Docker sets the
+// container hostname to the short id, or to the name given in the compose file
+const isSelf = (container: Readonly<ContainerInfo>, hostname: string) =>
+  hostname !== '' &&
+  (container.Id.startsWith(hostname) ||
+    (container.Names ?? []).includes(`/${hostname}`));
 
 /**
  * The image ids the containers of the compose file's services run, read before
  * an update: once the update moved a tag, an old image may have no name left
- * to tell it is the stack's. Empty when Docker does not answer; never throws.
+ * to tell it is the stack's. Only containers of this Conductor's own compose
+ * project count, so a same-named service of another project never does. Empty
+ * when the project or Docker's answer is unknown; never throws.
  */
 export const stackImageIds = async (
   docker: Readonly<PruneDocker>,
   compose: Readonly<RawComposeFile>,
+  hostname: string = os.hostname(),
 ): Promise<ReadonlySet<string>> => {
   const services = new Set(Object.keys(compose.services ?? {}));
 
-  return docker
-    .listContainers({ all: true })
-    .then(
-      containers =>
-        new Set(
-          containers
-            .filter(container =>
-              services.has(container.Labels?.[COMPOSE_SERVICE_LABEL] ?? ''),
-            )
-            .map(container => container.ImageID),
-        ),
-    )
-    .catch((error: unknown) => {
-      getLogger().warn(
-        { error: errorMessage(error) },
-        '[image-prune] could not list the containers before the update: only named images will be pruned',
+  try {
+    const containers = await docker.listContainers({ all: true });
+    const project = containers.find(container => isSelf(container, hostname))
+      ?.Labels?.[COMPOSE_PROJECT_LABEL];
+
+    if (!project) {
+      getLogger().info(
+        "[image-prune] the Conductor's own compose project is unknown: only images that still have a name will be pruned",
       );
 
-      return new Set<string>();
-    });
+      return new Set();
+    }
+
+    return new Set(
+      containers
+        .filter(
+          container =>
+            container.Labels?.[COMPOSE_PROJECT_LABEL] === project &&
+            services.has(container.Labels?.[COMPOSE_SERVICE_LABEL] ?? ''),
+        )
+        .map(container => container.ImageID),
+    );
+  } catch (error) {
+    getLogger().warn(
+      { error: errorMessage(error) },
+      '[image-prune] could not list the containers before the update: only images that still have a name will be pruned',
+    );
+
+    return new Set();
+  }
 };
 
 /** The post-update prune, as `UPDATE_IMAGE_PRUNE` says. */
