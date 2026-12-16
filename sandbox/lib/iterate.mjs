@@ -133,6 +133,31 @@ const waitStartupChecks = async it => {
   }
 };
 
+// A round the conductor refused because it was briefly unavailable: a user waits and clicks again.
+// These retries do not count as update rounds (up to 12 of them). Returns whether to click again,
+// or undefined when the round was not such a refusal.
+const waitOutUnavailable = async (it, responses, state, entry) => {
+  if (state.retries >= 12) return undefined;
+  // CoreHub or the conductor not answering
+  if (responses.every(r => r.status === 503 || r.status === 0)) {
+    state.retries += 1;
+    state.waited = true;
+    await sleep(10000);
+    return true;
+  }
+  // A Conductor that just started (often the one this drive just self-updated) holds the
+  // container-action gate for its startup checks and refuses the update as busy: the driver
+  // waits for those checks to end (the conductor-healer verdict is logged right after they let
+  // go of the gate).
+  if (responses.some(r => r.status === 200) || !responses.some(isStartupChecksBusy)) return undefined;
+  state.retries += 1;
+  state.waited = true;
+  entry.startupChecksBusy = true;
+  if (await waitStartupChecks(it)) return true;
+  state.retryable = true;
+  return false;
+};
+
 // One "update all" click (sent `plan.concurrent` times in parallel). Returns whether
 // the user clicks again. `state` carries the retry and no-progress counters across rounds.
 const driveRound = async (ctx, it, target, plan, state, round) => {
@@ -181,26 +206,8 @@ const driveRound = async (ctx, it, target, plan, state, round) => {
     if (entry.refused) return false;
   }
 
-  // CoreHub or the conductor briefly unavailable: a user waits and clicks
-  // again. These retries do not count as update rounds (up to 12 of them).
-  if (responses.every(r => r.status === 503 || r.status === 0) && state.retries < 12) {
-    state.retries += 1;
-    state.waited = true;
-    await sleep(10000);
-    return true;
-  }
-  // A Conductor that just started (often the one this drive just self-updated) holds the
-  // container-action gate for its startup checks and refuses the update as busy. A user waits
-  // and clicks again; the driver waits for those checks to end: the conductor-healer verdict is
-  // logged right after they let go of the gate. Counted like the 503 retries above.
-  if (!responses.some(r => r.status === 200) && responses.some(isStartupChecksBusy) && state.retries < 12) {
-    state.retries += 1;
-    state.waited = true;
-    entry.startupChecksBusy = true;
-    if (await waitStartupChecks(it)) return true;
-    state.retryable = true;
-    return false;
-  }
+  const waited = await waitOutUnavailable(it, responses, state, entry);
+  if (waited !== undefined) return waited;
   if (!responses.some(r => r.status === 200)) {
     state.retryable = true;
     return false;
