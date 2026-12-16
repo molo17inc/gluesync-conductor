@@ -9,6 +9,7 @@ import loadWithStubs from '../../../testing/loadWithStubs';
 import fakeImageStore from '../../../testing/fakeImageStore';
 import type { PruneDocker } from '../../../helpers/pruneStackImages/pruneStackImages.model';
 import { UpdateRefusedByPipelinesError } from '../../../helpers/pipelineMaintenance/pipelineMaintenance.errors';
+import { drainTimeoutForRequest } from '../../../helpers/pipelineMaintenance/pipelineMaintenance';
 import type { DoContainersActionHandler } from './doContainersAction.model';
 
 const root = path.resolve(__dirname, '../../..');
@@ -45,6 +46,8 @@ type Options = {
   pipelineMaintenance?: boolean;
   // The disaster-recovery role this host's Core Hub reports on its control port
   drRole?: string;
+  // The reason the standby decision gives when it refuses
+  drReason?: string;
   // The update asked for this Conductor to restart after the reply
   conductorRestart?: boolean;
   rebootError?: unknown;
@@ -125,6 +128,7 @@ const load = (options: Options = {}) => {
     order: [] as string[],
     proxyHeals: [] as unknown[],
     chronosScrape: [] as ChronosScrapeCall[],
+    maintenanceOptions: [] as unknown[],
   };
   const log =
     (level: string) =>
@@ -346,17 +350,21 @@ const load = (options: Options = {}) => {
       },
     },
     [helper('pipelineMaintenance/pipelineMaintenance')]: {
-      default: () => 'pipeline maintenance',
+      default: (maintenanceOptions: unknown) => {
+        calls.maintenanceOptions.push(maintenanceOptions);
+        return 'pipeline maintenance';
+      },
       drainsPipelinesFor: (standbyUpdate: boolean) =>
         !standbyUpdate && (options.pipelineMaintenance ?? true),
-      drainTimeoutForRequest: (seconds?: number) => (seconds ?? 300) * 1000,
+      // The real one: the request's drainTimeoutSeconds reaches it
+      drainTimeoutForRequest,
     },
     [helper('disasterRecoveryStandby/disasterRecoveryStandby')]: {
       // As the real one: a pair run ID and a Core Hub that reports STANDBY
-      default: async (pairRunId?: string) => ({
-        allowed:
-          (pairRunId?.trim() ?? '') !== '' && options.drRole === 'STANDBY',
-      }),
+      default: async (pairRunId?: string) =>
+        (pairRunId?.trim() ?? '') !== '' && options.drRole === 'STANDBY'
+          ? { allowed: true }
+          : { allowed: false, reason: options.drReason },
     },
     [path.join(root, 'utils/logger')]: { getLogger: () => logger },
   });
@@ -1575,6 +1583,25 @@ describe('doContainersAction update on a disaster-recovery host', () => {
     assert.equal(loaded.calls.bulk.length, 0);
   });
 
+  it('puts the reason of a refused standby update in front of the details', async () => {
+    const loaded = load({
+      compose: drCompose(['GS_DR_ENABLED=true']),
+      drRole: 'ACTIVE',
+      drReason: 'Core Hub reports ACTIVE on its control port',
+    });
+    const reply = await run(loaded, {
+      action: 'update',
+      ids: ['gluesync-core-hub'],
+      pairRunId: 'pair-run-1',
+    });
+
+    assert.equal(reply.statusCode, 409);
+    assert.equal(
+      (body(reply) as { details: string }).details,
+      `Core Hub reports ACTIVE on its control port. ${DETAILS}`,
+    );
+  });
+
   it('updates the agents and the conductor as usual', async () => {
     const loaded = load({ compose: drCompose(['GS_DR_ENABLED=true']) });
     const reply = await run(loaded, {
@@ -2285,6 +2312,22 @@ describe('doContainersAction update: pipelines in maintenance mode', () => {
     await run(loaded, { action: 'update', ids: [] });
     const options = loaded.calls.bulk[0][4] as Record<string, unknown>;
     assert.equal(options.pipelineMaintenance, 'pipeline maintenance');
+  });
+
+  it("passes the request's drainTimeoutSeconds to the pipeline maintenance", async () => {
+    const loaded = load();
+    await run(loaded, { action: 'update', ids: [], drainTimeoutSeconds: 90 });
+    assert.deepEqual(loaded.calls.maintenanceOptions, [
+      { drainTimeoutMs: 90_000 },
+    ]);
+  });
+
+  it('keeps the configured drain timeout when the request names none', async () => {
+    const loaded = load();
+    await run(loaded, { action: 'update', ids: [] });
+    assert.deepEqual(loaded.calls.maintenanceOptions, [
+      { drainTimeoutMs: 300_000 },
+    ]);
   });
 
   it('UPDATE_PIPELINE_MAINTENANCE=false leaves it out', async () => {
