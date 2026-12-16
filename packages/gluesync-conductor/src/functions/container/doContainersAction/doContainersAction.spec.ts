@@ -1422,7 +1422,7 @@ describe('doContainersAction update', () => {
         } as unknown as PruneDocker,
       );
 
-      assert.equal(reads.includes('inspect'), false);
+      assert.deepEqual(reads, []);
     });
   });
 
