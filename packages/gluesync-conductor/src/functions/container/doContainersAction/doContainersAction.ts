@@ -82,8 +82,10 @@ import {
   HELPER_IMAGE_CLI,
 } from '../../../helpers/containerRuntime/helperImages';
 import createPipelineMaintenance, {
-  isPipelineMaintenanceEnabled,
+  drainTimeoutForRequest,
+  drainsPipelinesFor,
 } from '../../../helpers/pipelineMaintenance/pipelineMaintenance';
+import decideStandbyUpdate from '../../../helpers/disasterRecoveryStandby/disasterRecoveryStandby';
 import { UpdateRefusedByPipelinesError } from '../../../helpers/pipelineMaintenance/pipelineMaintenance.errors';
 import { requestPipelineResume } from '../../../helpers/pipelineResumeWatcher/pipelineResumeWatcher';
 import {
@@ -591,6 +593,10 @@ type UpdateBranchArgs = Readonly<{
   swarm: boolean;
   namespace?: string;
   docker: Readonly<Docker>;
+  drainTimeoutSeconds?: number;
+  // The standby site of a disaster-recovery pair: its Core Hub runs no
+  // pipeline and serves no REST API, so there is nothing to drain
+  standbyUpdate?: boolean;
 }>;
 
 const runUpdateBranch = async (
@@ -605,6 +611,8 @@ const runUpdateBranch = async (
     swarm,
     namespace,
     docker,
+    drainTimeoutSeconds,
+    standbyUpdate = false,
   }: UpdateBranchArgs,
 ) => {
   if (nothingToUpdate) {
@@ -630,8 +638,10 @@ const runUpdateBranch = async (
         swarm,
         namespace,
         docker,
-        ...(isPipelineMaintenanceEnabled() && {
-          pipelineMaintenance: createPipelineMaintenance(),
+        ...(drainsPipelinesFor(standbyUpdate) && {
+          pipelineMaintenance: createPipelineMaintenance({
+            drainTimeoutMs: drainTimeoutForRequest(drainTimeoutSeconds),
+          }),
         }),
         conductorRestarts: conductorRestartRequested,
       },
@@ -679,6 +689,61 @@ const withPipelines = (
       )
     : items;
 
+// Logs the per-component channels and returns the channel choice: without
+// overrides or allowed downgrades, the plain channel as before.
+const releaseChannelOf = (
+  req: Readonly<Request>,
+  selection: Readonly<
+    Awaited<ReturnType<typeof resolveUpdateChannels>>['selection']
+  >,
+  overridesIgnored: boolean,
+): ReleaseChannelChoice => {
+  if (overridesIgnored) {
+    req.log.warn(
+      '[update-handler] per-component release channels are saved but Core Hub dev mode is off: every component follows the deployment channel',
+    );
+  } else if (Object.keys(selection.overrides).length > 0) {
+    req.log.info(
+      { overrides: selection.overrides },
+      '[update-handler] per-component release channels (dev mode)',
+    );
+  }
+  return Object.keys(selection.overrides).length === 0 &&
+    selection.allowDowngrade.length === 0
+    ? selection.channel
+    : selection;
+};
+
+// The disaster-recovery guard of an update: refused (409) on a site of a pair,
+// except on the standby as a step of a pair update cycle (standbyUpdate).
+const disasterRecoveryGate = async (
+  req: Readonly<Request>,
+  composeJson: Parameters<typeof getDisasterRecoveryUpdateRefusal>[0],
+  requestIds: Ids,
+): Promise<{ refused?: Outcome; standbyUpdate: boolean }> => {
+  if (!(await getDisasterRecoveryUpdateRefusal(composeJson, requestIds))) {
+    return { standbyUpdate: false };
+  }
+  const standby = await decideStandbyUpdate(req.body.pairRunId);
+  if (standby.allowed) {
+    return { standbyUpdate: true };
+  }
+  req.log.warn(
+    { ids: requestIds, reason: standby.reason },
+    '[update-handler] refused: disaster recovery is enabled on this Core Hub',
+  );
+  return {
+    standbyUpdate: false,
+    refused: failed(
+      409,
+      DR_UPDATE_REFUSED_ERROR,
+      standby.reason
+        ? `${standby.reason}. ${DR_UPDATE_REFUSED_DETAILS}`
+        : DR_UPDATE_REFUSED_DETAILS,
+    ),
+  };
+};
+
 const performUpdate = async (
   req: Readonly<Request>,
   requestIds: Ids,
@@ -721,35 +786,16 @@ const performUpdate = async (
     req.body.allowDowngrade ?? [],
   );
 
-  if (overridesIgnored) {
-    req.log.warn(
-      '[update-handler] per-component release channels are saved but Core Hub dev mode is off: every component follows the deployment channel',
-    );
-  } else if (Object.keys(selection.overrides).length > 0) {
-    req.log.info(
-      { overrides: selection.overrides },
-      '[update-handler] per-component release channels (dev mode)',
-    );
-  }
-
-  // Without overrides or allowed downgrades, the plain channel as before
-  const releaseChannel: ReleaseChannelChoice =
-    Object.keys(selection.overrides).length === 0 &&
-    selection.allowDowngrade.length === 0
-      ? selection.channel
-      : selection;
+  const releaseChannel = releaseChannelOf(req, selection, overridesIgnored);
 
   // A site of a disaster-recovery pair is upgraded with Gluesync Control, one
   // site at a time: an in-place update here would migrate the databases of the
   // active site and leave the standby unable to take over. Nothing is pulled
   // or written.
-  if (await getDisasterRecoveryUpdateRefusal(composeJson, requestIds)) {
-    req.log.warn(
-      { ids: requestIds },
-      '[update-handler] refused: disaster recovery is enabled on this Core Hub',
-    );
-
-    return failed(409, DR_UPDATE_REFUSED_ERROR, DR_UPDATE_REFUSED_DETAILS);
+  // The one exception: the standby site, as a step of a pair update cycle.
+  const drGate = await disasterRecoveryGate(req, composeJson, requestIds);
+  if (drGate.refused) {
+    return drGate.refused;
   }
 
   req.log.debug(
@@ -834,6 +880,8 @@ const performUpdate = async (
     namespace:
       orchestrator.mode === 'swarm' ? orchestrator.namespace : undefined,
     docker: req.server.docker,
+    drainTimeoutSeconds: req.body.drainTimeoutSeconds,
+    standbyUpdate: drGate.standbyUpdate,
   });
 
   const ids =

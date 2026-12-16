@@ -178,7 +178,8 @@ const envFilePath = async (): Promise<string> =>
 
 /**
  * The variables of the DR env file of this site, secrets included: for the caller that
- * shows the pairing code again and nothing else. `undefined` when the file is not there.
+ * shows the pairing code again and for the verifier of relayed requests
+ * (`resolveDrVerifier`), nothing else. `undefined` when the file is not there.
  */
 export const readDisasterRecoveryEnv: ReadDisasterRecoveryEnv = async () => {
   try {

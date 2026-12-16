@@ -3,6 +3,7 @@ import type Docker from 'dockerode';
 import { getDecidedOrchestrator } from '../orchestrator/getOrchestrator/getOrchestrator';
 import type { Orchestrator } from '../orchestrator/getOrchestrator/getOrchestrator.model';
 import { ContainerEngine, getContainerEngine } from './containerEngine';
+import { resolveRunningConductorVersion } from '../../functions/utility/collectLogs/supportPortalUpload';
 
 /**
  * Which environment manages this Gluesync installation, as CoreHub receives
@@ -15,6 +16,45 @@ export type ManagedEnvironment =
   | 'conductor-swarm';
 
 export const MANAGED_ENVIRONMENT_HEADER = 'Module-Environment';
+
+/**
+ * The version of this Conductor, and of the engine it manages (Docker or
+ * Podman), as CoreHub reports them in GET /system/environment
+ * (managerVersion, runtimeVersion). The Kubernetes Operator sends the same
+ * headers with its own build and the Kubernetes server version.
+ */
+export const MODULE_VERSION_HEADER = 'Module-Version';
+export const MODULE_RUNTIME_VERSION_HEADER = 'Module-Runtime-Version';
+
+// CoreHub ignores a longer value, so it is not sent
+const MAX_VERSION_HEADER = 64;
+
+export type ModuleVersions = Readonly<{
+  version?: string;
+  runtimeVersion?: string;
+}>;
+
+const usableVersion = (value: string | undefined): string | undefined => {
+  const text = value?.trim() ?? '';
+  return text !== '' && text !== 'unknown' && text.length <= MAX_VERSION_HEADER
+    ? text
+    : undefined;
+};
+
+/**
+ * Module-Version and Module-Runtime-Version, each only when known: an empty,
+ * unknown or over-long value is left out rather than reported wrong.
+ */
+export const moduleVersionHeaders = (
+  versions: ModuleVersions,
+): Readonly<Record<string, string>> => {
+  const version = usableVersion(versions.version);
+  const runtimeVersion = usableVersion(versions.runtimeVersion);
+  return {
+    ...(version && { [MODULE_VERSION_HEADER]: version }),
+    ...(runtimeVersion && { [MODULE_RUNTIME_VERSION_HEADER]: runtimeVersion }),
+  };
+};
 
 /**
  * Podman has no Swarm, so it is told by the engine alone; on Docker the
@@ -79,8 +119,12 @@ export const reportManagedEnvironment = (
   client: HeaderTarget,
   docker: () => Readonly<Docker>,
   waitMs: number = ENVIRONMENT_WAIT_MS,
+  conductorVersion: (
+    engine: Readonly<Docker>,
+  ) => Promise<string | undefined> = resolveRunningConductorVersion,
 ): Promise<void> => {
   const known = new Map<'value', ManagedEnvironment>();
+  const versions = new Map<'value', ModuleVersions>();
   const inFlight = new Map<'current', Promise<void>>();
 
   const detect = (): Promise<void> => {
@@ -88,16 +132,35 @@ export const reportManagedEnvironment = (
     if (running) {
       return running;
     }
+    // Versions are a bonus: never a reason to hold back the environment
+    const optional = async <T>(
+      read: () => Promise<T>,
+    ): Promise<T | undefined> => {
+      try {
+        return await read();
+      } catch {
+        return undefined;
+      }
+    };
+    const run = async (): Promise<void> => {
+      const engine = docker();
+      const environment = await getManagedEnvironment(engine);
+      if (!environment) {
+        return;
+      }
+      const [runtime, version] = await Promise.all([
+        optional(() => getContainerEngine(engine)),
+        optional(() => conductorVersion(engine)),
+      ]);
+      versions.set('value', {
+        version,
+        runtimeVersion: runtime?.version,
+      });
+      known.set('value', environment);
+    };
     const attempt = Promise.resolve()
-      .then(() => getManagedEnvironment(docker()))
-      .then(
-        environment => {
-          if (environment) {
-            known.set('value', environment);
-          }
-        },
-        () => undefined,
-      )
+      .then(run)
+      .catch(() => undefined)
       .finally(() => inFlight.delete('current'));
     inFlight.set('current', attempt);
     return attempt;
@@ -108,7 +171,10 @@ export const reportManagedEnvironment = (
     if (!environment) {
       detect().catch(() => undefined);
     }
-    return managedEnvironmentHeaders(environment);
+    return {
+      ...managedEnvironmentHeaders(environment),
+      ...(environment && moduleVersionHeaders(versions.get('value') ?? {})),
+    };
   });
 
   return Promise.race([
