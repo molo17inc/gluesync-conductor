@@ -162,9 +162,9 @@ export const cpuCompatibleImage = async (
  * Image a Core Hub or Chronos service must have after an update to `image`
  * (already on the new version): `-debian` on an old Linux CPU when that tag
  * is found (a plain tag kept because the old version had no `-debian`, the
- * new one may have it), else as is, even when the lookup cannot tell. It only ever adds the
- * suffix: an image that already has it keeps it, and no other service is
- * touched.
+ * new one may have it), else as is, even when the lookup cannot tell. It
+ * only ever adds the suffix: an image that already has it keeps it, and no
+ * other service is touched.
  */
 export const cpuCompatibleUpdateImage = async (
   image: string,
