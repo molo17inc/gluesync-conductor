@@ -8,6 +8,7 @@ import {
   DrRoleReader,
   StandbyUpdateDecision,
 } from './disasterRecoveryStandby.model';
+import { CONTROL_PORT } from '../disasterRecoveryCompose/disasterRecoveryCompose';
 
 // The role Core Hub reports while it follows the active site (DrRole.STANDBY)
 export const DR_ROLE_STANDBY = 'STANDBY';
@@ -15,7 +16,6 @@ export const DR_ROLE_STANDBY = 'STANDBY';
 // A pair run ID longer than this is refused
 export const MAX_PAIR_RUN_ID = 128;
 
-const DEFAULT_CONTROL_PORT = '1719';
 const PROBE_TIMEOUT_MS = 5000;
 
 // Only the open GET /health is read, and nothing is sent: the certificate of
@@ -23,7 +23,7 @@ const PROBE_TIMEOUT_MS = 5000;
 const agent = new https.Agent({ rejectUnauthorized: false }); // NOSONAR
 
 const controlPort = (): string =>
-  process.env.GS_DR_CONTROL_PORT?.trim() || DEFAULT_CONTROL_PORT;
+  process.env.GS_DR_CONTROL_PORT?.trim() || String(CONTROL_PORT);
 
 const roleAt = async (url: string): Promise<string> => {
   const reply = await axios.get<{ role?: string }>(url, {

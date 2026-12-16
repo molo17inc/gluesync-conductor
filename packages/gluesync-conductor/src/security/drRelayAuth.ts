@@ -71,6 +71,12 @@ export type DrHmacVerifierOptions = Readonly<{
   clock?: () => number;
   /** Monotonic milliseconds; tests replace it. */
   monotonicMs?: () => number;
+  /**
+   * When the replay memory started (epoch seconds and monotonic ms), by
+   * default the moment the verifier is built: a header signed earlier is
+   * refused for one window, since its first use may have gone unseen.
+   */
+  startedAt?: Readonly<{ seconds: number; ms: number }>;
 }>;
 
 export type DrHmacVerifier = Readonly<{
@@ -147,8 +153,8 @@ export const createDrHmacVerifier = (
 ): DrHmacVerifier => {
   const clock = options.clock ?? ((): number => Math.floor(Date.now() / 1000));
   const monotonicMs = options.monotonicMs ?? ((): number => performance.now());
-  const startedAt = clock();
-  const startedAtMs = monotonicMs();
+  const startedAt = options.startedAt?.seconds ?? clock();
+  const startedAtMs = options.startedAt?.ms ?? monotonicMs();
   // Verified signatures and their timestamps, oldest first.
   const seen = new Map<string, number>();
 
@@ -247,6 +253,15 @@ const configFrom = (
 // One verifier per secret and node id, so its replay memory lasts across
 // requests and a setup, a join or a disable of the pair takes effect at once.
 const verifiers = new Map<string, DrHmacVerifier>();
+// The replay memory is this process's: a verifier built later, at the first
+// relayed request or for a new secret, still counts its start from here, so it
+// does not refuse the first requests of an update cycle.
+const processStart = new Map<'current', { seconds: number; ms: number }>([
+  [
+    'current',
+    { seconds: Math.floor(Date.now() / 1000), ms: performance.now() },
+  ],
+]);
 const readers = new Map<'current', DrEnvFileReader>();
 const overrides = new Map<'current', DrHmacVerifier | null>();
 
@@ -260,7 +275,10 @@ const verifierFor = (config: DrRelayConfig): DrHmacVerifier => {
     return known;
   }
   verifiers.clear();
-  const created = createDrHmacVerifier(config);
+  const created = createDrHmacVerifier({
+    ...config,
+    startedAt: processStart.get('current'),
+  });
   verifiers.set(key, created);
   return created;
 };
@@ -301,6 +319,14 @@ export const resetDrVerifier = (next?: DrHmacVerifier | null): void => {
   } else {
     overrides.set('current', next);
   }
+};
+
+/** Tests only: pretend this process started at `start`. */
+export const setDrProcessStart = (
+  start: Readonly<{ seconds: number; ms: number }>,
+): void => {
+  verifiers.clear();
+  processStart.set('current', { ...start });
 };
 
 /** Tests only: read the DR env file with `reader`, or the real one (undefined). */

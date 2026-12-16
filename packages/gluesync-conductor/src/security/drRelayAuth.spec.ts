@@ -19,6 +19,7 @@ import {
   isRelayedEndpoint,
   resetDrVerifier,
   setDrEnvFileReader,
+  setDrProcessStart,
 } from './drRelayAuth';
 
 // Vectors shared with gluesync-kotlin DrHmacCrossCheckTest: the Core Hub's
@@ -215,6 +216,11 @@ describe('authPlugin with a relayed request', () => {
   beforeEach(() => {
     // No DR env file unless a case writes one
     setDrEnvFileReader(async () => undefined);
+    // A process started long ago: the start guard is not what these cases test
+    setDrProcessStart({
+      seconds: Math.floor(Date.now() / 1000) - 120,
+      ms: performance.now() - 120_000,
+    });
   });
 
   afterEach(() => {
@@ -517,6 +523,37 @@ describe('authPlugin with a relayed request', () => {
       headers: { 'X-GS-DR-Auth': header },
     });
     assert.equal(replayed.statusCode, 401);
+    await app.close();
+  });
+
+  it('accepts a header signed before the verifier was built, after the process started', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    setDrProcessStart({ seconds: now - 30, ms: performance.now() - 30_000 });
+    resetDrVerifier();
+    setDrEnvFileReader(async () => ({
+      GS_DR_SHARED_SECRET: SECRET,
+      GS_DR_NODE_ID: 'site-b',
+    }));
+    setIntrospector(refusingIntrospector());
+    const app = await buildApp();
+    // Signed 10 s ago by a peer, received now: the verifier is built only now
+    const ts = String(now - 10);
+    const nonce = nonceOf(6);
+    const header = `${ts}.site-a.${nonce}.${drRelaySignature(
+      SECRET,
+      { ts, signer: 'site-a', nonce },
+      'GET',
+      GET_PATH,
+      Buffer.alloc(0),
+    )}`;
+
+    const response = await app.inject({
+      method: 'GET',
+      url: GET_PATH,
+      headers: { 'X-GS-DR-Auth': header },
+    });
+
+    assert.equal(response.statusCode, 200);
     await app.close();
   });
 
