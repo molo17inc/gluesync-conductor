@@ -20,6 +20,7 @@ import {
   certificateFilesOf,
   conductorPathOf,
   ensureSiteProxyCertificate,
+  planSiteProxyCertificate,
   hostPathOf,
   inspectProxyCertificate,
   locateProxyCertificate,
@@ -267,6 +268,28 @@ describe('inspectProxyCertificate', () => {
     assert.match((await at(-1)).warnings.join(), /expired on/);
   });
 
+  it('tells to renew a certificate it does not replace where it comes from', async () => {
+    await writeFile(
+      certificatePath(),
+      generateProxyCertificate(
+        ['own.example.com'],
+        new Date('2020-01-01T00:00:00Z'),
+      ).certificatePem,
+    );
+
+    const state = await inspectProxyCertificate(
+      compose(),
+      'compose',
+      new Date('2030-01-01T00:00:00Z'),
+    );
+
+    assert.equal(state.canGenerate, false);
+    assert.match(
+      state.warnings.join(),
+      /expired on .*Renew it where it comes from/,
+    );
+  });
+
   it('says that Swarm keeps its certificate in secrets', async () => {
     process.env.DR_PROXY_CERTIFICATE = 'keep';
 
@@ -334,6 +357,38 @@ describe('replaceProxyCertificate', () => {
       ProxyCertificateRefusal,
     );
     assert.equal(await readFile(certificatePath(), 'utf8'), own);
+  });
+
+  it('records the certificate before its files, so a stop between them leaves one it still replaces', async () => {
+    const { dependencies } = restarts();
+    const first = await replaceProxyCertificate(
+      compose(),
+      ['a.example.com'],
+      dependencies,
+    );
+    const second = await replaceProxyCertificate(
+      compose(),
+      ['b.example.com'],
+      dependencies,
+    );
+    const recordFile = join(kit(), '.conductor', 'proxy-certificate.json');
+    const record = JSON.parse(await readFile(recordFile, 'utf8'));
+    assert.equal(record.sha256, second.certificate.sha256);
+    assert.equal(record.previousSha256, first.certificate.sha256);
+
+    // Stopped after the record of a third one, before its files
+    await writeFile(
+      recordFile,
+      JSON.stringify({
+        ...record,
+        sha256: 'AB:CD',
+        previousSha256: record.sha256,
+      }),
+    );
+    const state = await inspectProxyCertificate(compose(), 'compose');
+
+    assert.equal(state.certificate?.generated, true);
+    assert.equal(state.canGenerate, true);
   });
 
   it('puts the previous files back and restarts again when the proxy does not start', async () => {
@@ -481,6 +536,54 @@ describe('ensureSiteProxyCertificate', () => {
       await readFile(certificatePath(), 'utf8'),
       KIT_CERTIFICATE_PEM,
     );
+  });
+
+  it('carries out the decision the 202 was given, made once', async () => {
+    const { calls, dependencies } = restarts();
+    const site = 'https://site-a.example.com:1717';
+    const reads: Array<string> = [];
+    const readCompose = async () => {
+      reads.push('read');
+      return compose();
+    };
+
+    const plan = await planSiteProxyCertificate(
+      readCompose,
+      site,
+      dependencies,
+    );
+    // A change after the 202 does not change what was announced
+    process.env.DR_PROXY_CERTIFICATE = 'keep';
+    await plan.run();
+
+    assert.deepEqual(plan.restarting, ['reverse-proxy']);
+    assert.deepEqual(calls, ['reverse-proxy']);
+    assert.equal(reads.length, 2);
+
+    const none = await planSiteProxyCertificate(
+      readCompose,
+      site,
+      dependencies,
+    );
+    await none.run();
+    assert.deepEqual(none.restarting, []);
+    assert.deepEqual(calls, ['reverse-proxy']);
+  });
+
+  it('announces nothing and does nothing when the compose file cannot be read', async () => {
+    const { calls, dependencies } = restarts();
+
+    const plan = await planSiteProxyCertificate(
+      async () => {
+        throw new Error('no compose file');
+      },
+      'https://site-a.example.com',
+      dependencies,
+    );
+    await plan.run();
+
+    assert.deepEqual(plan.restarting, []);
+    assert.deepEqual(calls, []);
   });
 
   it('leaves the certificate alone with DR_PROXY_CERTIFICATE=keep', async () => {

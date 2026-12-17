@@ -18,13 +18,19 @@ import { enterContainerAction } from '../../container/doContainersAction/doConta
 import type { DoContainersActionResponse } from '../../container/doContainersAction/doContainersAction.model';
 import type { DisasterRecoveryReplyBody } from '../disasterRecovery.model';
 import refuseBusy from '../refuseBusy/refuseBusy';
-import type { RunDisasterRecoveryChange } from './runDisasterRecoveryChange.model';
+import type {
+  AfterChange,
+  RunDisasterRecoveryChange,
+} from './runDisasterRecoveryChange.model';
 
 type Reply = Readonly<{ statusCode: number; body: DisasterRecoveryReplyBody }>;
 
 const SETUP_FAILED = 'Failed to change disaster recovery';
 
-// Seconds a refused caller should wait before asking again: a recreate and the stability window of Core Hub
+const NOTHING_AFTER: AfterChange = {
+  restarting: [],
+  run: async () => undefined,
+};
 
 // The reply travels back through the very Core Hub that is about to be recreated: it must have
 // left, and had the time to be forwarded, before that happens
@@ -142,14 +148,14 @@ const runDisasterRecoveryChange: RunDisasterRecoveryChange = async (
         inspection.targets,
       );
 
-      const alsoRestarting = await (
-        plan.alsoRestarting?.() ?? Promise.resolve([])
-      ).catch((error: unknown): ReadonlyArray<string> => {
+      const after = await (
+        plan.afterChange?.() ?? Promise.resolve(NOTHING_AFTER)
+      ).catch((error: unknown): AfterChange => {
         logger.warn(
           { error, action: plan.action },
-          '[disaster-recovery] cannot tell which other services restart',
+          '[disaster-recovery] the step after the recreate cannot be decided: it is skipped',
         );
-        return [];
+        return NOTHING_AFTER;
       });
 
       answer.resolve({
@@ -157,7 +163,7 @@ const runDisasterRecoveryChange: RunDisasterRecoveryChange = async (
         body: {
           success: true,
           data: {
-            ...plan.accepted([...prepared.restarting, ...alsoRestarting]),
+            ...plan.accepted([...prepared.restarting, ...after.restarting]),
             ...preflight?.data,
           },
         },
@@ -165,7 +171,7 @@ const runDisasterRecoveryChange: RunDisasterRecoveryChange = async (
       await flushed.promise;
       await prepared.recreate();
       // The change is done: what follows it is logged, never reported as its failure
-      await plan.afterRecreate?.().catch((error: unknown) => {
+      await after.run().catch((error: unknown) => {
         logger.warn(
           { error, action: plan.action },
           '[disaster-recovery] the step after the recreate failed',
@@ -190,11 +196,7 @@ const runDisasterRecoveryChange: RunDisasterRecoveryChange = async (
   if (entry.kind !== 'started') {
     const { running } = entry;
 
-    logger.warn(
-      { running, requested: plan.action },
-      '[disaster-recovery] refused: a container action is running',
-    );
-    refuseBusy(reply, running);
+    refuseBusy(reply, running, plan.action);
     return;
   }
 

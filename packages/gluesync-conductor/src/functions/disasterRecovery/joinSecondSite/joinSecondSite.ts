@@ -12,10 +12,7 @@ import {
 import { refuseSetup } from '../refuseDisasterRecovery/refuseDisasterRecovery';
 import runDisasterRecoveryChange from '../runDisasterRecoveryChange/runDisasterRecoveryChange';
 import { readComposeFile } from '../../../helpers/composeFile/readComposeFile/readComposeFile';
-import {
-  ensureSiteProxyCertificate,
-  siteProxyRestarting,
-} from '../../../helpers/proxyCertificate/proxyCertificate';
+import { planSiteProxyCertificate } from '../../../helpers/proxyCertificate/proxyCertificate';
 import type {
   DisasterRecoveryHandler,
   JoinBody,
@@ -85,11 +82,9 @@ const joinSecondSite: DisasterRecoveryHandler = async (request, reply) => {
         bootstrapActive: false,
       },
     },
-    alsoRestarting: async () =>
-      siteProxyRestarting(await readComposeFile({ raw: true }), joiner.url),
-    afterRecreate: async () =>
-      ensureSiteProxyCertificate(
-        await readComposeFile({ raw: true }),
+    afterChange: async () =>
+      planSiteProxyCertificate(
+        async () => readComposeFile({ raw: true }),
         joiner.url,
       ),
     accepted: restarting => ({

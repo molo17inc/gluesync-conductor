@@ -17,6 +17,15 @@ export type Preflight = Readonly<{
   data?: Readonly<Record<string, unknown>>;
 }>;
 
+/** A step decided before the 202 and run once the services are recreated, still under the lock. */
+// eslint-disable-next-line functional/no-mixed-types
+export type AfterChange = Readonly<{
+  /** Services it restarts, named in the 202 after the recreated ones */
+  restarting: ReadonlyArray<string>;
+  /** Must not throw: the reply is long gone */
+  run: () => Promise<void>;
+}>;
+
 // eslint-disable-next-line functional/no-mixed-types
 export type DisasterRecoveryChangePlan = Readonly<{
   /** Names the action in the container action lock and the log. */
@@ -29,15 +38,10 @@ export type DisasterRecoveryChangePlan = Readonly<{
   preflight?: () => Promise<Preflight>;
   change: DisasterRecoveryChange;
   /**
-   * Services restarted after the recreate, named in the 202 after the recreated ones: the reverse proxy when DR setup will give it
-   * a certificate naming this site. Must not throw.
+   * Decided before the 202, run after the recreate: DR setup gives the reverse proxy a certificate naming this site there.
+   * Must not throw.
    */
-  alsoRestarting?: () => Promise<ReadonlyArray<string>>;
-  /**
-   * Run once the services are recreated, still under the lock; it must not throw (the reply is long gone). DR setup gives the
-   * reverse proxy a certificate naming this site here.
-   */
-  afterRecreate?: () => Promise<void>;
+  afterChange?: () => Promise<AfterChange>;
   /** The data of the 202 reply, given the services that restart. */
   accepted: (
     restarting: ReadonlyArray<string>,

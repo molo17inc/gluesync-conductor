@@ -135,7 +135,7 @@ const postProxyCertificate: DisasterRecoveryHandler = async (
   if (entry.kind !== 'started') {
     const { running } = entry;
 
-    refuseBusy(reply, running);
+    refuseBusy(reply, running, PROXY_CERTIFICATE_ACTION);
     return;
   }
 

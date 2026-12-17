@@ -207,20 +207,25 @@ const build = (options: Options = {}) => {
         readComposeFile: async () => ({ services: {} }),
       },
       [helper('proxyCertificate/proxyCertificate')]: {
-        siteProxyRestarting: async (_compose: unknown, url: string) => {
+        planSiteProxyCertificate: async (
+          _readCompose: unknown,
+          url: string,
+        ) => {
           recorder.proxy.push(`plan ${url}`);
           if (options.proxyPlanError) {
             throw options.proxyPlanError;
           }
-          return options.proxyRestarting ?? [];
-        },
-        ensureSiteProxyCertificate: async (_compose: unknown, url: string) => {
-          recorder.proxy.push(
-            `ensure ${url} after ${recorder.events.at(-1) ?? 'nothing'}`,
-          );
-          if (options.proxyEnsureError) {
-            throw options.proxyEnsureError;
-          }
+          return {
+            restarting: options.proxyRestarting ?? [],
+            run: async () => {
+              recorder.proxy.push(
+                `ensure ${url} after ${recorder.events.at(-1) ?? 'nothing'}`,
+              );
+              if (options.proxyEnsureError) {
+                throw options.proxyEnsureError;
+              }
+            },
+          };
         },
       },
       [path.resolve(__dirname, '../../utils/logger')]: {

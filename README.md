@@ -395,8 +395,8 @@ never trusts it. Conductor gives the proxy a certificate of the site's own:
   writes it with its key over the files the proxy serves as its default certificate, and restarts the proxy once, after
   Core Hub and Chronos (the 202 of the setup lists it in `restarting`). It does this only when the proxy still serves the
   shared kit certificate, or one Conductor generated that does not name the host yet or ends within 30 days; the hosts a
-  POST gave before are kept, after the site's own. A host that is not a DNS name or an IP address a peer can connect to
-  is never used. A failure is logged and leaves the setup as it is.
+  POST gave before are kept, after the site's own. A host that is not a DNS name or an IP address (a wildcard, an
+  address with a zone index, `0.0.0.0` or `::`) is never used. A failure is logged and leaves the setup as it is.
 - **On request.** `GET /disaster-recovery/proxy-certificate` shows the certificate the proxy serves (subject, names,
   validity, SHA-256 fingerprint, `sharedKitKey`, `generated`; never a key), whether Conductor may replace it, and in
   `warnings` when it has expired or ends within 30 days.
@@ -423,7 +423,9 @@ are written in place (each is mounted on its own), the key with mode 0600. The p
 `.conductor/proxy-certificate-backup/<UTC time>/`, and put back, with a second restart, when Docker fails to restart the
 proxy container. Conductor does not check what the restarted proxy serves: a proxy that starts but cannot read the new
 files (for example a proxy run as a user that cannot read a 0600 key) keeps the new files, and the backup is the way back.
-Conductor records the fingerprint it generated in `.conductor/proxy-certificate.json`. Disabling DR leaves the certificate
+Conductor records the fingerprint it generated, and the one of the generated certificate it replaced, in
+`.conductor/proxy-certificate.json`, before it writes the files: a Conductor stopped between the two still takes the
+files left on disk as its own. Disabling DR leaves the certificate
 in place: it is the site's identity, and the peer may still trust it.
 
 | Variable | Default | Meaning |

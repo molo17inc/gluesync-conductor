@@ -28,6 +28,11 @@ export type LocatedFiles =
 /** What the Conductor records of the certificate it generated, next to the compose backups. */
 export type GeneratedRecord = Readonly<{
   sha256: string;
+  /**
+   * The generated certificate it replaced, if any: the record is written before the files, so a Conductor stopped between
+   * the two still knows the one left on disk as its own.
+   */
+  previousSha256?: string | null;
   hosts: ReadonlyArray<string>;
   generatedAt: string;
 }>;
