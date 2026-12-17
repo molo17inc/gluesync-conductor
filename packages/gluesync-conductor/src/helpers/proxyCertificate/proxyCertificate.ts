@@ -1,7 +1,7 @@
 import { chmod, copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { basename, join } from 'node:path';
-import { isMap, parse, parseDocument } from 'yaml';
+import { isMap, parseDocument } from 'yaml';
 
 import type { RawComposeFile } from '../../models/composeFile.model';
 import { getLogger } from '../../utils/logger';
@@ -34,7 +34,7 @@ import type {
   ReplacedCertificate,
 } from './proxyCertificate.model';
 
-const LOG = '[proxy-certificate]';
+export const LOG = '[proxy-certificate]';
 
 /** `keep` turns off the certificate DR setup generates by itself. */
 export const DR_PROXY_CERTIFICATE_ENV = 'DR_PROXY_CERTIFICATE';
@@ -57,13 +57,19 @@ const samePath = (left: string, right: string): boolean =>
     ? left.toLowerCase() === right.toLowerCase()
     : left === right;
 
+// A source that is a name, not a path, is a named volume: Docker keeps it, not the kit folder
+const isNamedVolume = (source: string): boolean =>
+  /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(source);
+
 const shortMount = (volume: string): Mount | null => {
   // source:target[:options]; a Windows target starts with a drive letter
   const match = /^(.+?):((?:[a-zA-Z]:)?\/[^:]*)(?::[a-zA-Z,]+)?$/.exec(
     slashes(volume),
   );
 
-  return match ? { source: match[1], target: match[2] } : null;
+  return match && !isNamedVolume(match[1])
+    ? { source: match[1], target: match[2] }
+    : null;
 };
 
 /** The bind mounts of a service, short and long syntax alike. */
@@ -76,9 +82,11 @@ export const bindMounts = (service: unknown): ReadonlyArray<Mount> => {
       return mount ? [mount] : [];
     }
 
-    const { source, target } = (volume ?? {}) as Record<string, unknown>;
+    const { source, target, type } = (volume ?? {}) as Record<string, unknown>;
 
-    return typeof source === 'string' && typeof target === 'string'
+    return type !== 'volume' &&
+      typeof source === 'string' &&
+      typeof target === 'string'
       ? [{ source: slashes(source), target: slashes(target) }]
       : [];
   });
@@ -140,7 +148,13 @@ const stringAt = (
 export const certificateFilesOf = (
   certsYaml: string,
 ): Readonly<{ certFile: string; keyFile: string }> | null => {
-  const document = parse(certsYaml) as unknown;
+  const parsed = parseDocument(certsYaml);
+
+  if (parsed.errors.length > 0) {
+    return null;
+  }
+
+  const document = parsed.toJS() as unknown;
   const fromStore = ['certFile', 'keyFile'].map(key =>
     stringAt(document, ['tls', 'stores', 'default', 'defaultCertificate', key]),
   );
@@ -200,6 +214,13 @@ export const locateProxyCertificate = async (
   const certsYaml = certsHostPath
     ? await readIfExists(conductorPathOf(certsHostPath))
     : null;
+  if (certsYaml !== null && parseDocument(certsYaml).errors.length > 0) {
+    return {
+      kind: 'unavailable',
+      reason: `${basename(certsFile)} of the reverse proxy is not valid YAML.`,
+    };
+  }
+
   const files = certsYaml === null ? null : certificateFilesOf(certsYaml);
 
   if (!files) {
@@ -456,25 +477,24 @@ const writeRecord = async (record: string | null): Promise<void> => {
   }
 };
 
-// A new certificate is recorded before its files are written, and the previous files are put
-// back before their record: a Conductor stopped half-way still takes the files on disk as its own.
-const writeFiles = async (
+const writeCertificateFiles = async (
   files: ProxyCertificateFiles,
   snapshot: Readonly<Snapshot>,
-  order: 'record-first' | 'record-last',
 ): Promise<void> => {
-  if (order === 'record-first') {
-    await writeRecord(snapshot.record);
-  }
-
   await writeKey(files.keyPath, snapshot.key, snapshot.keyMode);
   await safeWriteFile(files.certificatePath, snapshot.certificate, {
     mode: 'in-place',
   });
+};
 
-  if (order === 'record-last') {
-    await writeRecord(snapshot.record);
-  }
+// A new certificate is recorded before its files are written, and the previous files are put
+// back before their record: a Conductor stopped half-way still takes the files on disk as its own.
+const restoreFiles = async (
+  files: ProxyCertificateFiles,
+  snapshot: Readonly<Snapshot>,
+): Promise<void> => {
+  await writeCertificateFiles(files, snapshot);
+  await writeRecord(snapshot.record);
 };
 
 export type ReplaceDependencies = Readonly<{
@@ -527,26 +547,25 @@ export const replaceProxyCertificate = async (
     previousSha256: current?.generated ? current.sha256 : null,
   };
 
+  const recordText = `${JSON.stringify(record, null, 2)}\n`;
+
+  // Written whole or not at all: when it fails, nothing on disk has changed
+  await writeRecord(recordText);
+
   try {
-    await writeFiles(
-      files,
-      {
-        certificate: generated.certificatePem,
-        key: generated.keyPem,
-        keyMode: KEY_MODE,
-        record: `${JSON.stringify(record, null, 2)}\n`,
-      },
-      'record-first',
-    );
+    await writeCertificateFiles(files, {
+      certificate: generated.certificatePem,
+      key: generated.keyPem,
+      keyMode: KEY_MODE,
+      record: recordText,
+    });
   } catch (error) {
-    await writeFiles(files, before, 'record-last').catch(
-      (restoreError: unknown) => {
-        logger.error(
-          { error: restoreError },
-          `${LOG} the previous certificate of ${files.proxyService} cannot be put back: its files are in ${backup}`,
-        );
-      },
-    );
+    await restoreFiles(files, before).catch((restoreError: unknown) => {
+      logger.error(
+        { error: restoreError },
+        `${LOG} the previous certificate of ${files.proxyService} cannot be put back: its files are in ${backup}`,
+      );
+    });
     throw error;
   }
 
@@ -566,7 +585,7 @@ export const replaceProxyCertificate = async (
         `${LOG} ${files.proxyService} did not restart: putting the previous certificate back`,
       );
       try {
-        await writeFiles(files, before, 'record-last');
+        await restoreFiles(files, before);
       } catch (writeError) {
         logger.error(
           { error: writeError },
@@ -754,37 +773,9 @@ export const planSiteProxyCertificate = async (
       } catch (error) {
         logger.warn(
           { error },
-          `${LOG} DR setup goes on without a certificate of this site: ${error instanceof Error ? error.message : String(error)}`,
+          `${LOG} DR setup goes on without a certificate of this site (${error instanceof Error ? error.message : String(error)}): generate one with POST /disaster-recovery/proxy-certificate`,
         );
       }
     },
   };
-};
-
-/** The proxy service DR setup would restart for `siteUrl`, none when it keeps its certificate. Never throws. */
-export const siteProxyRestarting = async (
-  compose: Readonly<Partial<RawComposeFile>>,
-  siteUrl: string,
-  now: Readonly<Date> = new Date(),
-): Promise<ReadonlyArray<string>> =>
-  (
-    await planSiteProxyCertificate(async () => compose, siteUrl, {
-      ...defaultDependencies,
-      now: () => new Date(now.getTime()),
-    })
-  ).restarting;
-
-/** Decides and runs at once: `planSiteProxyCertificate`, then its `run`. Never throws. */
-export const ensureSiteProxyCertificate = async (
-  compose: Readonly<Partial<RawComposeFile>>,
-  siteUrl: string,
-  dependencies: ReplaceDependencies = defaultDependencies,
-): Promise<void> => {
-  const plan = await planSiteProxyCertificate(
-    async () => compose,
-    siteUrl,
-    dependencies,
-  );
-
-  await plan.run();
 };

@@ -4,7 +4,10 @@ import { readComposeFile } from '../../../helpers/composeFile/readComposeFile/re
 import describeFailure from '../../../helpers/describeFailure/describeFailure';
 import buildModeUnknownReply from '../../../helpers/orchestrator/buildModeUnknownReply/buildModeUnknownReply';
 import { getDecidedOrchestrator } from '../../../helpers/orchestrator/getOrchestrator/getOrchestrator';
-import { replaceProxyCertificate } from '../../../helpers/proxyCertificate/proxyCertificate';
+import {
+  LOG,
+  replaceProxyCertificate,
+} from '../../../helpers/proxyCertificate/proxyCertificate';
 import {
   ProxyCertificateRefusal,
   SWARM_REASON,
@@ -116,11 +119,11 @@ const postProxyCertificate: DisasterRecoveryHandler = async (
       await replaced.restart().catch((error: unknown) => {
         logger.error(
           { error },
-          '[proxy-certificate] the reverse proxy did not restart with the new certificate',
+          `${LOG} the reverse proxy did not restart with the new certificate`,
         );
       });
     } catch (error) {
-      logger.error({ error }, `[proxy-certificate] ${FAILED}`);
+      logger.error({ error }, `${LOG} ${FAILED}`);
       answer.resolve(failureReply(error));
     }
 
@@ -149,7 +152,7 @@ const postProxyCertificate: DisasterRecoveryHandler = async (
         .catch((error: unknown) => {
           logger.error(
             { error },
-            '[proxy-certificate] could not tell when the reply was flushed',
+            `${LOG} could not tell when the reply was flushed`,
           );
         })
         .finally(() => flushed.resolve(undefined));

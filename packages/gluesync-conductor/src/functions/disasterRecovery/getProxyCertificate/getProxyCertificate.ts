@@ -2,7 +2,10 @@ import buildLocalErrorReply from '../../../diagnosis/buildLocalErrorReply';
 import describeFailure from '../../../helpers/describeFailure/describeFailure';
 import buildModeUnknownReply from '../../../helpers/orchestrator/buildModeUnknownReply/buildModeUnknownReply';
 import { getDecidedOrchestrator } from '../../../helpers/orchestrator/getOrchestrator/getOrchestrator';
-import { inspectProxyCertificate } from '../../../helpers/proxyCertificate/proxyCertificate';
+import {
+  inspectProxyCertificate,
+  LOG,
+} from '../../../helpers/proxyCertificate/proxyCertificate';
 import { readComposeFile } from '../../../helpers/composeFile/readComposeFile/readComposeFile';
 import { getLogger } from '../../../utils/logger';
 import type { DisasterRecoveryHandler } from '../disasterRecovery.model';
@@ -26,7 +29,7 @@ const getProxyCertificate: DisasterRecoveryHandler = async (request, reply) => {
 
     reply.code(200).send({ success: true, data: state });
   } catch (error) {
-    getLogger().error({ error }, `[proxy-certificate] ${READ_FAILED}`);
+    getLogger().error({ error }, `${LOG} ${READ_FAILED}`);
 
     const local = buildLocalErrorReply(error, READ_FAILED);
 

@@ -19,13 +19,11 @@ import {
   bindMounts,
   certificateFilesOf,
   conductorPathOf,
-  ensureSiteProxyCertificate,
   planSiteProxyCertificate,
   hostPathOf,
   inspectProxyCertificate,
   locateProxyCertificate,
   replaceProxyCertificate,
-  siteProxyRestarting,
 } from './proxyCertificate';
 
 const ROOT = '/opt/gluesync-conductor/root-folder';
@@ -97,6 +95,32 @@ beforeEach(async () => {
   await writeFile(keyPath(), KIT_KEY, { mode: 0o644 });
 });
 
+// DR setup decides and runs at once in these tests: the 202 and the step after the recreate share one plan.
+const ensureSiteProxyCertificate = async (
+  composeFile: Readonly<object>,
+  siteUrl: string,
+  dependencies: Parameters<typeof planSiteProxyCertificate>[2],
+): Promise<void> =>
+  (
+    await planSiteProxyCertificate(
+      async () => composeFile,
+      siteUrl,
+      dependencies,
+    )
+  ).run();
+
+const siteProxyRestarting = async (
+  composeFile: Readonly<object>,
+  siteUrl: string,
+  now: Readonly<Date> = new Date(),
+): Promise<ReadonlyArray<string>> =>
+  (
+    await planSiteProxyCertificate(async () => composeFile, siteUrl, {
+      ...restarts().dependencies,
+      now: () => new Date(now.getTime()),
+    })
+  ).restarting;
+
 afterEach(async () => {
   await rm(kit(), { recursive: true, force: true });
 });
@@ -114,13 +138,30 @@ describe('paths of the proxy', () => {
           '\\\\.\\pipe\\docker_engine:\\\\.\\pipe\\docker_engine',
           { type: 'bind', source: './shared', target: '/opt/gluesync/shared' },
           'named-volume',
+          'certs:/etc/traefik/certs',
+          'certs_v2.1:/etc/traefik/old:ro',
+          { type: 'volume', source: 'certs', target: '/etc/traefik/more' },
+          '/var/run/docker.sock:/var/run/docker.sock',
         ],
       }),
       [
         { source: './proxy', target: 'C:/etc/traefik' },
         { source: '//./pipe/docker_engine', target: '//./pipe/docker_engine' },
         { source: './shared', target: '/opt/gluesync/shared' },
+        { source: '/var/run/docker.sock', target: '/var/run/docker.sock' },
       ],
+    );
+  });
+
+  it('says that a dynamic file that is not YAML cannot be read, not that it names no certificate', async () => {
+    await writeFile(join(kit(), 'proxy', 'certs.yml'), 'tls: [unclosed\n');
+
+    assert.equal(certificateFilesOf('tls: [unclosed\n'), null);
+    const located = await locateProxyCertificate(compose());
+    assert.equal(located.kind, 'unavailable');
+    assert.match(
+      located.kind === 'unavailable' ? located.reason : '',
+      /certs\.yml of the reverse proxy is not valid YAML/,
     );
   });
 

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { isMap } from 'yaml';
 
 import {
+  COMPOSE_PROJECT_LABEL,
   LabelPrefix,
   RawComposeFile,
   RawComposeService,
@@ -12,6 +13,7 @@ import { getDocker } from '../../utils/docker/getDocker';
 import { getLogger } from '../../utils/logger';
 import { readComposeFile } from '../composeFile/readComposeFile/readComposeFile';
 import safeWriteFile from '../file/safeWriteFile/safeWriteFile';
+import ownComposeProject from '../ownComposeProject/ownComposeProject';
 import spliceHttpsRedirect from './spliceHttpsRedirect';
 import { parseYamlMapping } from './yamlLikeSource';
 
@@ -96,10 +98,23 @@ export const restartProxyContainer = async (
   serviceName: string,
 ): Promise<void> => {
   const docker = getDocker();
+  // Only the proxy of this kit when the Conductor knows its compose project: other kits may share the engine
+  const project = await ownComposeProject(docker).catch((error: unknown) => {
+    logger.warn(
+      { error },
+      '[traefik-healer] the compose project of the Conductor is unknown: the proxy is found by its service alone',
+    );
+    return undefined;
+  });
 
   const labeled = await docker.listContainers({
     filters: {
-      label: [`${LabelPrefix.COMPOSE}.service=${serviceName}`],
+      label: [
+        `${LabelPrefix.COMPOSE}.service=${serviceName}`,
+        ...(project === undefined
+          ? []
+          : [`${COMPOSE_PROJECT_LABEL}=${project}`]),
+      ],
     },
   });
 

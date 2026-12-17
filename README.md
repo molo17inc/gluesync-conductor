@@ -407,7 +407,9 @@ never trusts it. Conductor gives the proxy a certificate of the site's own:
 The proxy serves this certificate to every client of the site, the browser included. A browser that accepted the
 shared kit certificate shows the certificate warning again after the restart, and the page's own requests fail until it
 is reloaded and the new certificate accepted; the same holds for any other client that trusted the old one (Courier
-callers, monitoring). The 202 of the setup names the proxy in `restarting` when this happens.
+callers, monitoring). The 202 of the setup names the proxy in `restarting` when this happens. The certificate is
+written after the reply: when that step fails, or Conductor stops before it, the setup is not undone and the site keeps
+the kit certificate, with a warning in the log; generate it then with `POST /disaster-recovery/proxy-certificate`.
 
 The certificate is self-signed: ECDSA P-256, valid 825 days, CA:false, server authentication only, every host in its
 subject alternative names. The peer site then trusts it in Core Hub (Settings, Disaster recovery, Trust between the
@@ -418,8 +420,10 @@ sites, from Core Hub 2.3.4.0), after comparing the fingerprint. What Conductor n
 
 Conductor finds the files through the proxy service of the compose file: `traefik.yml` names the dynamic file
 (`providers.file.filename`), whose `tls.stores.default.defaultCertificate` (else the first of `tls.certificates`) names the
-certificate and its key, each mapped through the bind mounts of the proxy to the kit folder Conductor mounts. The files
-are written in place (each is mounted on its own), the key with mode 0600. The previous files are copied first to
+certificate and its key, each mapped through the bind mounts of the proxy to the kit folder Conductor mounts (a named volume is not followed). The proxy restarted is the
+one of Conductor's own compose project, when Conductor knows it. The files
+are written in place (each is mounted on its own), the key with mode 0600 on Linux (on Windows it keeps the access
+rights of the file it replaces). Podman kits work as Compose ones. The previous files are copied first to
 `.conductor/proxy-certificate-backup/<UTC time>/`, and put back, with a second restart, when Docker fails to restart the
 proxy container. Conductor does not check what the restarted proxy serves: a proxy that starts but cannot read the new
 files (for example a proxy run as a user that cannot read a 0600 key) keeps the new files, and the backup is the way back.

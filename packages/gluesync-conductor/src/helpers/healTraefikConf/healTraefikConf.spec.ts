@@ -352,3 +352,48 @@ accessLog: {}
     );
   });
 });
+
+describe('restartProxyContainer', () => {
+  const load = (project: string | undefined, filters: unknown[]) =>
+    loadWithStubs<{
+      restartProxyContainer: (service: string) => Promise<void>;
+    }>(here('./healTraefikConf'), {
+      [here('../ownComposeProject/ownComposeProject')]: {
+        default: async () => project,
+      },
+      [here('../../utils/docker/getDocker')]: {
+        getDocker: () => ({
+          listContainers: async (options?: { filters?: unknown }) => {
+            filters.push(options?.filters);
+            return [{ Id: 'proxy-1', Names: ['/kit-a-reverse-proxy-1'] }];
+          },
+          getContainer: () => ({ restart: async () => undefined }),
+        }),
+      },
+    });
+
+  it('restarts only the proxy of its own compose project when it knows it', async () => {
+    const filters: unknown[] = [];
+
+    await load('kit-a', filters).restartProxyContainer('reverse-proxy');
+
+    assert.deepEqual(filters, [
+      {
+        label: [
+          'com.docker.compose.service=reverse-proxy',
+          'com.docker.compose.project=kit-a',
+        ],
+      },
+    ]);
+  });
+
+  it('finds the proxy by its service alone outside compose', async () => {
+    const filters: unknown[] = [];
+
+    await load(undefined, filters).restartProxyContainer('reverse-proxy');
+
+    assert.deepEqual(filters, [
+      { label: ['com.docker.compose.service=reverse-proxy'] },
+    ]);
+  });
+});
