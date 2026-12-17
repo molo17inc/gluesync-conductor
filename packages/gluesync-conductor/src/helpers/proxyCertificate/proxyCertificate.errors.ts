@@ -7,3 +7,6 @@ export class ProxyCertificateRefusal extends Error {
     this.name = 'ProxyCertificateRefusal';
   }
 }
+
+export const SWARM_REASON =
+  'On Swarm the reverse proxy reads its certificate from Swarm secrets, which the Conductor does not change.';

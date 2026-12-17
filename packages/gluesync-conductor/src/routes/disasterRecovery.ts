@@ -50,7 +50,7 @@ const restartingProperty = {
 const setupRestartingProperty = {
   type: 'array',
   description:
-    'The services recreated after this answer is sent, Core Hub first, then the reverse proxy when the setup gives it a certificate of this site (it is restarted once, after them). The UI loses its connection while they restart.',
+    'The services recreated after this answer is sent, Core Hub first, then the reverse proxy when the setup gives it a certificate of this site (it is restarted once, after them): a browser that accepted the previous certificate then shows its warning again and must reload. The UI loses its connection while they restart.',
   items: { type: 'string' },
 };
 
@@ -374,7 +374,12 @@ const disasterRecoveryRoutes: FastifyPluginCallback = (
               description:
                 'Why canGenerate is false, or why certificate is null; one sentence',
             },
-            warnings: { type: 'array', items: { type: 'string' } },
+            warnings: {
+              type: 'array',
+              description:
+                'Set when the certificate has expired or ends within 30 days.',
+              items: { type: 'string' },
+            },
           },
         }),
         403: REFUSED_STATES[403],
@@ -391,7 +396,7 @@ const disasterRecoveryRoutes: FastifyPluginCallback = (
       tags: ['disaster-recovery'],
       summary: 'Give the reverse proxy of this site a certificate of its own',
       description:
-        'Generates a self-signed certificate (ECDSA P-256, 825 days, CA:false, server authentication) for the hosts given, writes it with its key over the default certificate of the reverse proxy, after a backup under `.conductor/proxy-certificate-backup/<UTC time>`, answers 202, then restarts the reverse proxy: the UI loses its connection for a moment. Only the shared certificate of the kits, or one this Conductor generated, is replaced; a certificate of the customer is answered with 409. If the proxy does not restart, the previous certificate is put back. The peer site then trusts the new certificate in Core Hub, after comparing its fingerprint.',
+        'Generates a self-signed certificate (ECDSA P-256, 825 days, CA:false, server authentication) for the hosts given, writes it with its key over the default certificate of the reverse proxy, after a backup under `.conductor/proxy-certificate-backup/<UTC time>`, answers 202, then restarts the reverse proxy: the UI loses its connection for a moment. Only the shared certificate of the kits, or one this Conductor generated, is replaced; a certificate of the customer is answered with 409. If Docker fails to restart the proxy container, the previous certificate is put back (what a restarted proxy serves is not checked). A browser that accepted the previous certificate shows its warning again and must reload. The peer site then trusts the new certificate in Core Hub, after comparing its fingerprint.',
       body: {
         type: 'object',
         required: ['hosts'],

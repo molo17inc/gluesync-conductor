@@ -5,7 +5,10 @@ import describeFailure from '../../../helpers/describeFailure/describeFailure';
 import buildModeUnknownReply from '../../../helpers/orchestrator/buildModeUnknownReply/buildModeUnknownReply';
 import { getDecidedOrchestrator } from '../../../helpers/orchestrator/getOrchestrator/getOrchestrator';
 import { replaceProxyCertificate } from '../../../helpers/proxyCertificate/proxyCertificate';
-import { ProxyCertificateRefusal } from '../../../helpers/proxyCertificate/proxyCertificate.errors';
+import {
+  ProxyCertificateRefusal,
+  SWARM_REASON,
+} from '../../../helpers/proxyCertificate/proxyCertificate.errors';
 import type { ReplacedCertificate } from '../../../helpers/proxyCertificate/proxyCertificate.model';
 import { validateHosts } from '../../../helpers/proxyCertificateMaterial/proxyCertificateMaterial';
 import deferred from '../../../utils/deferred';
@@ -16,15 +19,13 @@ import type {
   DisasterRecoveryHandler,
   DisasterRecoveryReplyBody,
 } from '../disasterRecovery.model';
+import refuseBusy from '../refuseBusy/refuseBusy';
 import { whenFlushed } from '../runDisasterRecoveryChange/runDisasterRecoveryChange';
 
 export const PROXY_CERTIFICATE_ACTION = 'dr-proxy-certificate';
 
 const FAILED = 'Failed to replace the certificate of the reverse proxy';
 const REFUSED = 'The certificate of the reverse proxy cannot be replaced';
-const SWARM =
-  'On Swarm the reverse proxy reads its certificate from Swarm secrets, which the Conductor does not change.';
-const RETRY_AFTER_SECONDS = '30';
 
 type Reply = Readonly<{ statusCode: number; body: DisasterRecoveryReplyBody }>;
 
@@ -92,7 +93,7 @@ const postProxyCertificate: DisasterRecoveryHandler = async (
       }
 
       if (orchestrator.mode === 'swarm') {
-        answer.resolve(errorReply(409, REFUSED, SWARM));
+        answer.resolve(errorReply(409, REFUSED, SWARM_REASON));
         return done();
       }
 
@@ -134,12 +135,7 @@ const postProxyCertificate: DisasterRecoveryHandler = async (
   if (entry.kind !== 'started') {
     const { running } = entry;
 
-    reply.header('Retry-After', RETRY_AFTER_SECONDS);
-    reply.code(409).send({
-      success: false,
-      error: 'Another container action is in progress',
-      details: `"${running.action}" started at ${running.since}; try again when it has finished`,
-    });
+    refuseBusy(reply, running);
     return;
   }
 

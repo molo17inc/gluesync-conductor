@@ -165,7 +165,7 @@ describe('postProxyCertificate', () => {
     const unknownRes = await unknown.post(['a.example.com']);
 
     assert.equal(busyRes.statusCode, 409);
-    assert.equal(busyRes.headers['retry-after'], '30');
+    assert.equal(busyRes.headers['retry-after'], '60');
     assert.equal(unknownRes.statusCode, 503);
     assert.deepEqual([...busy.events, ...unknown.events], []);
     await busy.app.close();

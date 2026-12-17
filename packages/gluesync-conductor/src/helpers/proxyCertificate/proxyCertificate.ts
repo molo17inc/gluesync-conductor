@@ -14,12 +14,17 @@ import {
   restartProxyContainer,
 } from '../healTraefikConf/healTraefikConf';
 import {
+  MAX_HOSTS,
   describeCertificate,
   generateProxyCertificate,
   parseCertificate,
+  validateHosts,
 } from '../proxyCertificateMaterial/proxyCertificateMaterial';
 import type { ProxyCertificate } from '../proxyCertificateMaterial/proxyCertificateMaterial.model';
-import { ProxyCertificateRefusal } from './proxyCertificate.errors';
+import {
+  ProxyCertificateRefusal,
+  SWARM_REASON,
+} from './proxyCertificate.errors';
 import type {
   GeneratedRecord,
   LocatedFiles,
@@ -290,13 +295,38 @@ const describeFile = async (
   }
 };
 
-const SWARM_REASON =
-  'On Swarm the reverse proxy reads its certificate from Swarm secrets, which the Conductor does not change.';
+// A generated certificate this close to its end is generated again by DR setup.
+const RENEW_BEFORE_MILLIS = 30 * 24 * 60 * 60 * 1000;
+
+const expiresSoon = (
+  certificate: Readonly<ProxyCertificate>,
+  now: Readonly<Date>,
+): boolean =>
+  new Date(certificate.notAfter).getTime() - now.getTime() <
+  RENEW_BEFORE_MILLIS;
+
+const expiryWarnings = (
+  certificate: Readonly<ProxyCertificate>,
+  now: Readonly<Date>,
+): ReadonlyArray<string> => {
+  if (new Date(certificate.notAfter).getTime() <= now.getTime()) {
+    return [
+      `The certificate of the reverse proxy expired on ${certificate.notAfter}: the peer site refuses it. Generate a new one, and trust it on the peer site.`,
+    ];
+  }
+
+  return expiresSoon(certificate, now)
+    ? [
+        `The certificate of the reverse proxy expires on ${certificate.notAfter}. Generate a new one, and trust it on the peer site.`,
+      ]
+    : [];
+};
 
 /** What the proxy of this site serves, and whether the Conductor may replace it. */
 export const inspectProxyCertificate = async (
   compose: Readonly<Partial<RawComposeFile>>,
   orchestratorMode: 'compose' | 'swarm',
+  now: Readonly<Date> = new Date(),
 ): Promise<ProxyCertificateState> => {
   const base = { automatic: isAutomatic(), warnings: [] };
 
@@ -331,6 +361,7 @@ export const inspectProxyCertificate = async (
     certificate,
     canGenerate: refusal === null,
     reason: refusal,
+    warnings: certificate === null ? [] : expiryWarnings(certificate, now),
   };
 };
 
@@ -344,12 +375,15 @@ const utcStamp = (now: Readonly<Date>): string =>
 type Snapshot = Readonly<{
   certificate: string;
   key: string;
+  /** The mode the key file is left with */
+  keyMode: number;
   record: string | null;
 }>;
 
 const snapshotOf = async (files: ProxyCertificateFiles): Promise<Snapshot> => ({
   certificate: await readFile(files.certificatePath, 'utf8'),
   key: await readFile(files.keyPath, 'utf8'),
+  keyMode: (await stat(files.keyPath)).mode % 0o1000,
   record: await readIfExists(await recordPath()),
 });
 
@@ -372,20 +406,29 @@ const backUp = async (
 };
 
 // In place: the proxy mounts each file on its own, and keeps the inode it was mounted with. The
-// mode is set first, so the new key is never readable under the mode of the old file.
-const writeKey = async (path: string, pem: string): Promise<void> => {
+// mode is narrowed first, so the new key is never readable under the mode of the old file, and
+// set to the one asked for once the content is written (the previous one, on a rollback).
+const writeKey = async (
+  path: string,
+  pem: string,
+  mode: number,
+): Promise<void> => {
   if (!isWindows()) {
     await chmod(path, KEY_MODE);
   }
 
   await safeWriteFile(path, pem, { mode: 'in-place' });
+
+  if (!isWindows() && mode !== KEY_MODE) {
+    await chmod(path, mode);
+  }
 };
 
 const writeFiles = async (
   files: ProxyCertificateFiles,
   snapshot: Readonly<Snapshot>,
 ): Promise<void> => {
-  await writeKey(files.keyPath, snapshot.key);
+  await writeKey(files.keyPath, snapshot.key, snapshot.keyMode);
   await safeWriteFile(files.certificatePath, snapshot.certificate, {
     mode: 'in-place',
   });
@@ -450,6 +493,7 @@ export const replaceProxyCertificate = async (
     await writeFiles(files, {
       certificate: generated.certificatePem,
       key: generated.keyPem,
+      keyMode: KEY_MODE,
       record: `${JSON.stringify(record, null, 2)}\n`,
     });
   } catch (error) {
@@ -462,6 +506,9 @@ export const replaceProxyCertificate = async (
   );
 
   const restart = async (): Promise<void> => {
+    logger.info(
+      `${LOG} restarting ${files.proxyService} to serve ${certificate.sha256}`,
+    );
     try {
       await dependencies.restartProxy(files.proxyService);
     } catch (error) {
@@ -520,18 +567,12 @@ const hostOf = (url: string): string | null => {
   }
 };
 
-// A generated certificate this close to its end is generated again by DR setup.
-const RENEW_BEFORE_MILLIS = 30 * 24 * 60 * 60 * 1000;
-
-const expiresSoon = (
-  certificate: Readonly<ProxyCertificate>,
-  now: Readonly<Date>,
-): boolean =>
-  new Date(certificate.notAfter).getTime() - now.getTime() <
-  RENEW_BEFORE_MILLIS;
-
 type SiteDecision =
-  | Readonly<{ generate: true; host: string; proxyService: string }>
+  | Readonly<{
+      generate: true;
+      hosts: ReadonlyArray<string>;
+      proxyService: string;
+    }>
   | Readonly<{ generate: false; message: string }>;
 
 /** Whether DR setup gives the proxy a certificate naming the host of `siteUrl`, and why not. */
@@ -558,23 +599,26 @@ const decideSiteProxyCertificate = async (
   }
 
   const located = await locateProxyCertificate(compose);
-  const state = await inspectProxyCertificate(compose, 'compose');
 
-  if (
-    located.kind === 'unavailable' ||
-    !state.canGenerate ||
-    state.certificate === null
-  ) {
+  if (located.kind === 'unavailable') {
+    return { generate: false, message: `left as it is: ${located.reason}` };
+  }
+
+  const record = await readGeneratedRecord();
+  const certificate = await describeFile(located.files, record);
+  const refusal = refusalOf(certificate);
+
+  if (refusal !== null || certificate === null) {
     return {
       generate: false,
-      message: `left as it is: ${state.reason ?? 'nothing to change'}`,
+      message: `left as it is: ${refusal ?? UNREADABLE}`,
     };
   }
 
   if (
-    state.certificate.generated &&
-    namesHost(state.certificate, host) &&
-    !expiresSoon(state.certificate, now)
+    certificate.generated &&
+    namesHost(certificate, host) &&
+    !expiresSoon(certificate, now)
   ) {
     return {
       generate: false,
@@ -582,7 +626,29 @@ const decideSiteProxyCertificate = async (
     };
   }
 
-  return { generate: true, host, proxyService: located.files.proxyService };
+  // The hosts given to POST before are kept, after the one of this site; one that is no host is dropped
+  const recorded: ReadonlyArray<unknown> =
+    certificate.generated && Array.isArray(record?.hosts) ? record.hosts : [];
+  const previous = recorded.filter(
+    (name): name is string =>
+      typeof name === 'string' && validateHosts([name]).valid,
+  );
+  const check = validateHosts(
+    [host, ...previous.filter(name => name !== host)].slice(0, MAX_HOSTS),
+  );
+
+  if (!check.valid) {
+    return {
+      generate: false,
+      message: `left as it is: ${check.problems.join('; ')}`,
+    };
+  }
+
+  return {
+    generate: true,
+    hosts: check.hosts,
+    proxyService: located.files.proxyService,
+  };
 };
 
 /**
@@ -634,14 +700,14 @@ export const ensureSiteProxyCertificate = async (
 
     const replaced = await replaceProxyCertificate(
       compose,
-      [decision.host],
+      decision.hosts,
       dependencies,
     );
     await replaced.restart();
   } catch (error) {
     logger.warn(
       { error },
-      `${LOG} the proxy keeps its certificate: ${error instanceof Error ? error.message : String(error)}`,
+      `${LOG} DR setup goes on without a certificate of this site: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
 };

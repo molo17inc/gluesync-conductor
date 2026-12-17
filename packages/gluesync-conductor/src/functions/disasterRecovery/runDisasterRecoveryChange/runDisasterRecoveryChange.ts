@@ -17,6 +17,7 @@ import { getLogger } from '../../../utils/logger';
 import { enterContainerAction } from '../../container/doContainersAction/doContainersAction';
 import type { DoContainersActionResponse } from '../../container/doContainersAction/doContainersAction.model';
 import type { DisasterRecoveryReplyBody } from '../disasterRecovery.model';
+import refuseBusy from '../refuseBusy/refuseBusy';
 import type { RunDisasterRecoveryChange } from './runDisasterRecoveryChange.model';
 
 type Reply = Readonly<{ statusCode: number; body: DisasterRecoveryReplyBody }>;
@@ -24,7 +25,6 @@ type Reply = Readonly<{ statusCode: number; body: DisasterRecoveryReplyBody }>;
 const SETUP_FAILED = 'Failed to change disaster recovery';
 
 // Seconds a refused caller should wait before asking again: a recreate and the stability window of Core Hub
-const RETRY_AFTER_SECONDS = '60';
 
 // The reply travels back through the very Core Hub that is about to be recreated: it must have
 // left, and had the time to be forwarded, before that happens
@@ -194,13 +194,7 @@ const runDisasterRecoveryChange: RunDisasterRecoveryChange = async (
       { running, requested: plan.action },
       '[disaster-recovery] refused: a container action is running',
     );
-    reply.header('Retry-After', RETRY_AFTER_SECONDS);
-    reply.code(409);
-    reply.send({
-      success: false,
-      error: 'Another container action is in progress',
-      details: `"${running.action}" started at ${running.since}; try again when it has finished`,
-    });
+    refuseBusy(reply, running);
     return;
   }
 

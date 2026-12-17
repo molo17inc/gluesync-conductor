@@ -394,13 +394,20 @@ never trusts it. Conductor gives the proxy a certificate of the site's own:
   generates a certificate naming the host of this site's URL (`thisSite.url`, or the joiner's URL in the pairing code),
   writes it with its key over the files the proxy serves as its default certificate, and restarts the proxy once, after
   Core Hub and Chronos (the 202 of the setup lists it in `restarting`). It does this only when the proxy still serves the
-  shared kit certificate, or one Conductor generated that does not name the host yet or ends within 30 days. A failure is
-  logged and leaves the setup as it is.
+  shared kit certificate, or one Conductor generated that does not name the host yet or ends within 30 days; the hosts a
+  POST gave before are kept, after the site's own. A host that is not a DNS name or an IP address a peer can connect to
+  is never used. A failure is logged and leaves the setup as it is.
 - **On request.** `GET /disaster-recovery/proxy-certificate` shows the certificate the proxy serves (subject, names,
-  validity, SHA-256 fingerprint, `sharedKitKey`, `generated`; never a key), and whether Conductor may replace it.
+  validity, SHA-256 fingerprint, `sharedKitKey`, `generated`; never a key), whether Conductor may replace it, and in
+  `warnings` when it has expired or ends within 30 days.
   `POST /disaster-recovery/proxy-certificate` with `{"hosts": ["dr-a.example.com"]}` (1 to 10 DNS names or IP addresses
-  the peer reaches this site at; no wildcard, zone index or unspecified address) generates one, answers 202, then restarts the proxy. Both need the role that may modify
-  the configuration.
+  the peer reaches this site at; no wildcard, zone index or unspecified address) generates one, answers 202, then
+  restarts the proxy. Both need the role that may modify the configuration.
+
+The proxy serves this certificate to every client of the site, the browser included. A browser that accepted the
+shared kit certificate shows the certificate warning again after the restart, and the page's own requests fail until it
+is reloaded and the new certificate accepted; the same holds for any other client that trusted the old one (Courier
+callers, monitoring). The 202 of the setup names the proxy in `restarting` when this happens.
 
 The certificate is self-signed: ECDSA P-256, valid 825 days, CA:false, server authentication only, every host in its
 subject alternative names. The peer site then trusts it in Core Hub (Settings, Disaster recovery, Trust between the
@@ -413,7 +420,9 @@ Conductor finds the files through the proxy service of the compose file: `traefi
 (`providers.file.filename`), whose `tls.stores.default.defaultCertificate` (else the first of `tls.certificates`) names the
 certificate and its key, each mapped through the bind mounts of the proxy to the kit folder Conductor mounts. The files
 are written in place (each is mounted on its own), the key with mode 0600. The previous files are copied first to
-`.conductor/proxy-certificate-backup/<UTC time>/`, and put back, with a second restart, when the proxy does not restart.
+`.conductor/proxy-certificate-backup/<UTC time>/`, and put back, with a second restart, when Docker fails to restart the
+proxy container. Conductor does not check what the restarted proxy serves: a proxy that starts but cannot read the new
+files (for example a proxy run as a user that cannot read a 0600 key) keeps the new files, and the backup is the way back.
 Conductor records the fingerprint it generated in `.conductor/proxy-certificate.json`. Disabling DR leaves the certificate
 in place: it is the site's identity, and the peer may still trust it.
 

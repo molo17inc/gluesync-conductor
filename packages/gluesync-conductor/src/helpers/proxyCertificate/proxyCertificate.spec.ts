@@ -247,6 +247,26 @@ describe('inspectProxyCertificate', () => {
     );
   });
 
+  it('warns when the certificate has expired or ends within 30 days', async () => {
+    const generated = generateProxyCertificate(
+      ['a.example.com'],
+      new Date('2026-12-17T10:00:00Z'),
+    );
+    await writeFile(certificatePath(), generated.certificatePem);
+    const state = await inspectProxyCertificate(compose(), 'compose');
+    const end = new Date(state.certificate?.notAfter ?? 0).getTime();
+    const at = (days: number) =>
+      inspectProxyCertificate(
+        compose(),
+        'compose',
+        new Date(end - days * 24 * 3600 * 1000),
+      );
+
+    assert.deepEqual((await at(31)).warnings, []);
+    assert.match((await at(10)).warnings.join(), /expires on/);
+    assert.match((await at(-1)).warnings.join(), /expired on/);
+  });
+
   it('says that Swarm keeps its certificate in secrets', async () => {
     process.env.DR_PROXY_CERTIFICATE = 'keep';
 
@@ -332,6 +352,7 @@ describe('replaceProxyCertificate', () => {
       KIT_CERTIFICATE_PEM,
     );
     assert.equal(await readFile(keyPath(), 'utf8'), KIT_KEY);
+    assert.equal((await stat(keyPath())).mode % 0o1000, 0o644);
     assert.equal(
       (await inspectProxyCertificate(compose(), 'compose')).certificate
         ?.generated,
@@ -417,6 +438,49 @@ describe('ensureSiteProxyCertificate', () => {
       [],
     );
     assert.deepEqual(await siteProxyRestarting({}, site, now), []);
+  });
+
+  it('keeps the hosts a POST gave, after the one of the site', async () => {
+    const { calls, dependencies } = restarts();
+    await replaceProxyCertificate(
+      compose(),
+      ['dr-a.example.com', '10.0.0.1'],
+      dependencies,
+    );
+
+    await ensureSiteProxyCertificate(
+      compose(),
+      'https://Site-A.example.com:1717',
+      dependencies,
+    );
+
+    assert.equal(calls.length, 1);
+    const state = await inspectProxyCertificate(compose(), 'compose');
+    assert.deepEqual(state.certificate?.names, [
+      'site-a.example.com',
+      'dr-a.example.com',
+      '10.0.0.1',
+    ]);
+  });
+
+  it('never generates for a host a peer cannot connect to', async () => {
+    const { calls, dependencies } = restarts();
+
+    await ensureSiteProxyCertificate(
+      compose(),
+      'https://0.0.0.0:1717',
+      dependencies,
+    );
+
+    assert.deepEqual(calls, []);
+    assert.deepEqual(
+      await siteProxyRestarting(compose(), 'https://0.0.0.0:1717'),
+      [],
+    );
+    assert.equal(
+      await readFile(certificatePath(), 'utf8'),
+      KIT_CERTIFICATE_PEM,
+    );
   });
 
   it('leaves the certificate alone with DR_PROXY_CERTIFICATE=keep', async () => {
