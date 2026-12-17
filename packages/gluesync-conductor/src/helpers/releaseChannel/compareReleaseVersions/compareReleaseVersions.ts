@@ -119,13 +119,13 @@ const compareRest = (
   if (COMMIT.test(a) || COMMIT.test(b)) {
     return null;
   }
-  const ca = COUNTED.exec(a);
-  const cb = COUNTED.exec(b);
+  const [, labelA, countA] = COUNTED.exec(a) ?? [];
+  const [, labelB, countB] = COUNTED.exec(b) ?? [];
 
-  if (ca === null || cb === null || ca[1] !== cb[1]) {
+  if (labelA === undefined || labelA !== labelB) {
     return null;
   }
-  return Math.sign(Number(cb[2]) - Number(ca[2]));
+  return Math.sign(Number(countB) - Number(countA));
 };
 
 const compareReleaseVersions: CompareReleaseVersions = (running, target) => {
