@@ -330,6 +330,56 @@ const startCoreHub = async () => {
   };
 
   // ---- sandbox admin API (runner only)
+  const adminPostRoutes = new Map([
+    [
+      '/__sandbox/chaos',
+      async (req, res) => {
+        const body = await readBody(req);
+        state.chaos = { ...state.chaos, ...body };
+        Object.keys(state.chaos).forEach(k => state.chaos[k] === null && delete state.chaos[k]);
+        persist();
+        log('warn', 'chaos updated', { chaos: state.chaos });
+        return send(res, 200, { chaos: state.chaos });
+      },
+    ],
+    [
+      '/__sandbox/revoke',
+      async (req, res) => {
+        const body = await readBody(req);
+        const s = state.sessions[body.token];
+        if (s) s.revoked = true;
+        persist();
+        return send(res, 200, { revoked: !!s });
+      },
+    ],
+    ['/__sandbox/ws-drop', dropModuleSockets],
+    // Core Hub ends a module's session once it goes unused for its session duration (72 h by
+    // default) while the module WebSocket stays up: the tokens stop working, the sockets stay
+    [
+      '/__sandbox/expire-module-tokens',
+      async (req, res) => {
+        const expired = Object.keys(state.moduleTokens).length;
+        state.moduleTokens = {};
+        persist();
+        log('warn', 'module tokens expired', { expired, sockets: wss.clients.size });
+        return send(res, 200, { expired, sockets: wss.clients.size });
+      },
+    ],
+    // { pipelines: [{ id, name, running, isInMaintenanceMode, configurationCompleted }] } replaces them
+    // and clears the events; { events: [] } only clears the events
+    [
+      '/__sandbox/pipelines',
+      async (req, res) => {
+        const body = await readBody(req);
+        if (Array.isArray(body.pipelines)) state.pipelines = body.pipelines;
+        state.legacyCoreHub = body.legacyCoreHub === true;
+        state.pipelineEvents = [];
+        persist();
+        return send(res, 200, { pipelines: state.pipelines });
+      },
+    ],
+  ]);
+
   const sandboxAdmin = async (req, res, p) => {
     if (!isAdmin(req)) return send(res, 403, { error: 'admin token required' });
     if (p === '/__sandbox/state') {
@@ -343,41 +393,8 @@ const startCoreHub = async () => {
         pipelineEvents: state.pipelineEvents.length,
       });
     }
-    if (p === '/__sandbox/chaos' && req.method === 'POST') {
-      const body = await readBody(req);
-      state.chaos = { ...state.chaos, ...body };
-      Object.keys(state.chaos).forEach(k => state.chaos[k] === null && delete state.chaos[k]);
-      persist();
-      log('warn', 'chaos updated', { chaos: state.chaos });
-      return send(res, 200, { chaos: state.chaos });
-    }
-    if (p === '/__sandbox/revoke' && req.method === 'POST') {
-      const body = await readBody(req);
-      const s = state.sessions[body.token];
-      if (s) s.revoked = true;
-      persist();
-      return send(res, 200, { revoked: !!s });
-    }
-    if (p === '/__sandbox/ws-drop' && req.method === 'POST') return dropModuleSockets(req, res);
-    // Core Hub ends a module's session once it goes unused for its session duration (72 h by
-    // default) while the module WebSocket stays up: the tokens stop working, the sockets stay
-    if (p === '/__sandbox/expire-module-tokens' && req.method === 'POST') {
-      const expired = Object.keys(state.moduleTokens).length;
-      state.moduleTokens = {};
-      persist();
-      log('warn', 'module tokens expired', { expired, sockets: wss.clients.size });
-      return send(res, 200, { expired, sockets: wss.clients.size });
-    }
-    // { pipelines: [{ id, name, running, isInMaintenanceMode, configurationCompleted }] } replaces them
-    // and clears the events; { events: [] } only clears the events
-    if (p === '/__sandbox/pipelines' && req.method === 'POST') {
-      const body = await readBody(req);
-      if (Array.isArray(body.pipelines)) state.pipelines = body.pipelines;
-      state.legacyCoreHub = body.legacyCoreHub === true;
-      state.pipelineEvents = [];
-      persist();
-      return send(res, 200, { pipelines: state.pipelines });
-    }
+    const post = req.method === 'POST' ? adminPostRoutes.get(p) : undefined;
+    if (post) return post(req, res);
     if (p === '/__sandbox/pipelines') return send(res, 200, { pipelines: state.pipelines, events: state.pipelineEvents });
     return noRoute(req, res, p);
   };

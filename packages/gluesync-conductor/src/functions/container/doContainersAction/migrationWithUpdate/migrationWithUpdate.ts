@@ -76,10 +76,8 @@ const migrationWithUpdate: MigrationWithUpdate = async (
   // The migration has no per-service reply: what was left out (an older
   // version nobody asked for, a version the catalog does not have) is logged
   if (skipped.length > 0) {
-    logger.warn(
-      { skipped },
-      `[migration] not updated: ${skipped.map(s => `${s.id} (${s.reason})`).join('; ')}`,
-    );
+    const notUpdated = skipped.map(s => `${s.id} (${s.reason})`).join('; ');
+    logger.warn({ skipped }, `[migration] not updated: ${notUpdated}`);
   }
   logger.info('[migration] docker-compose updated');
 

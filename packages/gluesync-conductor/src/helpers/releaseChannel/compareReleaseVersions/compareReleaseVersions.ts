@@ -122,9 +122,10 @@ const compareRest = (
   const ca = COUNTED.exec(a);
   const cb = COUNTED.exec(b);
 
-  return ca && cb && ca[1] === cb[1]
-    ? Math.sign(Number(cb[2]) - Number(ca[2]))
-    : null;
+  if (ca === null || cb === null || ca[1] !== cb[1]) {
+    return null;
+  }
+  return Math.sign(Number(cb[2]) - Number(ca[2]));
 };
 
 const compareReleaseVersions: CompareReleaseVersions = (running, target) => {
