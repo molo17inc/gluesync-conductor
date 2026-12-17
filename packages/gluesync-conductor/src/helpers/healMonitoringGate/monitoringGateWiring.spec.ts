@@ -8,6 +8,7 @@ import {
   applyMonitoringGate,
   coreHubAuthAddress,
   envFilePaths,
+  envMap,
   gateLabels,
   keepsGrafanaData,
   planMonitoringGate,
@@ -110,6 +111,17 @@ describe('routersFor', () => {
       ),
       [],
     );
+  });
+});
+
+describe('envMap', () => {
+  it('reads the map form, a null value as empty and a map value as JSON', () => {
+    assert.deepEqual(envMap({ A: '1.10', B: null, C: 8, D: { e: 1 } }), {
+      A: '1.10',
+      B: '',
+      C: '8',
+      D: '{"e":1}',
+    });
   });
 });
 

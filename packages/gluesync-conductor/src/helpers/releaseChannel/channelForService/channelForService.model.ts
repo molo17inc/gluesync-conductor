@@ -15,13 +15,13 @@ export type ServiceChannel = Readonly<{
 export type ChannelForService = (
   choice: ReleaseChannelChoice,
   serviceId: string,
-  /* A `ConductorServiceTypes` value as the label or the image gives it, or any other text */
+  /** A `ConductorServiceTypes` value as the label or the image gives it, or any other text */
   serviceType?: string,
 ) => ServiceChannel;
 
 export type DowngradeAllowed = (
   choice: ReleaseChannelChoice,
   serviceId: string,
-  /* A `ConductorServiceTypes` value as the label or the image gives it, or any other text */
+  /** A `ConductorServiceTypes` value as the label or the image gives it, or any other text */
   serviceType?: string,
 ) => boolean;

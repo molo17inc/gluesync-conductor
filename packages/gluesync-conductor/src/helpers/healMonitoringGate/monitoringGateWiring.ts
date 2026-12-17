@@ -75,7 +75,7 @@ export const envMap = (
     ? Object.fromEntries(
         Object.entries(environment).map(([key, value]) => [
           key,
-          String(value ?? ''),
+          value === null || value === undefined ? '' : scalarText(value),
         ]),
       )
     : {};
@@ -151,7 +151,7 @@ const describePort = (port: unknown): string => {
       ? scalarText(target)
       : `${scalarText(published)}:${scalarText(target)}`;
   }
-  return String(port);
+  return scalarText(port);
 };
 
 /** Why the service can be reached without going through Traefik, if it can. */
