@@ -1,3 +1,5 @@
+import scalarText from '../../scalarText/scalarText';
+
 /**
  * The `environment` and `labels` entries of a compose service, handled by name
  * but kept as they are written. A bare `KEY` passes the host's value through,
@@ -19,7 +21,7 @@ export const entryName = (entry: string): string => {
 };
 
 const fromMapValue = (name: string, value: unknown): string =>
-  value === null || value === undefined ? name : `${name}=${String(value)}`;
+  value === null || value === undefined ? name : `${name}=${scalarText(value)}`;
 
 /** The entries in list form, each as written; a null value of the map form is a bare name. */
 export const toEntryList = (input: ComposeEntries): ReadonlyArray<string> => {

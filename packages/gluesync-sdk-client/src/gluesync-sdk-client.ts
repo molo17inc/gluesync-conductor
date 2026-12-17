@@ -478,11 +478,9 @@ export class GluesyncSDKClient {
    * as at startup)
    */
   public renewToken = (timeoutMs: number): Promise<string | null> => {
-    if (!this._renewal) {
-      this._renewal = this._renew(timeoutMs).finally(() => {
-        this._renewal = null;
-      });
-    }
+    this._renewal ??= this._renew(timeoutMs).finally(() => {
+      this._renewal = null;
+    });
     return this._renewal;
   };
 

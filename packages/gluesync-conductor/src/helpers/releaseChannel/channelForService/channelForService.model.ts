@@ -1,5 +1,4 @@
 import {
-  ConductorServiceTypes,
   ReleaseChannelChoice,
   ReleaseChannelTypes,
 } from '../../../models/conductor.model';
@@ -16,11 +15,13 @@ export type ServiceChannel = Readonly<{
 export type ChannelForService = (
   choice: ReleaseChannelChoice,
   serviceId: string,
-  serviceType?: ConductorServiceTypes | string,
+  /** A `ConductorServiceTypes` value as the label or the image gives it, or any other text */
+  serviceType?: string,
 ) => ServiceChannel;
 
 export type DowngradeAllowed = (
   choice: ReleaseChannelChoice,
   serviceId: string,
-  serviceType?: ConductorServiceTypes | string,
+  /** A `ConductorServiceTypes` value as the label or the image gives it, or any other text */
+  serviceType?: string,
 ) => boolean;

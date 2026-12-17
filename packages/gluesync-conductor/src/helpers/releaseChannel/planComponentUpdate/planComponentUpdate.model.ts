@@ -1,6 +1,5 @@
 import { AgentInfoResponse } from '../../agentInfo/agentInfo.model';
 import {
-  ConductorServiceTypes,
   ReleaseChannelChoice,
   ReleaseChannelTypes,
 } from '../../../models/conductor.model';
@@ -36,7 +35,8 @@ export type ComponentUpdatePlan = Readonly<{
 
 export type PlanComponentUpdateInput = Readonly<{
   id: string;
-  type?: ConductorServiceTypes | string;
+  /** A `ConductorServiceTypes` value as the label or the image gives it, or any other text. */
+  type?: string;
   running: string | null | undefined;
   catalog: Readonly<AgentInfoResponse> | null | undefined;
   choice: ReleaseChannelChoice;

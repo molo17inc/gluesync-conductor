@@ -14,6 +14,7 @@ import type {
   MonitoringTarget,
   PlannedService,
 } from './healMonitoringGate.model';
+import scalarText from '../scalarText/scalarText';
 
 type ComposeJson = Partial<RawComposeFile>;
 
@@ -74,7 +75,7 @@ export const envMap = (
     ? Object.fromEntries(
         Object.entries(environment).map(([key, value]) => [
           key,
-          String(value ?? ''),
+          value === null || value === undefined ? '' : scalarText(value),
         ]),
       )
     : {};
@@ -147,10 +148,10 @@ const describePort = (port: unknown): string => {
       target: unknown;
     }>;
     return published === undefined
-      ? String(target)
-      : `${String(published)}:${String(target)}`;
+      ? scalarText(target)
+      : `${scalarText(published)}:${scalarText(target)}`;
   }
-  return String(port);
+  return scalarText(port);
 };
 
 /** Why the service can be reached without going through Traefik, if it can. */
@@ -270,7 +271,7 @@ export const planMonitoringGate = (
 const GRAFANA_DATA_DIR = String.raw`(?:/var/lib/grafana|[a-z]:[\\/]grafana[\\/]data)[\\/]?`;
 const GRAFANA_DATA_TARGET = new RegExp(`^${GRAFANA_DATA_DIR}$`, 'i');
 const GRAFANA_DATA_SHORT = new RegExp(
-  String.raw`(?:^|:)${GRAFANA_DATA_DIR}(?::[a-z,]+)?$`,
+  `(?:^|:)${GRAFANA_DATA_DIR}(?::[a-z,]+)?$`,
   'i',
 );
 
