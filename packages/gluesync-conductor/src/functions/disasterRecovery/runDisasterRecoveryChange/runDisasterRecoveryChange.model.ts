@@ -28,6 +28,11 @@ export type DisasterRecoveryChangePlan = Readonly<{
    */
   preflight?: () => Promise<Preflight>;
   change: DisasterRecoveryChange;
+  /**
+   * Run once the services are recreated, still under the lock; it must not throw (the reply is long gone). DR setup gives the
+   * reverse proxy a certificate naming this site here.
+   */
+  afterRecreate?: () => Promise<void>;
   /** The data of the 202 reply, given the services that restart. */
   accepted: (
     restarting: ReadonlyArray<string>,

@@ -383,6 +383,43 @@ The secret and the node id come from `GS_DR_SHARED_SECRET` and `GS_DR_NODE_ID` i
 | `GS_DR_NODE_ID` | from `gluesync-dr.env`, else `peer-module` | The node id this Conductor signs its answers with; a request signed with it is refused |
 | `GS_DR_CONTROL_PORT` | `1719` | The DR control port of this host's Core Hub, read for its role before a standby update |
 
+## Disaster recovery: the certificate of the reverse proxy
+
+The active Core Hub of a DR pair relays the updates of its standby site through the reverse proxy of that site
+(`https://<host>/conductor/api`), and checks its certificate, host name included. Every kit ships the same default
+certificate for the proxy (`shared/gluesync-cert.pem`, `CN=gluesync.com`), whose private key is in every kit: Core Hub
+never trusts it. Conductor gives the proxy a certificate of the site's own:
+
+- **At DR setup.** Once the first site is set up, or the second one joins, and their services are recreated, Conductor
+  generates a certificate naming the host of this site's URL (`thisSite.url`, or the joiner's URL in the pairing code),
+  writes it with its key over the files the proxy serves as its default certificate, and restarts the proxy once. It does
+  this only when the proxy still serves the shared kit certificate, or one Conductor generated that does not name the host
+  yet. A failure is logged and leaves the setup as it is.
+- **On request.** `GET /disaster-recovery/proxy-certificate` shows the certificate the proxy serves (subject, names,
+  validity, SHA-256 fingerprint, `sharedKitKey`, `generated`; never a key), and whether Conductor may replace it.
+  `POST /disaster-recovery/proxy-certificate` with `{"hosts": ["dr-a.example.com"]}` (1 to 10 DNS names or IP addresses
+  the peer reaches this site at) generates one, answers 202, then restarts the proxy. Both need the role that may modify
+  the configuration.
+
+The certificate is self-signed: ECDSA P-256, valid 825 days, CA:false, server authentication only, every host in its
+subject alternative names. The peer site then trusts it in Core Hub (Settings, Disaster recovery, Trust between the
+sites), after comparing the fingerprint. What Conductor never does:
+
+- replace a certificate of the customer's own (any other than the shared kit one or one it generated): 409;
+- act on Swarm, where the proxy reads its certificate from Swarm secrets: 409 (DR setup is refused on Swarm anyway).
+
+Conductor finds the files through the proxy service of the compose file: `traefik.yml` names the dynamic file
+(`providers.file.filename`), whose `tls.stores.default.defaultCertificate` (else the first of `tls.certificates`) names the
+certificate and its key, each mapped through the bind mounts of the proxy to the kit folder Conductor mounts. The files
+are written in place (each is mounted on its own), the key with mode 0600. The previous files are copied first to
+`.conductor/proxy-certificate-backup/<UTC time>/`, and put back, with a second restart, when the proxy does not restart.
+Conductor records the fingerprint it generated in `.conductor/proxy-certificate.json`. Disabling DR leaves the certificate
+in place: it is the site's identity, and the peer may still trust it.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DR_PROXY_CERTIFICATE` | `auto` | `keep` turns off the certificate DR setup generates by itself; `POST /disaster-recovery/proxy-certificate` still works on request |
+
 ## Updates: release channels and the downgrade guard
 
 An update never moves a service to an older version than the one it runs unless

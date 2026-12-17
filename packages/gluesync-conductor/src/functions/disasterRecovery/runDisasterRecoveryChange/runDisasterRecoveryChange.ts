@@ -45,7 +45,7 @@ const forwardDelayMs = (): number => {
 };
 
 /** Resolves once the reply has been written to the socket, or after a few seconds whatever happens. */
-const whenFlushed = (reply: Readonly<FastifyReply>): Promise<void> =>
+export const whenFlushed = (reply: Readonly<FastifyReply>): Promise<void> =>
   new Promise<void>(resolve => {
     const done = (): void => resolve();
     const { raw } = reply;
@@ -154,6 +154,13 @@ const runDisasterRecoveryChange: RunDisasterRecoveryChange = async (
       });
       await flushed.promise;
       await prepared.recreate();
+      // The change is done: what follows it is logged, never reported as its failure
+      await plan.afterRecreate?.().catch((error: unknown) => {
+        logger.warn(
+          { error, action: plan.action },
+          '[disaster-recovery] the step after the recreate failed',
+        );
+      });
     } catch (error) {
       logger.error(
         { error, action: plan.action },

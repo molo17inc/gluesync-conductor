@@ -24,6 +24,8 @@ const buildApp = async (replies: Record<string, unknown> = {}) => {
     join: [],
     disable: [],
     pairing: [],
+    certificate: [],
+    newCertificate: [],
   };
   const handler =
     (name: string, code = 200): RouteHandlerMethod =>
@@ -44,6 +46,12 @@ const buildApp = async (replies: Record<string, unknown> = {}) => {
       [fn('joinSecondSite/joinSecondSite')]: { default: handler('join', 202) },
       [fn('disableDisasterRecovery/disableDisasterRecovery')]: {
         default: handler('disable', 202),
+      },
+      [fn('getProxyCertificate/getProxyCertificate')]: {
+        default: handler('certificate'),
+      },
+      [fn('postProxyCertificate/postProxyCertificate')]: {
+        default: handler('newCertificate', 202),
       },
       [path.resolve(__dirname, '../security')]: {
         // The real guard answers 403 for a role that may not modify the configuration.
@@ -96,6 +104,25 @@ const STATE = {
   bootstrapActive: true,
 };
 
+const CERTIFICATE = {
+  pem: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n',
+  sha256: 'AB:CD',
+  subject: 'CN=site-a.example.com',
+  names: ['site-a.example.com'],
+  notBefore: '2026-12-17T09:55:00.000Z',
+  notAfter: '2029-03-21T09:55:00.000Z',
+  sharedKitKey: false,
+  generated: true,
+};
+
+const PROXY_STATE = {
+  certificate: CERTIFICATE,
+  automatic: true,
+  canGenerate: true,
+  reason: null,
+  warnings: [],
+};
+
 describe('disaster recovery routes', () => {
   it('guards every route with the role that may modify the configuration', async () => {
     const { app, calls } = await buildApp();
@@ -123,6 +150,20 @@ describe('disaster recovery routes', () => {
         undefined,
         'monitor',
       ),
+      send(
+        app,
+        'GET',
+        '/disaster-recovery/proxy-certificate',
+        undefined,
+        'monitor',
+      ),
+      send(
+        app,
+        'POST',
+        '/disaster-recovery/proxy-certificate',
+        { hosts: ['site-a.example.com'] },
+        'monitor',
+      ),
     ];
 
     (await Promise.all(attempts)).forEach(res =>
@@ -134,6 +175,8 @@ describe('disaster recovery routes', () => {
       join: [],
       disable: [],
       pairing: [],
+      certificate: [],
+      newCertificate: [],
     });
     await app.close();
   });
@@ -306,6 +349,63 @@ describe('disaster recovery routes', () => {
         .statusCode,
       404,
     );
+    await app.close();
+  });
+
+  it('GET /disaster-recovery/proxy-certificate serves the certificate and never a key', async () => {
+    const { app } = await buildApp({
+      certificate: {
+        success: true,
+        data: {
+          ...PROXY_STATE,
+          certificate: { ...CERTIFICATE, keyPem: 'must-not-leave' },
+          keyPath: 'must-not-leave',
+        },
+      },
+    });
+    const res = await send(app, 'GET', '/disaster-recovery/proxy-certificate');
+
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.json(), { success: true, data: PROXY_STATE });
+    assert.ok(!res.body.includes('must-not-leave'));
+    await app.close();
+  });
+
+  it('POST /disaster-recovery/proxy-certificate wants hosts and answers 202 with the certificate', async () => {
+    const { app, calls } = await buildApp({
+      newCertificate: {
+        success: true,
+        data: {
+          certificate: { ...CERTIFICATE, keyPem: 'must-not-leave' },
+          restarting: ['reverse-proxy'],
+        },
+      },
+    });
+
+    const refused = await send(
+      app,
+      'POST',
+      '/disaster-recovery/proxy-certificate',
+      {},
+    );
+    assert.equal(refused.statusCode, 400);
+    assert.equal(calls.newCertificate.length, 0);
+
+    const res = await send(
+      app,
+      'POST',
+      '/disaster-recovery/proxy-certificate',
+      {
+        hosts: ['site-a.example.com'],
+      },
+    );
+
+    assert.equal(res.statusCode, 202);
+    assert.deepEqual(res.json(), {
+      success: true,
+      data: { certificate: CERTIFICATE, restarting: ['reverse-proxy'] },
+    });
+    assert.deepEqual(calls.newCertificate, [{ hosts: ['site-a.example.com'] }]);
     await app.close();
   });
 });

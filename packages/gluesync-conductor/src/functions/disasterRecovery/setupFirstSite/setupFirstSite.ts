@@ -12,6 +12,8 @@ import {
 } from '../../../helpers/disasterRecoveryWitness/disasterRecoveryWitness';
 import { refuseSetup } from '../refuseDisasterRecovery/refuseDisasterRecovery';
 import runDisasterRecoveryChange from '../runDisasterRecoveryChange/runDisasterRecoveryChange';
+import { readComposeFile } from '../../../helpers/composeFile/readComposeFile/readComposeFile';
+import { ensureSiteProxyCertificate } from '../../../helpers/proxyCertificate/proxyCertificate';
 import type {
   DisasterRecoveryHandler,
   FirstSiteBody,
@@ -73,6 +75,11 @@ const setupFirstSite: DisasterRecoveryHandler = async (request, reply) => {
         pairing: { thisSiteUrl: thisSite.url, peerNodeId: peerSite.nodeId },
       },
     },
+    afterRecreate: async () =>
+      ensureSiteProxyCertificate(
+        await readComposeFile({ raw: true }),
+        thisSite.url,
+      ),
     accepted: restarting => ({
       pairingCode,
       operatorToken: adminToken,

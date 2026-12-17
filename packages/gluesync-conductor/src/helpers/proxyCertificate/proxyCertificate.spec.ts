@@ -1,0 +1,376 @@
+import assert from 'node:assert/strict';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, afterEach, beforeEach, describe, it } from 'node:test';
+
+import KIT_CERTIFICATE_PEM from '../../testing/kitCertificateFixture';
+import { generateProxyCertificate } from '../proxyCertificateMaterial/proxyCertificateMaterial';
+import { ProxyCertificateRefusal } from './proxyCertificate.errors';
+import {
+  bindMounts,
+  certificateFilesOf,
+  conductorPathOf,
+  ensureSiteProxyCertificate,
+  hostPathOf,
+  inspectProxyCertificate,
+  locateProxyCertificate,
+  replaceProxyCertificate,
+} from './proxyCertificate';
+
+const ROOT = '/opt/gluesync-conductor/root-folder';
+const KIT_KEY = 'the key of the kit\n';
+
+const TRAEFIK_YML = `providers:
+  file:
+    filename: "/etc/traefik/certs.yml"
+    watch: true
+`;
+
+const CERTS_YML = `tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /etc/traefik/gluesync-cert.pem
+        keyFile: /etc/traefik/gluesync-key.pem
+`;
+
+const dirs = new Map<string, string>();
+const kit = (): string => dirs.get('kit') ?? '';
+const certificatePath = (): string =>
+  join(kit(), 'shared', 'gluesync-cert.pem');
+const keyPath = (): string => join(kit(), 'shared', 'gluesync-key.pem');
+
+const compose = () => ({
+  services: {
+    'reverse-proxy': {
+      image: 'molo17/traefik:3.6.2',
+      volumes: [
+        '/var/run/docker.sock:/var/run/docker.sock',
+        `${kit()}/proxy/traefik.yml:/etc/traefik/traefik.yml:ro,z`,
+        `${kit()}/proxy/certs.yml:/etc/traefik/certs.yml:ro,z`,
+        `${kit()}/shared/gluesync-cert.pem:/etc/traefik/gluesync-cert.pem:ro,z`,
+        `${kit()}/shared/gluesync-key.pem:/etc/traefik/gluesync-key.pem:ro,z`,
+      ],
+    },
+  },
+});
+
+const restarts = (failures = 0) => {
+  const calls: Array<string> = [];
+
+  return {
+    calls,
+    dependencies: {
+      now: () => new Date('2026-12-17T10:00:00Z'),
+      restartProxy: async (service: string) => {
+        calls.push(service);
+        if (calls.length <= failures) {
+          throw new Error('the proxy did not start');
+        }
+      },
+    },
+  };
+};
+
+beforeEach(async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'proxy-certificate-'));
+  dirs.set('kit', folder);
+  process.env.CONDUCTOR_COMPOSE_BACKUP_DIR = join(folder, '.conductor');
+  delete process.env.DR_PROXY_CERTIFICATE;
+  delete process.env.BASE_PATH;
+  await mkdir(join(folder, 'proxy'));
+  await mkdir(join(folder, 'shared'));
+  await writeFile(join(folder, 'proxy', 'traefik.yml'), TRAEFIK_YML);
+  await writeFile(join(folder, 'proxy', 'certs.yml'), CERTS_YML);
+  await writeFile(certificatePath(), KIT_CERTIFICATE_PEM);
+  await writeFile(keyPath(), KIT_KEY, { mode: 0o644 });
+});
+
+afterEach(async () => {
+  await rm(kit(), { recursive: true, force: true });
+});
+
+after(() => {
+  delete process.env.CONDUCTOR_COMPOSE_BACKUP_DIR;
+});
+
+describe('paths of the proxy', () => {
+  it('reads short and long bind mounts, Windows targets included', () => {
+    assert.deepEqual(
+      bindMounts({
+        volumes: [
+          './proxy:C:\\etc\\traefik:ro',
+          '\\\\.\\pipe\\docker_engine:\\\\.\\pipe\\docker_engine',
+          { type: 'bind', source: './shared', target: '/opt/gluesync/shared' },
+          'named-volume',
+        ],
+      }),
+      [
+        { source: './proxy', target: 'C:/etc/traefik' },
+        { source: '//./pipe/docker_engine', target: '//./pipe/docker_engine' },
+        { source: './shared', target: '/opt/gluesync/shared' },
+      ],
+    );
+  });
+
+  it('maps a path of the container through its file mount or the deepest directory mount', () => {
+    const mounts = [
+      { source: './proxy', target: 'C:/etc/traefik' },
+      { source: './shared', target: 'C:/opt/gluesync/shared' },
+      { source: './cert.pem', target: '/etc/traefik/gluesync-cert.pem' },
+      { source: './etc', target: '/etc' },
+    ];
+
+    assert.equal(
+      hostPathOf('C:\\opt\\gluesync\\shared\\gluesync-cert.pem', mounts),
+      './shared/gluesync-cert.pem',
+    );
+    assert.equal(
+      hostPathOf('c:\\etc\\traefik\\certs.yml', mounts),
+      './proxy/certs.yml',
+    );
+    assert.equal(
+      hostPathOf('/etc/traefik/gluesync-cert.pem', mounts),
+      './cert.pem',
+    );
+    assert.equal(
+      hostPathOf('/etc/traefik/certs.yml', mounts),
+      './etc/traefik/certs.yml',
+    );
+    assert.equal(hostPathOf('/etcetera/x', mounts), null);
+  });
+
+  it('opens a relative host path, or one under BASE_PATH, under the kit folder', () => {
+    process.env.BASE_PATH = '/srv/gluesync/';
+
+    assert.equal(
+      conductorPathOf('./shared/gluesync-cert.pem'),
+      `${ROOT}/shared/gluesync-cert.pem`,
+    );
+    assert.equal(
+      conductorPathOf('/srv/gluesync/shared/a.pem'),
+      `${ROOT}/shared/a.pem`,
+    );
+    assert.equal(
+      conductorPathOf('/srv/gluesync-other/a.pem'),
+      '/srv/gluesync-other/a.pem',
+    );
+  });
+
+  it('takes the default certificate of the store, else the first one listed', () => {
+    assert.deepEqual(certificateFilesOf(CERTS_YML), {
+      certFile: '/etc/traefik/gluesync-cert.pem',
+      keyFile: '/etc/traefik/gluesync-key.pem',
+    });
+    assert.deepEqual(
+      certificateFilesOf(
+        'tls:\n  certificates:\n    - certFile: /c.pem\n      keyFile: /k.pem\n',
+      ),
+      { certFile: '/c.pem', keyFile: '/k.pem' },
+    );
+    assert.equal(certificateFilesOf('tls: {}\n'), null);
+  });
+
+  it('finds the certificate files of the kit through traefik.yml and certs.yml', async () => {
+    assert.deepEqual(await locateProxyCertificate(compose()), {
+      kind: 'found',
+      files: {
+        proxyService: 'reverse-proxy',
+        certificatePath: certificatePath(),
+        keyPath: keyPath(),
+      },
+    });
+  });
+
+  it('says why when the certificate is not mounted from the kit folder', async () => {
+    const located = await locateProxyCertificate({
+      services: {
+        'reverse-proxy': {
+          image: 'traefik:3',
+          volumes: [compose().services['reverse-proxy'].volumes[2]],
+        },
+      },
+    });
+
+    assert.equal(located.kind, 'unavailable');
+  });
+});
+
+describe('inspectProxyCertificate', () => {
+  it('shows the certificate of the kit as one to replace', async () => {
+    const state = await inspectProxyCertificate(compose(), 'compose');
+
+    assert.equal(state.certificate?.sharedKitKey, true);
+    assert.equal(state.canGenerate, true);
+    assert.equal(state.automatic, true);
+    assert.equal(state.reason, null);
+  });
+
+  it('never offers to replace a certificate of the customer', async () => {
+    await writeFile(
+      certificatePath(),
+      generateProxyCertificate(['own.example.com']).certificatePem,
+    );
+
+    const state = await inspectProxyCertificate(compose(), 'compose');
+
+    assert.equal(state.certificate?.sharedKitKey, false);
+    assert.equal(state.canGenerate, false);
+    assert.match(state.reason ?? '', /never replaces it/);
+  });
+
+  it('says that Swarm keeps its certificate in secrets', async () => {
+    process.env.DR_PROXY_CERTIFICATE = 'keep';
+
+    const state = await inspectProxyCertificate(compose(), 'swarm');
+
+    assert.equal(state.canGenerate, false);
+    assert.equal(state.automatic, false);
+    assert.match(state.reason ?? '', /Swarm secrets/);
+  });
+});
+
+describe('replaceProxyCertificate', () => {
+  it('writes a certificate for the hosts over the kit one, backs it up, and restarts the proxy only when asked', async () => {
+    const { calls, dependencies } = restarts();
+
+    const replaced = await replaceProxyCertificate(
+      compose(),
+      ['site-a.example.com'],
+      dependencies,
+    );
+
+    assert.deepEqual(calls, []);
+    await replaced.restart();
+    assert.deepEqual(calls, ['reverse-proxy']);
+    assert.deepEqual(replaced.certificate.names, ['site-a.example.com']);
+    assert.equal((await stat(keyPath())).mode % 0o1000, 0o600);
+    assert.match(
+      await readFile(keyPath(), 'utf8'),
+      /^-----BEGIN PRIVATE KEY-----/,
+    );
+
+    const backups = join(kit(), '.conductor', 'proxy-certificate-backup');
+    const [stamp] = await readdir(backups);
+    assert.equal(stamp, '20261217T100000Z');
+    assert.equal(
+      await readFile(join(backups, stamp, 'gluesync-cert.pem'), 'utf8'),
+      KIT_CERTIFICATE_PEM,
+    );
+    assert.equal(
+      await readFile(join(backups, stamp, 'gluesync-key.pem'), 'utf8'),
+      KIT_KEY,
+    );
+
+    const state = await inspectProxyCertificate(compose(), 'compose');
+    assert.equal(state.certificate?.sha256, replaced.certificate.sha256);
+    assert.equal(state.certificate?.generated, true);
+    assert.equal(state.canGenerate, true);
+  });
+
+  it('replaces a certificate it generated, and refuses one of the customer without touching it', async () => {
+    const { dependencies } = restarts();
+    await replaceProxyCertificate(compose(), ['a.example.com'], dependencies);
+    const second = await replaceProxyCertificate(
+      compose(),
+      ['b.example.com'],
+      dependencies,
+    );
+    assert.deepEqual(second.certificate.names, ['b.example.com']);
+
+    const own = generateProxyCertificate(['own.example.com']).certificatePem;
+    await writeFile(certificatePath(), own);
+
+    await assert.rejects(
+      replaceProxyCertificate(compose(), ['c.example.com'], dependencies),
+      ProxyCertificateRefusal,
+    );
+    assert.equal(await readFile(certificatePath(), 'utf8'), own);
+  });
+
+  it('puts the previous files back and restarts again when the proxy does not start', async () => {
+    const { calls, dependencies } = restarts(1);
+    const replaced = await replaceProxyCertificate(
+      compose(),
+      ['a.example.com'],
+      dependencies,
+    );
+
+    await assert.rejects(replaced.restart(), /did not start/);
+
+    assert.deepEqual(calls, ['reverse-proxy', 'reverse-proxy']);
+    assert.equal(
+      await readFile(certificatePath(), 'utf8'),
+      KIT_CERTIFICATE_PEM,
+    );
+    assert.equal(await readFile(keyPath(), 'utf8'), KIT_KEY);
+    assert.equal(
+      (await inspectProxyCertificate(compose(), 'compose')).certificate
+        ?.generated,
+      false,
+    );
+  });
+});
+
+describe('ensureSiteProxyCertificate', () => {
+  it('gives the proxy a certificate naming the host of the site, once', async () => {
+    const { calls, dependencies } = restarts();
+
+    await ensureSiteProxyCertificate(
+      compose(),
+      'https://[2001:db8::7]:1717',
+      dependencies,
+    );
+    await ensureSiteProxyCertificate(
+      compose(),
+      'https://[2001:db8::7]:1717',
+      dependencies,
+    );
+
+    assert.deepEqual(calls, ['reverse-proxy']);
+    const state = await inspectProxyCertificate(compose(), 'compose');
+    assert.deepEqual(state.certificate?.names, ['2001:DB8:0:0:0:0:0:7']);
+  });
+
+  it('leaves the certificate alone with DR_PROXY_CERTIFICATE=keep', async () => {
+    process.env.DR_PROXY_CERTIFICATE = 'keep';
+    const { calls, dependencies } = restarts();
+
+    await ensureSiteProxyCertificate(
+      compose(),
+      'https://site-a.example.com:1717',
+      dependencies,
+    );
+
+    assert.deepEqual(calls, []);
+    assert.equal(
+      await readFile(certificatePath(), 'utf8'),
+      KIT_CERTIFICATE_PEM,
+    );
+  });
+
+  it('never throws, even when the proxy does not start', async () => {
+    const { calls, dependencies } = restarts(2);
+
+    await ensureSiteProxyCertificate(
+      compose(),
+      'https://site-a.example.com:1717',
+      dependencies,
+    );
+
+    assert.equal(calls.length, 2);
+    assert.equal(
+      await readFile(certificatePath(), 'utf8'),
+      KIT_CERTIFICATE_PEM,
+    );
+  });
+});

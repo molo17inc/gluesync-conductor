@@ -1,0 +1,556 @@
+import { chmod, copyFile, mkdir, readFile, stat } from 'node:fs/promises';
+import { isIP } from 'node:net';
+import { basename, join } from 'node:path';
+import { isMap, parse, parseDocument } from 'yaml';
+
+import type { RawComposeFile } from '../../models/composeFile.model';
+import { getLogger } from '../../utils/logger';
+import { getBackupDir } from '../composeFile/composeBackup/composeBackup';
+import safeWriteFile from '../file/safeWriteFile/safeWriteFile';
+import {
+  ROOT_FOLDER_PATH,
+  findProxyServiceName,
+  resolveTraefikConfPath,
+  restartProxyContainer,
+} from '../healTraefikConf/healTraefikConf';
+import {
+  describeCertificate,
+  generateProxyCertificate,
+  parseCertificate,
+} from '../proxyCertificateMaterial/proxyCertificateMaterial';
+import type { ProxyCertificate } from '../proxyCertificateMaterial/proxyCertificateMaterial.model';
+import { ProxyCertificateRefusal } from './proxyCertificate.errors';
+import type {
+  GeneratedRecord,
+  LocatedFiles,
+  Mount,
+  ProxyCertificateFiles,
+  ProxyCertificateState,
+  ReplacedCertificate,
+} from './proxyCertificate.model';
+
+const LOG = '[proxy-certificate]';
+
+/** `keep` turns off the certificate DR setup generates by itself. */
+export const DR_PROXY_CERTIFICATE_ENV = 'DR_PROXY_CERTIFICATE';
+const RECORD_FILE = 'proxy-certificate.json';
+const BACKUP_SUBFOLDER = 'proxy-certificate-backup';
+const DEFAULT_CERTS_FILE = '/etc/traefik/certs.yml';
+const KEY_MODE = 0o600;
+
+const isWindows = (): boolean =>
+  process.env.IS_WINDOWS?.toLowerCase() === 'true';
+
+export const isAutomatic = (): boolean =>
+  process.env[DR_PROXY_CERTIFICATE_ENV]?.trim().toLowerCase() !== 'keep';
+
+const slashes = (path: string): string => path.replaceAll('\\', '/');
+
+// A Windows target (C:/...) is compared without case, a Linux one exactly
+const samePath = (left: string, right: string): boolean =>
+  /^[a-zA-Z]:\//.test(left)
+    ? left.toLowerCase() === right.toLowerCase()
+    : left === right;
+
+const shortMount = (volume: string): Mount | null => {
+  // source:target[:options]; a Windows target starts with a drive letter
+  const match = /^(.+?):((?:[a-zA-Z]:)?\/[^:]*)(?::[a-zA-Z,]+)?$/.exec(
+    slashes(volume),
+  );
+
+  return match ? { source: match[1], target: match[2] } : null;
+};
+
+/** The bind mounts of a service, short and long syntax alike. */
+export const bindMounts = (service: unknown): ReadonlyArray<Mount> => {
+  const volumes = (service as { volumes?: unknown } | undefined)?.volumes;
+
+  return (Array.isArray(volumes) ? volumes : []).flatMap(volume => {
+    if (typeof volume === 'string') {
+      const mount = shortMount(volume);
+      return mount ? [mount] : [];
+    }
+
+    const { source, target } = (volume ?? {}) as Record<string, unknown>;
+
+    return typeof source === 'string' && typeof target === 'string'
+      ? [{ source: slashes(source), target: slashes(target) }]
+      : [];
+  });
+};
+
+/** The host path behind a path of the container: its file mount, or the deepest directory mount holding it. */
+export const hostPathOf = (
+  containerPath: string,
+  mounts: ReadonlyArray<Mount>,
+): string | null => {
+  const path = slashes(containerPath);
+  const holding = mounts
+    .filter(
+      mount =>
+        samePath(mount.target, path) ||
+        samePath(path.slice(0, mount.target.length + 1), `${mount.target}/`),
+    )
+    .sort((left, right) => right.target.length - left.target.length);
+
+  return holding.length === 0
+    ? null
+    : `${holding[0].source}${path.slice(holding[0].target.length)}`;
+};
+
+/**
+ * Where the Conductor opens a host path: a relative one, or one under BASE_PATH, is under the
+ * kit folder the Conductor mounts; any other is used as it is.
+ */
+export const conductorPathOf = (hostPath: string): string => {
+  const base = slashes(process.env.BASE_PATH?.trim() ?? '').replace(/\/+$/, '');
+
+  if (hostPath.startsWith('.')) {
+    return join(ROOT_FOLDER_PATH, hostPath.replace(/^\.\/?/, ''));
+  }
+
+  return base !== '' &&
+    base !== '.' &&
+    samePath(hostPath.slice(0, base.length + 1), `${base}/`)
+    ? join(ROOT_FOLDER_PATH, hostPath.slice(base.length + 1))
+    : hostPath;
+};
+
+const stringAt = (
+  node: unknown,
+  path: ReadonlyArray<string>,
+): string | null => {
+  const value = path.reduce<unknown>(
+    (current, key) =>
+      current !== null && typeof current === 'object'
+        ? (current as Record<string, unknown>)[key]
+        : undefined,
+    node,
+  );
+
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
+};
+
+/** The default certificate of a Traefik dynamic file: the default store's, else the first listed. */
+export const certificateFilesOf = (
+  certsYaml: string,
+): Readonly<{ certFile: string; keyFile: string }> | null => {
+  const document = parse(certsYaml) as unknown;
+  const fromStore = ['certFile', 'keyFile'].map(key =>
+    stringAt(document, ['tls', 'stores', 'default', 'defaultCertificate', key]),
+  );
+  const listedCertificates = (
+    document as { tls?: { certificates?: unknown } } | null
+  )?.tls?.certificates;
+  const listed = Array.isArray(listedCertificates)
+    ? listedCertificates[0]
+    : undefined;
+  const fromList = ['certFile', 'keyFile'].map(key => stringAt(listed, [key]));
+  const [certFile, keyFile] = fromStore.every(Boolean) ? fromStore : fromList;
+
+  return certFile && keyFile ? { certFile, keyFile } : null;
+};
+
+// The dynamic file Traefik reads: providers.file.filename of traefik.yml, else the kits' default
+const certsFileOf = (traefikYaml: string | null): string => {
+  if (traefikYaml === null) {
+    return DEFAULT_CERTS_FILE;
+  }
+
+  const document = parseDocument(traefikYaml);
+
+  return isMap(document.contents)
+    ? (stringAt(document.toJS(), ['providers', 'file', 'filename']) ??
+        DEFAULT_CERTS_FILE)
+    : DEFAULT_CERTS_FILE;
+};
+
+const readIfExists = async (path: string): Promise<string | null> =>
+  readFile(path, 'utf8').catch(() => null);
+
+/**
+ * Finds the files the proxy serves as its default certificate, through its compose service:
+ * traefik.yml names the dynamic file, which names the certificate and its key, each mapped
+ * through the bind mounts of the proxy to the kit folder of the Conductor.
+ */
+export const locateProxyCertificate = async (
+  compose: Readonly<Partial<RawComposeFile>>,
+): Promise<LocatedFiles> => {
+  const proxyService = findProxyServiceName(compose);
+
+  if (!proxyService) {
+    return {
+      kind: 'unavailable',
+      reason: 'The compose file has no reverse-proxy service.',
+    };
+  }
+
+  const service = compose.services?.[proxyService];
+  const mounts = bindMounts(service);
+  const traefikPath = resolveTraefikConfPath(service);
+  const certsFile = certsFileOf(
+    traefikPath ? await readIfExists(traefikPath) : null,
+  );
+  const certsHostPath = hostPathOf(certsFile, mounts);
+  const certsYaml = certsHostPath
+    ? await readIfExists(conductorPathOf(certsHostPath))
+    : null;
+  const files = certsYaml === null ? null : certificateFilesOf(certsYaml);
+
+  if (!files) {
+    return {
+      kind: 'unavailable',
+      reason: `The reverse proxy names no default certificate in ${basename(certsFile)}.`,
+    };
+  }
+
+  const [certificateHost, keyHost] = [files.certFile, files.keyFile].map(path =>
+    hostPathOf(path, mounts),
+  );
+
+  if (!certificateHost || !keyHost) {
+    return {
+      kind: 'unavailable',
+      reason:
+        'The certificate of the reverse proxy is not mounted from the kit folder.',
+    };
+  }
+
+  const certificatePath = conductorPathOf(certificateHost);
+  const keyPath = conductorPathOf(keyHost);
+  const reachable = await Promise.all(
+    [certificatePath, keyPath].map(path =>
+      stat(path).then(
+        () => true,
+        () => false,
+      ),
+    ),
+  );
+
+  return reachable.every(Boolean)
+    ? { kind: 'found', files: { proxyService, certificatePath, keyPath } }
+    : {
+        kind: 'unavailable',
+        reason:
+          'The certificate of the reverse proxy is outside the folder the Conductor can write.',
+      };
+};
+
+const recordPath = async (): Promise<string> =>
+  join(await getBackupDir(), RECORD_FILE);
+
+export const readGeneratedRecord =
+  async (): Promise<GeneratedRecord | null> => {
+    const text = await readIfExists(await recordPath());
+
+    try {
+      const record =
+        text === null ? null : (JSON.parse(text) as Partial<GeneratedRecord>);
+      return typeof record?.sha256 === 'string'
+        ? (record as GeneratedRecord)
+        : null;
+    } catch {
+      getLogger().warn(
+        `${LOG} ${RECORD_FILE} is not JSON: the certificate is not taken as generated`,
+      );
+      return null;
+    }
+  };
+
+const OWN_CERTIFICATE =
+  'The reverse proxy serves a certificate of its own: the Conductor never replaces it. Give it a certificate that names this site, or trust it as it is.';
+
+const refusalOf = (certificate: ProxyCertificate | null): string | null =>
+  certificate === null || certificate.sharedKitKey || certificate.generated
+    ? null
+    : OWN_CERTIFICATE;
+
+const describeFile = async (
+  files: ProxyCertificateFiles,
+  record: GeneratedRecord | null,
+): Promise<ProxyCertificate | null> => {
+  const pem = await readIfExists(files.certificatePath);
+
+  try {
+    return pem === null
+      ? null
+      : describeCertificate(pem, record?.sha256 ?? null);
+  } catch (error) {
+    getLogger().warn(
+      `${LOG} ${files.certificatePath} cannot be read as a certificate: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return null;
+  }
+};
+
+const SWARM_REASON =
+  'On Swarm the reverse proxy reads its certificate from Swarm secrets, which the Conductor does not change.';
+
+/** What the proxy of this site serves, and whether the Conductor may replace it. */
+export const inspectProxyCertificate = async (
+  compose: Readonly<Partial<RawComposeFile>>,
+  orchestratorMode: 'compose' | 'swarm',
+): Promise<ProxyCertificateState> => {
+  const base = { automatic: isAutomatic(), warnings: [] };
+
+  if (orchestratorMode === 'swarm') {
+    return {
+      ...base,
+      certificate: null,
+      canGenerate: false,
+      reason: SWARM_REASON,
+    };
+  }
+
+  const located = await locateProxyCertificate(compose);
+
+  if (located.kind === 'unavailable') {
+    return {
+      ...base,
+      certificate: null,
+      canGenerate: false,
+      reason: located.reason,
+    };
+  }
+
+  const certificate = await describeFile(
+    located.files,
+    await readGeneratedRecord(),
+  );
+  const refusal = refusalOf(certificate);
+
+  return {
+    ...base,
+    certificate,
+    canGenerate: refusal === null,
+    reason:
+      refusal ??
+      (certificate === null ? 'The certificate file cannot be read.' : null),
+  };
+};
+
+// 20261217T134501Z
+const utcStamp = (now: Readonly<Date>): string =>
+  now
+    .toISOString()
+    .replaceAll(/[-:]/g, '')
+    .replace(/\.\d+Z$/, 'Z');
+
+type Snapshot = Readonly<{
+  certificate: string;
+  key: string;
+  record: string | null;
+}>;
+
+const snapshotOf = async (files: ProxyCertificateFiles): Promise<Snapshot> => ({
+  certificate: await readFile(files.certificatePath, 'utf8'),
+  key: await readFile(files.keyPath, 'utf8'),
+  record: await readIfExists(await recordPath()),
+});
+
+const backUp = async (
+  files: ProxyCertificateFiles,
+  now: Readonly<Date>,
+): Promise<string> => {
+  const folder = join(await getBackupDir(), BACKUP_SUBFOLDER, utcStamp(now));
+  const keyCopy = join(folder, basename(files.keyPath));
+
+  await mkdir(folder, { recursive: true, mode: 0o700 });
+  await copyFile(
+    files.certificatePath,
+    join(folder, basename(files.certificatePath)),
+  );
+  await copyFile(files.keyPath, keyCopy);
+  await chmod(keyCopy, KEY_MODE).catch(() => undefined);
+
+  return folder;
+};
+
+// In place: the proxy mounts each file on its own, and keeps the inode it was mounted with
+const writeKey = async (path: string, pem: string): Promise<void> => {
+  await safeWriteFile(path, pem, { mode: 'in-place' });
+
+  if (!isWindows()) {
+    await chmod(path, KEY_MODE);
+  }
+};
+
+const writeFiles = async (
+  files: ProxyCertificateFiles,
+  snapshot: Readonly<Snapshot>,
+): Promise<void> => {
+  await writeKey(files.keyPath, snapshot.key);
+  await safeWriteFile(files.certificatePath, snapshot.certificate, {
+    mode: 'in-place',
+  });
+
+  if (snapshot.record !== null) {
+    await safeWriteFile(await recordPath(), snapshot.record);
+  }
+};
+
+export type ReplaceDependencies = Readonly<{
+  restartProxy: (service: string) => Promise<void>;
+  now: () => Date;
+}>;
+
+const defaultDependencies: ReplaceDependencies = {
+  restartProxy: restartProxyContainer,
+  now: () => new Date(),
+};
+
+/**
+ * Generates a certificate for `hosts` and writes it, with its key, over the default certificate
+ * of the proxy, when that one is the shared kit certificate or one the Conductor generated: a
+ * certificate of the customer's own is refused (`ProxyCertificateRefusal`). The files are backed
+ * up first under `.conductor/proxy-certificate-backup/<UTC>`, and put back when a write fails.
+ * The proxy is restarted only by the returned `restart`, so a caller reached through the proxy
+ * can be answered first. Callers hold the lock of the container actions.
+ */
+export const replaceProxyCertificate = async (
+  compose: Readonly<Partial<RawComposeFile>>,
+  hosts: ReadonlyArray<string>,
+  dependencies: ReplaceDependencies = defaultDependencies,
+): Promise<ReplacedCertificate> => {
+  const logger = getLogger();
+  const located = await locateProxyCertificate(compose);
+
+  if (located.kind === 'unavailable') {
+    throw new ProxyCertificateRefusal(located.reason);
+  }
+
+  const { files } = located;
+  const current = await describeFile(files, await readGeneratedRecord());
+  const refusal =
+    current === null
+      ? 'The certificate file cannot be read.'
+      : refusalOf(current);
+
+  if (refusal !== null) {
+    throw new ProxyCertificateRefusal(refusal);
+  }
+
+  const now = dependencies.now();
+  const before = await snapshotOf(files);
+  const backup = await backUp(files, now);
+  const generated = generateProxyCertificate(hosts, now);
+  const certificate = describeCertificate(generated.certificatePem, null);
+  const record: GeneratedRecord = {
+    sha256: certificate.sha256,
+    hosts,
+    generatedAt: now.toISOString(),
+  };
+
+  try {
+    await writeFiles(files, {
+      certificate: generated.certificatePem,
+      key: generated.keyPem,
+      record: `${JSON.stringify(record, null, 2)}\n`,
+    });
+  } catch (error) {
+    await writeFiles(files, before).catch(() => undefined);
+    throw error;
+  }
+
+  logger.warn(
+    `${LOG} replaced the certificate of ${files.proxyService} (${current?.sharedKitKey ? 'the shared kit certificate' : 'one the Conductor generated'}) with ${certificate.sha256} for ${hosts.join(', ')}; previous files in ${backup}`,
+  );
+
+  const restart = async (): Promise<void> => {
+    try {
+      await dependencies.restartProxy(files.proxyService);
+    } catch (error) {
+      logger.error(
+        { error },
+        `${LOG} ${files.proxyService} did not restart: putting the previous certificate back`,
+      );
+      await writeFiles(files, before);
+      await dependencies.restartProxy(files.proxyService);
+      throw error;
+    }
+  };
+
+  return {
+    certificate: { ...certificate, generated: true },
+    proxyService: files.proxyService,
+    restart,
+  };
+};
+
+const namesHost = (
+  certificate: Readonly<ProxyCertificate>,
+  host: string,
+): boolean => {
+  const parsed = parseCertificate(certificate.pem);
+
+  return isIP(host) === 0
+    ? parsed.checkHost(host, { wildcards: false }) !== undefined
+    : parsed.checkIP(host) !== undefined;
+};
+
+const hostOf = (url: string): string | null => {
+  try {
+    return new URL(url).hostname.replace(/^\[(.*)\]$/, '$1') || null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Run by DR setup once its services are recreated: gives the proxy of this site a certificate
+ * that names the host the peer reaches it at (`siteUrl`), when it still serves the shared kit
+ * certificate. Does nothing when DR_PROXY_CERTIFICATE=keep, or when a certificate the Conductor
+ * generated already names that host. Never throws: DR setup goes on whatever happens here.
+ */
+export const ensureSiteProxyCertificate = async (
+  compose: Readonly<Partial<RawComposeFile>>,
+  siteUrl: string,
+  dependencies: ReplaceDependencies = defaultDependencies,
+): Promise<void> => {
+  const logger = getLogger();
+  const host = hostOf(siteUrl);
+
+  if (!isAutomatic()) {
+    logger.info(
+      `${LOG} ${DR_PROXY_CERTIFICATE_ENV}=keep: the certificate of the proxy is left as it is`,
+    );
+    return;
+  }
+
+  if (host === null) {
+    logger.warn(
+      `${LOG} no host in the URL of this site: the certificate of the proxy is left as it is`,
+    );
+    return;
+  }
+
+  try {
+    const state = await inspectProxyCertificate(compose, 'compose');
+
+    if (!state.canGenerate || state.certificate === null) {
+      logger.info(
+        `${LOG} left as it is: ${state.reason ?? 'nothing to change'}`,
+      );
+      return;
+    }
+
+    if (state.certificate.generated && namesHost(state.certificate, host)) {
+      logger.info(
+        `${LOG} nothing to change: the certificate already names ${host}`,
+      );
+      return;
+    }
+
+    const replaced = await replaceProxyCertificate(
+      compose,
+      [host],
+      dependencies,
+    );
+    await replaced.restart();
+  } catch (error) {
+    logger.warn(
+      { error },
+      `${LOG} the proxy keeps its certificate: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+};

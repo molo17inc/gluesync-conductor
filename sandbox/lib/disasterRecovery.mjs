@@ -271,9 +271,31 @@ const disabledStep = async (it, id, original) => {
   return step(it, id, problems.length === 0, problems.length ? problems.join('; ') : 'core-hub and chronos as before the setup, env file removed, no GS_DR_* in the container');
 };
 
+const proxyCertificateFile = () => path.join(env.kitDir, 'shared', 'gluesync-cert.pem');
+const proxyCertificateHash = () =>
+  fs.existsSync(proxyCertificateFile()) ? createHash('sha256').update(fs.readFileSync(proxyCertificateFile())).digest('hex') : null;
+
+// The sandbox proxy serves a certificate of its own (signed by the sandbox CA), not the shared one of the kits:
+// the setup must leave it as it is, the GET must say it cannot be replaced, and a POST must be refused with 409.
+const proxyCertificateKept = async (ctx, it, before) => {
+  const state = (await callConductor(it, 'dr: proxy certificate', 'GET', '/disaster-recovery/proxy-certificate', { token: ctx.adminToken })).json?.data ?? {};
+  const post = await callConductor(it, 'dr: replace an own proxy certificate', 'POST', '/disaster-recovery/proxy-certificate', {
+    token: ctx.adminToken,
+    body: { hosts: ['site-a.example.com'] },
+  });
+  const after = proxyCertificateHash();
+  step(
+    it,
+    'dr.proxy-certificate-kept',
+    before !== null && after === before && state.canGenerate === false && state.certificate?.sharedKitKey === false && post.status === 409,
+    `file unchanged: ${after === before}, canGenerate ${state.canGenerate} (${state.reason ?? 'no reason'}), sharedKitKey ${state.certificate?.sharedKitKey}, POST -> HTTP ${post.status}`,
+  );
+};
+
 // The first site: setup accepted, then the compose file, the env file and the backup it wrote.
 // Resolves to { accepted, pairing }, or null when the conductor did not accept the setup.
 const acceptFirstSite = async (ctx, it, dr) => {
+  const certificateBefore = proxyCertificateHash();
   const first = await change(ctx, it, 'dr: setup first site', '/disaster-recovery/setup/first', { thisSite: FIRST, peerSite: PEER, failoverMode: 'manual' }, 'enable');
   const accepted = first.res.json?.data ?? {};
   const pairing = decodePairing(accepted.pairingCode);
@@ -288,6 +310,7 @@ const acceptFirstSite = async (ctx, it, dr) => {
   const backups = path.join(env.kitDir, '.conductor', 'dr-backup');
   const stamps = fs.existsSync(backups) ? fs.readdirSync(backups) : [];
   step(it, 'dr.backup-written', stamps.some(s => fs.existsSync(path.join(backups, s, 'docker-compose.yml'))), `${stamps.length} backup folder(s) in .conductor/dr-backup`);
+  await proxyCertificateKept(ctx, it, certificateBefore);
   return { accepted, pairing };
 };
 
