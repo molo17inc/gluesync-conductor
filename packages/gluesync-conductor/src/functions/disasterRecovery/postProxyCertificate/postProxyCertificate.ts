@@ -115,7 +115,7 @@ const postProxyCertificate: DisasterRecoveryHandler = async (
       await replaced.restart().catch((error: unknown) => {
         logger.error(
           { error },
-          '[proxy-certificate] the reverse proxy did not restart with the new certificate: the previous one is back',
+          '[proxy-certificate] the reverse proxy did not restart with the new certificate',
         );
       });
     } catch (error) {

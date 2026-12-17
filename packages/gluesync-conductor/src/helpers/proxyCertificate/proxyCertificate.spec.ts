@@ -24,6 +24,7 @@ import {
   inspectProxyCertificate,
   locateProxyCertificate,
   replaceProxyCertificate,
+  siteProxyRestarting,
 } from './proxyCertificate';
 
 const ROOT = '/opt/gluesync-conductor/root-folder';
@@ -228,6 +229,24 @@ describe('inspectProxyCertificate', () => {
     assert.match(state.reason ?? '', /never replaces it/);
   });
 
+  it('offers nothing for a certificate file it cannot read, as the replacement refuses it', async () => {
+    await writeFile(certificatePath(), 'not a certificate\n');
+
+    const state = await inspectProxyCertificate(compose(), 'compose');
+
+    assert.equal(state.certificate, null);
+    assert.equal(state.canGenerate, false);
+    assert.match(state.reason ?? '', /cannot be read/);
+    await assert.rejects(
+      replaceProxyCertificate(
+        compose(),
+        ['a.example.com'],
+        restarts().dependencies,
+      ),
+      ProxyCertificateRefusal,
+    );
+  });
+
   it('says that Swarm keeps its certificate in secrets', async () => {
     process.env.DR_PROXY_CERTIFICATE = 'keep';
 
@@ -318,6 +337,10 @@ describe('replaceProxyCertificate', () => {
         ?.generated,
       false,
     );
+    await assert.rejects(
+      stat(join(kit(), '.conductor', 'proxy-certificate.json')),
+      /ENOENT/,
+    );
   });
 });
 
@@ -339,6 +362,61 @@ describe('ensureSiteProxyCertificate', () => {
     assert.deepEqual(calls, ['reverse-proxy']);
     const state = await inspectProxyCertificate(compose(), 'compose');
     assert.deepEqual(state.certificate?.names, ['2001:DB8:0:0:0:0:0:7']);
+  });
+
+  it('generates again a certificate within 30 days of its end', async () => {
+    const calls: Array<string> = [];
+    const at = (now: string) => ({
+      now: () => new Date(now),
+      restartProxy: async (service: string) => {
+        calls.push(service);
+      },
+    });
+    const site = 'https://site-a.example.com:1717';
+
+    await ensureSiteProxyCertificate(
+      compose(),
+      site,
+      at('2026-12-17T10:00:00Z'),
+    );
+    const first = await inspectProxyCertificate(compose(), 'compose');
+    const end = new Date(first.certificate?.notAfter ?? 0).getTime();
+    await ensureSiteProxyCertificate(
+      compose(),
+      site,
+      at(new Date(end - 31 * 24 * 3600 * 1000).toISOString()),
+    );
+    assert.equal(calls.length, 1);
+
+    await ensureSiteProxyCertificate(
+      compose(),
+      site,
+      at(new Date(end - 10 * 24 * 3600 * 1000).toISOString()),
+    );
+    assert.equal(calls.length, 2);
+    const renewed = await inspectProxyCertificate(compose(), 'compose');
+    assert.notEqual(renewed.certificate?.sha256, first.certificate?.sha256);
+  });
+
+  it('names the proxy among the services that restart only when it will generate', async () => {
+    const site = 'https://site-a.example.com:1717';
+    const now = new Date('2026-12-17T10:00:00Z');
+
+    assert.deepEqual(await siteProxyRestarting(compose(), site, now), [
+      'reverse-proxy',
+    ]);
+    await ensureSiteProxyCertificate(compose(), site, restarts().dependencies);
+    assert.deepEqual(await siteProxyRestarting(compose(), site, now), []);
+    assert.deepEqual(
+      await siteProxyRestarting(compose(), 'https://site-b.example.com', now),
+      ['reverse-proxy'],
+    );
+    process.env.DR_PROXY_CERTIFICATE = 'keep';
+    assert.deepEqual(
+      await siteProxyRestarting(compose(), 'https://site-b.example.com', now),
+      [],
+    );
+    assert.deepEqual(await siteProxyRestarting({}, site, now), []);
   });
 
   it('leaves the certificate alone with DR_PROXY_CERTIFICATE=keep', async () => {

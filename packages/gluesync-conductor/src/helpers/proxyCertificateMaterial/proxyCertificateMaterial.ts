@@ -70,6 +70,17 @@ const isDnsName = (host: string): boolean =>
   !/^[0-9.]+$/.test(host) &&
   host.split('.').every(label => DNS_LABEL.test(label));
 
+// No zone index (fe80::1%eth0 names an interface of this host) and no unspecified address
+const UNSPECIFIED = new Set(['0.0.0.0', '::']);
+
+const isUsableHost = (host: string): boolean => {
+  if (host.includes('%') || UNSPECIFIED.has(host)) {
+    return false;
+  }
+
+  return isIP(host) !== 0 || isDnsName(host);
+};
+
 /**
  * The hosts a certificate is asked for: 1 to 10 DNS names (lower-cased, no wildcard) or IP
  * addresses, without duplicates. Every problem is listed, not just the first.
@@ -90,10 +101,10 @@ export const validateHosts = (input: unknown): HostsCheck => {
     typeof value === 'string' ? unbracketed(value.trim().toLowerCase()) : '',
   );
   const problems = normalized.flatMap((host, index) =>
-    isIP(host) !== 0 || isDnsName(host)
+    isUsableHost(host)
       ? []
       : [
-          `hosts[${index}]: "${String(input[index])}" is neither a DNS name nor an IP address`,
+          `hosts[${index}]: "${String(input[index])}" is neither a DNS name nor an IP address a peer can connect to`,
         ],
   );
 

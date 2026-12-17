@@ -47,6 +47,13 @@ const restartingProperty = {
   items: { type: 'string' },
 };
 
+const setupRestartingProperty = {
+  type: 'array',
+  description:
+    'The services recreated after this answer is sent, Core Hub first, then the reverse proxy when the setup gives it a certificate of this site (it is restarted once, after them). The UI loses its connection while they restart.',
+  items: { type: 'string' },
+};
+
 const siteSchema = {
   type: 'object',
   required: ['nodeId', 'url'],
@@ -219,7 +226,7 @@ const disasterRecoveryRoutes: FastifyPluginCallback = (
               type: 'string',
               description: 'Operator token of the control port of this site',
             },
-            restarting: restartingProperty,
+            restarting: setupRestartingProperty,
             warnings: {
               type: 'array',
               description:
@@ -298,7 +305,7 @@ const disasterRecoveryRoutes: FastifyPluginCallback = (
             },
             nodeId: { type: 'string' },
             peerUrl: { type: 'string' },
-            restarting: restartingProperty,
+            restarting: setupRestartingProperty,
           },
         }),
         ...REFUSED_STATES,
@@ -405,13 +412,18 @@ const disasterRecoveryRoutes: FastifyPluginCallback = (
           additionalProperties: false,
           properties: {
             certificate: certificateSchema,
-            restarting: restartingProperty,
+            restarting: {
+              type: 'array',
+              description:
+                'The reverse proxy service, restarted (not recreated) after this answer is sent. The UI loses its connection for a moment.',
+              items: { type: 'string' },
+            },
           },
         }),
         400: REFUSED_STATES[400],
         403: REFUSED_STATES[403],
         409: errorReply(
-          'The reverse proxy serves a certificate of the customer, which is never replaced; its certificate cannot be found or written; this is Swarm, where it comes from Swarm secrets; or another container action is running (with Retry-After). `details` says which.',
+          'The reverse proxy serves a certificate of the customer, which is never replaced; its certificate cannot be found or read; this is Swarm, where it comes from Swarm secrets; or another container action is running (with Retry-After). `details` says which.',
         ),
         503: REFUSED_STATES[503],
         507: REFUSED_STATES[507],

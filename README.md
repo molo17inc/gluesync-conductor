@@ -392,18 +392,19 @@ never trusts it. Conductor gives the proxy a certificate of the site's own:
 
 - **At DR setup.** Once the first site is set up, or the second one joins, and their services are recreated, Conductor
   generates a certificate naming the host of this site's URL (`thisSite.url`, or the joiner's URL in the pairing code),
-  writes it with its key over the files the proxy serves as its default certificate, and restarts the proxy once. It does
-  this only when the proxy still serves the shared kit certificate, or one Conductor generated that does not name the host
-  yet. A failure is logged and leaves the setup as it is.
+  writes it with its key over the files the proxy serves as its default certificate, and restarts the proxy once, after
+  Core Hub and Chronos (the 202 of the setup lists it in `restarting`). It does this only when the proxy still serves the
+  shared kit certificate, or one Conductor generated that does not name the host yet or ends within 30 days. A failure is
+  logged and leaves the setup as it is.
 - **On request.** `GET /disaster-recovery/proxy-certificate` shows the certificate the proxy serves (subject, names,
   validity, SHA-256 fingerprint, `sharedKitKey`, `generated`; never a key), and whether Conductor may replace it.
   `POST /disaster-recovery/proxy-certificate` with `{"hosts": ["dr-a.example.com"]}` (1 to 10 DNS names or IP addresses
-  the peer reaches this site at) generates one, answers 202, then restarts the proxy. Both need the role that may modify
+  the peer reaches this site at; no wildcard, zone index or unspecified address) generates one, answers 202, then restarts the proxy. Both need the role that may modify
   the configuration.
 
 The certificate is self-signed: ECDSA P-256, valid 825 days, CA:false, server authentication only, every host in its
 subject alternative names. The peer site then trusts it in Core Hub (Settings, Disaster recovery, Trust between the
-sites), after comparing the fingerprint. What Conductor never does:
+sites, from Core Hub 2.3.4.0), after comparing the fingerprint. What Conductor never does:
 
 - replace a certificate of the customer's own (any other than the shared kit one or one it generated): 409;
 - act on Swarm, where the proxy reads its certificate from Swarm secrets: 409 (DR setup is refused on Swarm anyway).

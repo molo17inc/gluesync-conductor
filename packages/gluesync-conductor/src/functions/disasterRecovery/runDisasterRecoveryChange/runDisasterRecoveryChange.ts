@@ -142,12 +142,22 @@ const runDisasterRecoveryChange: RunDisasterRecoveryChange = async (
         inspection.targets,
       );
 
+      const alsoRestarting = await (
+        plan.alsoRestarting?.() ?? Promise.resolve([])
+      ).catch((error: unknown): ReadonlyArray<string> => {
+        logger.warn(
+          { error, action: plan.action },
+          '[disaster-recovery] cannot tell which other services restart',
+        );
+        return [];
+      });
+
       answer.resolve({
         statusCode: 202,
         body: {
           success: true,
           data: {
-            ...plan.accepted(prepared.restarting),
+            ...plan.accepted([...prepared.restarting, ...alsoRestarting]),
             ...preflight?.data,
           },
         },

@@ -1,4 +1,4 @@
-import { chmod, copyFile, mkdir, readFile, stat } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { basename, join } from 'node:path';
 import { isMap, parse, parseDocument } from 'yaml';
@@ -260,10 +260,17 @@ export const readGeneratedRecord =
 const OWN_CERTIFICATE =
   'The reverse proxy serves a certificate of its own: the Conductor never replaces it. Give it a certificate that names this site, or trust it as it is.';
 
-const refusalOf = (certificate: ProxyCertificate | null): string | null =>
-  certificate === null || certificate.sharedKitKey || certificate.generated
+const UNREADABLE = 'The certificate file cannot be read.';
+
+const refusalOf = (certificate: ProxyCertificate | null): string | null => {
+  if (certificate === null) {
+    return UNREADABLE;
+  }
+
+  return certificate.sharedKitKey || certificate.generated
     ? null
     : OWN_CERTIFICATE;
+};
 
 const describeFile = async (
   files: ProxyCertificateFiles,
@@ -323,9 +330,7 @@ export const inspectProxyCertificate = async (
     ...base,
     certificate,
     canGenerate: refusal === null,
-    reason:
-      refusal ??
-      (certificate === null ? 'The certificate file cannot be read.' : null),
+    reason: refusal,
   };
 };
 
@@ -366,13 +371,14 @@ const backUp = async (
   return folder;
 };
 
-// In place: the proxy mounts each file on its own, and keeps the inode it was mounted with
+// In place: the proxy mounts each file on its own, and keeps the inode it was mounted with. The
+// mode is set first, so the new key is never readable under the mode of the old file.
 const writeKey = async (path: string, pem: string): Promise<void> => {
-  await safeWriteFile(path, pem, { mode: 'in-place' });
-
   if (!isWindows()) {
     await chmod(path, KEY_MODE);
   }
+
+  await safeWriteFile(path, pem, { mode: 'in-place' });
 };
 
 const writeFiles = async (
@@ -384,7 +390,9 @@ const writeFiles = async (
     mode: 'in-place',
   });
 
-  if (snapshot.record !== null) {
+  if (snapshot.record === null) {
+    await rm(await recordPath(), { force: true });
+  } else {
     await safeWriteFile(await recordPath(), snapshot.record);
   }
 };
@@ -421,10 +429,7 @@ export const replaceProxyCertificate = async (
 
   const { files } = located;
   const current = await describeFile(files, await readGeneratedRecord());
-  const refusal =
-    current === null
-      ? 'The certificate file cannot be read.'
-      : refusalOf(current);
+  const refusal = refusalOf(current);
 
   if (refusal !== null) {
     throw new ProxyCertificateRefusal(refusal);
@@ -464,8 +469,27 @@ export const replaceProxyCertificate = async (
         { error },
         `${LOG} ${files.proxyService} did not restart: putting the previous certificate back`,
       );
-      await writeFiles(files, before);
-      await dependencies.restartProxy(files.proxyService);
+      try {
+        await writeFiles(files, before);
+      } catch (writeError) {
+        logger.error(
+          { error: writeError },
+          `${LOG} the previous certificate of ${files.proxyService} cannot be put back: its files are in ${backup}`,
+        );
+        throw error;
+      }
+      try {
+        await dependencies.restartProxy(files.proxyService);
+      } catch (restartError) {
+        logger.error(
+          { error: restartError },
+          `${LOG} the previous certificate of ${files.proxyService} is back, but the proxy did not restart`,
+        );
+        throw error;
+      }
+      logger.warn(
+        `${LOG} ${files.proxyService} serves the previous certificate again`,
+      );
       throw error;
     }
   };
@@ -496,11 +520,98 @@ const hostOf = (url: string): string | null => {
   }
 };
 
+// A generated certificate this close to its end is generated again by DR setup.
+const RENEW_BEFORE_MILLIS = 30 * 24 * 60 * 60 * 1000;
+
+const expiresSoon = (
+  certificate: Readonly<ProxyCertificate>,
+  now: Readonly<Date>,
+): boolean =>
+  new Date(certificate.notAfter).getTime() - now.getTime() <
+  RENEW_BEFORE_MILLIS;
+
+type SiteDecision =
+  | Readonly<{ generate: true; host: string; proxyService: string }>
+  | Readonly<{ generate: false; message: string }>;
+
+/** Whether DR setup gives the proxy a certificate naming the host of `siteUrl`, and why not. */
+const decideSiteProxyCertificate = async (
+  compose: Readonly<Partial<RawComposeFile>>,
+  siteUrl: string,
+  now: Readonly<Date>,
+): Promise<SiteDecision> => {
+  const host = hostOf(siteUrl);
+
+  if (!isAutomatic()) {
+    return {
+      generate: false,
+      message: `${DR_PROXY_CERTIFICATE_ENV}=keep: the certificate of the proxy is left as it is`,
+    };
+  }
+
+  if (host === null) {
+    return {
+      generate: false,
+      message:
+        'no host in the URL of this site: the certificate of the proxy is left as it is',
+    };
+  }
+
+  const located = await locateProxyCertificate(compose);
+  const state = await inspectProxyCertificate(compose, 'compose');
+
+  if (
+    located.kind === 'unavailable' ||
+    !state.canGenerate ||
+    state.certificate === null
+  ) {
+    return {
+      generate: false,
+      message: `left as it is: ${state.reason ?? 'nothing to change'}`,
+    };
+  }
+
+  if (
+    state.certificate.generated &&
+    namesHost(state.certificate, host) &&
+    !expiresSoon(state.certificate, now)
+  ) {
+    return {
+      generate: false,
+      message: `nothing to change: the certificate already names ${host}`,
+    };
+  }
+
+  return { generate: true, host, proxyService: located.files.proxyService };
+};
+
+/**
+ * The proxy service DR setup will restart to give it a certificate naming the host of `siteUrl`,
+ * for the `restarting` list of its 202; none when it keeps its certificate. Never throws.
+ */
+export const siteProxyRestarting = async (
+  compose: Readonly<Partial<RawComposeFile>>,
+  siteUrl: string,
+  now: Readonly<Date> = new Date(),
+): Promise<ReadonlyArray<string>> => {
+  try {
+    const decision = await decideSiteProxyCertificate(compose, siteUrl, now);
+
+    return decision.generate ? [decision.proxyService] : [];
+  } catch (error) {
+    getLogger().warn(
+      { error },
+      `${LOG} cannot tell whether the proxy will restart`,
+    );
+    return [];
+  }
+};
+
 /**
  * Run by DR setup once its services are recreated: gives the proxy of this site a certificate
  * that names the host the peer reaches it at (`siteUrl`), when it still serves the shared kit
  * certificate. Does nothing when DR_PROXY_CERTIFICATE=keep, or when a certificate the Conductor
- * generated already names that host. Never throws: DR setup goes on whatever happens here.
+ * generated already names that host and is not within 30 days of its end. Never throws: DR setup goes on whatever happens here.
  */
 export const ensureSiteProxyCertificate = async (
   compose: Readonly<Partial<RawComposeFile>>,
@@ -508,42 +619,22 @@ export const ensureSiteProxyCertificate = async (
   dependencies: ReplaceDependencies = defaultDependencies,
 ): Promise<void> => {
   const logger = getLogger();
-  const host = hostOf(siteUrl);
-
-  if (!isAutomatic()) {
-    logger.info(
-      `${LOG} ${DR_PROXY_CERTIFICATE_ENV}=keep: the certificate of the proxy is left as it is`,
-    );
-    return;
-  }
-
-  if (host === null) {
-    logger.warn(
-      `${LOG} no host in the URL of this site: the certificate of the proxy is left as it is`,
-    );
-    return;
-  }
 
   try {
-    const state = await inspectProxyCertificate(compose, 'compose');
+    const decision = await decideSiteProxyCertificate(
+      compose,
+      siteUrl,
+      dependencies.now(),
+    );
 
-    if (!state.canGenerate || state.certificate === null) {
-      logger.info(
-        `${LOG} left as it is: ${state.reason ?? 'nothing to change'}`,
-      );
-      return;
-    }
-
-    if (state.certificate.generated && namesHost(state.certificate, host)) {
-      logger.info(
-        `${LOG} nothing to change: the certificate already names ${host}`,
-      );
+    if (!decision.generate) {
+      logger.info(`${LOG} ${decision.message}`);
       return;
     }
 
     const replaced = await replaceProxyCertificate(
       compose,
-      [host],
+      [decision.host],
       dependencies,
     );
     await replaced.restart();

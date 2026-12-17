@@ -46,6 +46,22 @@ describe('validateHosts', () => {
     );
   });
 
+  it('refuses an address a peer cannot connect to', () => {
+    const check = validateHosts([
+      'fe80::1%eth0',
+      '0.0.0.0',
+      '::',
+      '1.2.3',
+      '10.0.0.5',
+    ]);
+
+    assert.equal(check.valid, false);
+    assert.deepEqual(
+      !check.valid && check.problems.map(problem => problem.split(':')[0]),
+      ['hosts[0]', 'hosts[1]', 'hosts[2]', 'hosts[3]'],
+    );
+  });
+
   it('refuses no host, and more than the maximum', () => {
     assert.equal(validateHosts([]).valid, false);
     assert.equal(validateHosts('a.example.com').valid, false);

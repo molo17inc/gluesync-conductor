@@ -3089,7 +3089,7 @@
                         },
                         "restarting": {
                           "type": "array",
-                          "description": "The services recreated after this answer is sent, Core Hub first. The UI loses its connection while they restart.",
+                          "description": "The services recreated after this answer is sent, Core Hub first, then the reverse proxy when the setup gives it a certificate of this site (it is restarted once, after them). The UI loses its connection while they restart.",
                           "items": {
                             "type": "string"
                           }
@@ -3595,7 +3595,7 @@
                         },
                         "restarting": {
                           "type": "array",
-                          "description": "The services recreated after this answer is sent, Core Hub first. The UI loses its connection while they restart.",
+                          "description": "The services recreated after this answer is sent, Core Hub first, then the reverse proxy when the setup gives it a certificate of this site (it is restarted once, after them). The UI loses its connection while they restart.",
                           "items": {
                             "type": "string"
                           }
@@ -4448,7 +4448,7 @@
                         },
                         "restarting": {
                           "type": "array",
-                          "description": "The services recreated after this answer is sent, Core Hub first. The UI loses its connection while they restart.",
+                          "description": "The reverse proxy service, restarted (not recreated) after this answer is sent. The UI loses its connection for a moment.",
                           "items": {
                             "type": "string"
                           }
@@ -4533,11 +4533,11 @@
             }
           },
           "409": {
-            "description": "The reverse proxy serves a certificate of the customer, which is never replaced; its certificate cannot be found or written; this is Swarm, where it comes from Swarm secrets; or another container action is running (with Retry-After). `details` says which.",
+            "description": "The reverse proxy serves a certificate of the customer, which is never replaced; its certificate cannot be found or read; this is Swarm, where it comes from Swarm secrets; or another container action is running (with Retry-After). `details` says which.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The reverse proxy serves a certificate of the customer, which is never replaced; its certificate cannot be found or written; this is Swarm, where it comes from Swarm secrets; or another container action is running (with Retry-After). `details` says which.",
+                  "description": "The reverse proxy serves a certificate of the customer, which is never replaced; its certificate cannot be found or read; this is Swarm, where it comes from Swarm secrets; or another container action is running (with Retry-After). `details` says which.",
                   "type": "object",
                   "required": [
                     "success",

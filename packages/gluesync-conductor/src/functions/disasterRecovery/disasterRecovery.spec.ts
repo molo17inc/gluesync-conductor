@@ -75,6 +75,10 @@ type Options = {
   inspectError?: unknown;
   /** What the witness answers to the probe, default a witness that answers */
   witness?: WitnessProbe;
+  /** What the proxy certificate helper says restarts, or throws */
+  proxyRestarting?: ReadonlyArray<string>;
+  proxyPlanError?: unknown;
+  proxyEnsureError?: unknown;
 };
 
 type Recorder = {
@@ -82,6 +86,8 @@ type Recorder = {
   changes: DisasterRecoveryChange[];
   logs: string[];
   probes: { url: string; credentials?: WitnessCredentials }[];
+  /** The calls to the proxy certificate helper, and whether the recreate was done when each was made */
+  proxy: string[];
 };
 
 type Reply = {
@@ -115,6 +121,7 @@ const build = (options: Options = {}) => {
     changes: [],
     logs: [],
     probes: [],
+    proxy: [],
   };
   const gate = createActionGate<any>();
   const log =
@@ -194,6 +201,26 @@ const build = (options: Options = {}) => {
           recorder.probes.push({ url, credentials });
           recorder.events.push('probe');
           return options.witness ?? { kind: 'answers' };
+        },
+      },
+      [helper('composeFile/readComposeFile/readComposeFile')]: {
+        readComposeFile: async () => ({ services: {} }),
+      },
+      [helper('proxyCertificate/proxyCertificate')]: {
+        siteProxyRestarting: async (_compose: unknown, url: string) => {
+          recorder.proxy.push(`plan ${url}`);
+          if (options.proxyPlanError) {
+            throw options.proxyPlanError;
+          }
+          return options.proxyRestarting ?? [];
+        },
+        ensureSiteProxyCertificate: async (_compose: unknown, url: string) => {
+          recorder.proxy.push(
+            `ensure ${url} after ${recorder.events.at(-1) ?? 'nothing'}`,
+          );
+          if (options.proxyEnsureError) {
+            throw options.proxyEnsureError;
+          }
         },
       },
       [path.resolve(__dirname, '../../utils/logger')]: {
@@ -634,6 +661,80 @@ describe('setup of the first site', () => {
     const next = await call(FIRST, FIRST_BODY);
 
     assert.equal(next.statusCode, 202);
+  });
+});
+
+describe('the certificate of the reverse proxy at setup', () => {
+  it('names the proxy in the 202 when it will restart, and gives it a certificate of this site after the recreate', async () => {
+    const { recorder, call, settled } = build({
+      proxyRestarting: ['reverse-proxy'],
+    });
+    const reply = await call(FIRST, FIRST_BODY);
+
+    assert.deepEqual(bodyOf(reply).data.restarting, [
+      'gluesync-core-hub',
+      'gluesync-chronos',
+      'reverse-proxy',
+    ]);
+    await settled();
+    assert.deepEqual(recorder.proxy, [
+      'plan http://10.0.0.1:1717',
+      'ensure http://10.0.0.1:1717 after recreate:done',
+    ]);
+  });
+
+  it('never gives the proxy a certificate when the recreate fails', async () => {
+    const { recorder, call, settled } = build({
+      recreateError: new Error('compose up failed'),
+    });
+
+    await call(FIRST, FIRST_BODY);
+    await settled();
+
+    assert.deepEqual(recorder.proxy, ['plan http://10.0.0.1:1717']);
+  });
+
+  it('logs a failure of the step after the recreate, and lets go of the lock', async () => {
+    const { recorder, call, settled } = build({
+      proxyEnsureError: new Error('no proxy'),
+    });
+
+    assert.equal((await call(FIRST, FIRST_BODY)).statusCode, 202);
+    await settled();
+
+    assert.ok(
+      recorder.logs.includes(
+        'warn [disaster-recovery] the step after the recreate failed',
+      ),
+      recorder.logs.join('\n'),
+    );
+  });
+
+  it('still answers 202 with the recreated services when it cannot tell whether the proxy restarts', async () => {
+    const { call, settled } = build({ proxyPlanError: new Error('no file') });
+    const reply = await call(FIRST, FIRST_BODY);
+
+    assert.equal(reply.statusCode, 202);
+    assert.deepEqual(bodyOf(reply).data.restarting, [
+      'gluesync-core-hub',
+      'gluesync-chronos',
+    ]);
+    await settled();
+  });
+
+  it('gives the joining site a certificate naming its own URL', async () => {
+    const first = build();
+    const code = bodyOf(await first.call(FIRST, FIRST_BODY)).data.pairingCode;
+    await first.settled();
+    const { recorder, call, settled } = build();
+
+    await call(JOIN, { pairingCode: code, confirmDataMovedAside: true });
+    await settled();
+
+    assert.deepEqual(recorder.proxy, [
+      'plan http://10.0.0.2:1717',
+      'ensure http://10.0.0.2:1717 after recreate:done',
+    ]);
   });
 });
 
