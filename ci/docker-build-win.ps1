@@ -322,6 +322,9 @@ docker build --file ${DOCKER_FILE} `
 if ($LASTEXITCODE -ne 0) { throw "❌ Docker build failed" }
 Write-Host "✅ Docker build completed successfully for $($WindowsTag)"
 
+# --- Smoke test: the image must reach the Docker Engine before it ships ---
+& (Join-Path $PSScriptRoot "smoke-test-win.ps1") -Image "$VERSION_TAG_WINDOWS"
+
 $tarDirectory = Join-Path (Get-Location) "docker-images-windows"
 New-Item -ItemType Directory -Force -Path $tarDirectory | Out-Null
 $tarBaseName = "gluesync-conductor-${WindowsVersion}-${WindowsTag}"

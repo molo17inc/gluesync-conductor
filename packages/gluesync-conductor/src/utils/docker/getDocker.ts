@@ -3,7 +3,7 @@ import http from 'node:http';
 import os from 'os';
 import fs from 'fs';
 import { getLogger } from '../logger';
-import { createNpipeAgent } from './npipeAgent';
+import { createNpipeAgent, withBusyPipeRetry } from './npipeAgent';
 
 /**
  * Options for a `CONTAINER_HOST` (the variable Podman's own tools read):
@@ -56,8 +56,15 @@ export const linuxSocketCandidates = (
 type DockerOptionsWithAgent = Docker.DockerOptions &
   Readonly<{ agent?: http.Agent }>;
 
-const dockerWithAgent = (options: Readonly<DockerOptionsWithAgent>): Docker =>
-  new Docker(options);
+// A client for the Windows named pipe: its own agent, and requests whose
+// connect found the pipe busy sent again
+const dockerOnNamedPipe = (options: Readonly<Docker.DockerOptions>): Docker =>
+  withBusyPipeRetry(
+    new Docker({
+      ...options,
+      agent: createNpipeAgent(),
+    } as DockerOptionsWithAgent),
+  );
 
 /**
  * Factory that creates a fresh Docker client
@@ -73,7 +80,7 @@ const createDocker = (): Docker => {
     );
     // Parallel connects to a Windows named pipe fail while it is busy
     return process.env.DOCKER_HOST.startsWith('npipe://')
-      ? dockerWithAgent({ agent: createNpipeAgent() })
+      ? dockerOnNamedPipe({})
       : new Docker();
   }
 
@@ -94,9 +101,8 @@ const createDocker = (): Docker => {
   // 2. Windows named pipe
   if (os.platform() === 'win32') {
     logger.info('Using Windows Docker named pipe: \\\\.\\pipe\\docker_engine');
-    return dockerWithAgent({
+    return dockerOnNamedPipe({
       socketPath: String.raw`\\.\pipe\docker_engine`,
-      agent: createNpipeAgent(),
     });
   }
 
