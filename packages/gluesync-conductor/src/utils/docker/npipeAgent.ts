@@ -1,12 +1,6 @@
 import http from 'node:http';
-import net from 'node:net';
+import type Docker from 'dockerode';
 import { getLogger } from '../logger';
-
-type Connect = (options: Readonly<{ path: string }>) => net.Socket;
-type Callback = (
-  error: Readonly<Error> | null,
-  socket?: Readonly<net.Socket>,
-) => void;
 
 export type NpipeRetryPolicy = Readonly<{
   maxAttempts: number;
@@ -21,88 +15,102 @@ export const DEFAULT_RETRY_POLICY: NpipeRetryPolicy = {
   maxDelayMs: 400,
 };
 
+type RequestCallback = (
+  error: Readonly<Error> | null,
+  result?: unknown,
+) => void;
+
+/** docker-modem's `Modem.buildRequest`: sends one HTTP request */
+export type BuildRequest = (
+  options: unknown,
+  context: Readonly<{ openStdin?: boolean }>,
+  data: unknown,
+  callback: RequestCallback,
+) => void;
+
 // With every instance of the pipe busy, Windows reports the connect as ENOENT
-// through node (EBUSY on some builds): only then is another try worth it
-const isPipeBusy = (error: Readonly<Error>): boolean => {
-  const { code } = error as NodeJS.ErrnoException;
-  return code === 'ENOENT' || code === 'EBUSY';
+// through node (EBUSY on some builds). A failed connect sent nothing, so only
+// then is the request safe to send again
+const isBusyPipeConnect = (error: Readonly<Error> | null): boolean => {
+  const { code, syscall } = (error ?? {}) as NodeJS.ErrnoException;
+  return syscall === 'connect' && (code === 'ENOENT' || code === 'EBUSY');
 };
 
+// A body docker-modem streams in (a tar archive, an attached stdin) is
+// consumed by the first attempt and cannot be sent again
+const isReplayable = (
+  context: Readonly<{ openStdin?: boolean }>,
+  data: unknown,
+): boolean =>
+  !context.openStdin &&
+  (data === undefined || typeof data === 'string' || Buffer.isBuffer(data));
+
+const retryDelay = (policy: NpipeRetryPolicy, attempt: number): number =>
+  Math.min(policy.firstDelayMs * 2 ** (attempt - 1), policy.maxDelayMs);
+
 /**
- * Opens a connection to the named pipe, trying again while the engine's pipe
- * has no free instance. Only the connect is retried: an error on a socket that
- * had connected is the request's to handle.
+ * HTTP agent for the Docker Engine's Windows named pipe. Its connect is
+ * Node's own, which returns the socket while it is still connecting: Node
+ * 24.24.0 probes a socket handed over already connected for unread data, the
+ * probe fails on a named pipe, and every request then ends with "socket hang
+ * up". Keep-alive stays off, so no pipe connection is reused.
  */
-export const connectToPipe = (
-  connect: Connect,
-  path: string,
-  callback: Callback,
+export const createNpipeAgent = (): http.Agent =>
+  new http.Agent({ keepAlive: false });
+
+/**
+ * Wraps docker-modem's `buildRequest` so that a request whose connect found
+ * every instance of the named pipe busy is sent again, with a short backoff.
+ * Only a failed connect is retried, and only when the body can be sent again;
+ * any other outcome reaches the caller as it came, once.
+ */
+export const retryBusyPipeRequests =
+  (
+    buildRequest: BuildRequest,
+    policy: NpipeRetryPolicy = DEFAULT_RETRY_POLICY,
+  ): BuildRequest =>
+  (options, context, data, callback) => {
+    const attempt = (count: number): void =>
+      buildRequest(options, context, data, (error, result) => {
+        if (
+          !isBusyPipeConnect(error) ||
+          count >= policy.maxAttempts ||
+          !isReplayable(context, data)
+        ) {
+          callback(error, result);
+          return;
+        }
+
+        const delay = retryDelay(policy, count);
+        getLogger().debug(
+          {
+            attempt: count,
+            delay,
+            code: (error as NodeJS.ErrnoException).code,
+          },
+          '[docker] named pipe busy: sending the request again',
+        );
+        setTimeout(() => attempt(count + 1), delay);
+      });
+
+    attempt(1);
+  };
+
+/**
+ * Makes `docker` send again the requests whose connect found the named pipe
+ * busy: many connections opened at once (Restart all inspects every service)
+ * find every pipe instance busy and fail with ENOENT.
+ */
+export const withBusyPipeRetry = (
+  docker: Readonly<Docker>,
   policy: NpipeRetryPolicy = DEFAULT_RETRY_POLICY,
-  attempt = 1,
-): void => {
-  const socket = connect({ path });
+): Docker => {
+  // buildRequest is private in docker-modem's types
+  const modem = docker.modem as unknown as { buildRequest: BuildRequest };
+  const buildRequest = modem.buildRequest.bind(modem);
 
-  // eslint-disable-next-line functional/no-let -- set once the socket connects
-  let connected = false;
+  // eslint-disable-next-line functional/immutable-data -- dockerode builds its own modem: its request step is replaced in place
+  modem.buildRequest = retryBusyPipeRequests(buildRequest, policy);
 
-  socket.once('connect', () => {
-    connected = true;
-    callback(null, socket);
-  });
-
-  socket.once('error', error => {
-    if (connected) {
-      return;
-    }
-
-    socket.destroy();
-
-    if (!isPipeBusy(error) || attempt >= policy.maxAttempts) {
-      callback(error);
-      return;
-    }
-
-    const delay = Math.min(
-      policy.firstDelayMs * 2 ** (attempt - 1),
-      policy.maxDelayMs,
-    );
-
-    getLogger().debug(
-      { path, attempt, delay, code: (error as NodeJS.ErrnoException).code },
-      '[docker] named pipe busy: connecting again',
-    );
-
-    setTimeout(
-      () => connectToPipe(connect, path, callback, policy, attempt + 1),
-      delay,
-    );
-  });
+  return docker;
 };
-
-/**
- * HTTP agent for the Docker Engine's Windows named pipe. Many connections
- * opened at once find every pipe instance busy and fail with ENOENT, so the
- * connect is retried with a short backoff. Keep-alive stays off, as with
- * dockerode's default agent.
- */
-export const createNpipeAgent = (
-  connect: Connect = net.connect,
-  policy: NpipeRetryPolicy = DEFAULT_RETRY_POLICY,
-): http.Agent =>
-  Object.assign(new http.Agent(), {
-    // Agent.createSocket hands this an `oncreate` callback and copies a
-    // request's socketPath to `path`; returning nothing means the socket
-    // arrives through the callback
-    createConnection: (
-      options: Readonly<{ path?: string; socketPath?: string }>,
-      callback: Callback,
-    ): undefined => {
-      connectToPipe(
-        connect,
-        (options.path ?? options.socketPath) as string,
-        callback,
-        policy,
-      );
-      return undefined;
-    },
-  });

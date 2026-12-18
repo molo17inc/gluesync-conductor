@@ -1,175 +1,256 @@
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
-import type net from 'node:net';
+import { Readable } from 'node:stream';
+import { after, describe, it } from 'node:test';
+import Docker from 'dockerode';
 
 import loadWithStubs from '../../testing/loadWithStubs';
 
 type Subject = typeof import('./npipeAgent');
+type BuildRequest = Parameters<Subject['retryBusyPipeRequests']>[0];
 
-const subject = loadWithStubs<Subject>(path.resolve(__dirname, 'npipeAgent'), {
-  [path.resolve(__dirname, '../logger')]: {
-    getLogger: () => ({ debug: () => 0 }),
-  },
-});
+// Calls `onDebug` for each debug line the subject logs
+const load = (onDebug: () => void = () => undefined): Subject =>
+  loadWithStubs<Subject>(path.resolve(__dirname, 'npipeAgent'), {
+    [path.resolve(__dirname, '../logger')]: {
+      getLogger: () => ({ debug: onDebug }),
+    },
+  });
+
+const subject = load();
 
 const POLICY = { maxAttempts: 4, firstDelayMs: 1, maxDelayMs: 2 };
 
-const codeError = (code: string): Error =>
-  Object.assign(new Error(`connect ${code}`), { code });
-
-// A socket that, once the caller has attached its listeners, connects or fails
-const fakeSocket = (outcome: Error | 'connect') => {
-  const socket = Object.assign(new EventEmitter(), { destroy: () => socket });
-  setImmediate(() => {
-    if (outcome === 'connect') {
-      socket.emit('connect');
-    } else {
-      socket.emit('error', outcome);
-    }
+const connectError = (code: string): Error =>
+  Object.assign(new Error(`connect ${code} //./pipe/docker_engine`), {
+    code,
+    syscall: 'connect',
   });
-  return socket as unknown as net.Socket;
-};
 
-// connect() that plays `outcomes` in order, counting the calls
-const scripted = (outcomes: ReadonlyArray<Error | 'connect'>) => {
-  const calls: string[] = [];
-  const connect = ({ path: pipe }: Readonly<{ path: string }>) => {
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'npipe-'));
+after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+
+// A unix socket path in the scratch directory, standing in for the pipe
+const socketPathFor = (name: string): string => path.join(scratch, name);
+
+// An engine that answers /_ping, counting the requests it receives
+const fakeEngine = () => {
+  const requests: string[] = [];
+  const server = http.createServer((request, response) => {
     // eslint-disable-next-line functional/immutable-data -- spy
-    calls.push(pipe);
-    return fakeSocket(outcomes[Math.min(calls.length, outcomes.length) - 1]);
-  };
-  return { calls, connect };
+    requests.push(`${request.method} ${request.url}`);
+    response.end('OK');
+  });
+  return { requests, server };
 };
 
-const run = (
-  connect: Parameters<Subject['connectToPipe']>[0],
-): Promise<{ error: Error | null; socket?: net.Socket }> =>
+const listen = (server: http.Server, socketPath: string): Promise<void> =>
   new Promise(resolve => {
-    subject.connectToPipe(
-      connect,
-      '//./pipe/docker_engine',
-      (error, socket) => resolve({ error, socket }),
-      POLICY,
+    server.listen(socketPath, resolve);
+  });
+
+const close = (server: http.Server): Promise<void> =>
+  new Promise(resolve => {
+    server.close(() => resolve());
+  });
+
+describe('createNpipeAgent', () => {
+  // Node 24.24.0 probes a socket handed over already connected for unread
+  // data; on a Windows named pipe the probe fails and every request ended
+  // with "socket hang up". A socket still connecting is not probed.
+  it('hands the request its socket while the connect is still pending', async () => {
+    const socketPath = socketPathFor('pending.sock');
+    const { server } = fakeEngine();
+    await listen(server, socketPath);
+
+    const agent = subject.createNpipeAgent();
+    const seen = await new Promise<{ connecting: boolean; status?: number }>(
+      (resolve, reject) => {
+        // eslint-disable-next-line functional/no-let -- set on 'socket'
+        let connecting = false;
+        http
+          .request({ socketPath, path: '/_ping', agent }, response => {
+            response.resume();
+            response.on('end', () =>
+              resolve({ connecting, status: response.statusCode }),
+            );
+          })
+          .on('socket', socket => {
+            connecting = socket.connecting;
+          })
+          .on('error', reject)
+          .end();
+      },
+    );
+
+    await close(server);
+    assert.deepEqual(seen, { connecting: true, status: 200 });
+  });
+
+  it('does not keep connections alive', () => {
+    const agent = subject.createNpipeAgent() as http.Agent & {
+      keepAlive: boolean;
+    };
+    assert.equal(agent.keepAlive, false);
+  });
+});
+
+// buildRequest that plays `outcomes` in order, recording each call
+const scripted = (outcomes: ReadonlyArray<Error | 'ok'>) => {
+  const calls: Array<ReadonlyArray<unknown>> = [];
+  const buildRequest: BuildRequest = (options, context, data, callback) => {
+    // eslint-disable-next-line functional/immutable-data -- spy
+    calls.push([options, context, data]);
+    const outcome = outcomes[Math.min(calls.length, outcomes.length) - 1];
+    setImmediate(() =>
+      outcome === 'ok' ? callback(null, 'result') : callback(outcome, null),
+    );
+  };
+  return { calls, buildRequest };
+};
+
+const send = (
+  buildRequest: BuildRequest,
+  context: Readonly<{ openStdin?: boolean }> = {},
+  data: unknown = undefined,
+): Promise<{ error: Error | null; result: unknown; callbacks: number }> =>
+  new Promise(resolve => {
+    const results: Array<[Error | null, unknown]> = [];
+    subject.retryBusyPipeRequests(buildRequest, POLICY)(
+      { path: '/_ping' },
+      context,
+      data,
+      (error, result) => {
+        // eslint-disable-next-line functional/immutable-data -- spy
+        results.push([error, result]);
+        // Any second callback would land before this one resolves
+        setImmediate(() =>
+          resolve({
+            error: results[0][0],
+            result: results[0][1],
+            callbacks: results.length,
+          }),
+        );
+      },
     );
   });
 
-describe('connectToPipe', () => {
-  it('connects at once when the pipe is free', async () => {
-    const { calls, connect } = scripted(['connect']);
-    const { error, socket } = await run(connect);
+describe('retryBusyPipeRequests', () => {
+  it('sends once when the pipe is free', async () => {
+    const { calls, buildRequest } = scripted(['ok']);
+    const { error, result, callbacks } = await send(buildRequest);
 
     assert.equal(error, null);
-    assert.ok(socket);
-    assert.deepEqual(calls, ['//./pipe/docker_engine']);
+    assert.equal(result, 'result');
+    assert.equal(callbacks, 1);
+    assert.equal(calls.length, 1);
   });
 
-  it('retries ENOENT and hands over the socket that connects', async () => {
-    const { calls, connect } = scripted([
-      codeError('ENOENT'),
-      codeError('ENOENT'),
-      'connect',
+  it('sends again after a busy connect, with the same request', async () => {
+    const { calls, buildRequest } = scripted([
+      connectError('ENOENT'),
+      connectError('EBUSY'),
+      'ok',
     ]);
-    const { error, socket } = await run(connect);
+    const { error, result, callbacks } = await send(buildRequest, {}, '{}');
 
     assert.equal(error, null);
-    assert.ok(socket);
+    assert.equal(result, 'result');
+    assert.equal(callbacks, 1);
     assert.equal(calls.length, 3);
+    assert.deepEqual(calls[2], calls[0]);
   });
 
-  it('retries EBUSY', async () => {
-    const { calls, connect } = scripted([codeError('EBUSY'), 'connect']);
-    const { error } = await run(connect);
+  it('gives up after the last attempt with the last error', async () => {
+    const { calls, buildRequest } = scripted([
+      connectError('ENOENT'),
+      connectError('ENOENT'),
+      connectError('ENOENT'),
+      connectError('EBUSY'),
+      'ok',
+    ]);
+    const { error, callbacks } = await send(buildRequest);
 
-    assert.equal(error, null);
-    assert.equal(calls.length, 2);
+    assert.equal((error as NodeJS.ErrnoException).code, 'EBUSY');
+    assert.equal(callbacks, 1);
+    assert.equal(calls.length, POLICY.maxAttempts);
   });
 
-  it('fails at once on an error that is not a busy pipe', async () => {
+  it('answers at once an error that is not a busy pipe', async () => {
+    const notBusy = [
+      connectError('ECONNREFUSED'),
+      connectError('EACCES'),
+      Object.assign(new Error('read ECONNRESET'), {
+        code: 'ECONNRESET',
+        syscall: 'read',
+      }),
+      // An ENOENT that is not the connect's: the request may have been sent
+      Object.assign(new Error('ENOENT'), { code: 'ENOENT', syscall: 'open' }),
+      Object.assign(new Error('(HTTP code 404) no such container'), {
+        statusCode: 404,
+      }),
+    ];
+
     await Promise.all(
-      ['ECONNREFUSED', 'EACCES'].map(async code => {
-        const { calls, connect } = scripted([codeError(code), 'connect']);
-        const { error, socket } = await run(connect);
+      notBusy.map(async failure => {
+        const { calls, buildRequest } = scripted([failure, 'ok']);
+        const { error, callbacks } = await send(buildRequest);
 
-        assert.equal((error as NodeJS.ErrnoException).code, code);
-        assert.equal(socket, undefined);
+        assert.equal(error, failure);
+        assert.equal(callbacks, 1);
         assert.equal(calls.length, 1);
       }),
     );
   });
 
-  it('gives up after the last attempt with the last error', async () => {
-    const { calls, connect } = scripted([
-      codeError('ENOENT'),
-      codeError('ENOENT'),
-      codeError('ENOENT'),
-      codeError('EBUSY'),
-      'connect',
-    ]);
-    const { error } = await run(connect);
+  it('does not send a streamed body again', async () => {
+    const { calls, buildRequest } = scripted([connectError('ENOENT'), 'ok']);
+    const { error } = await send(buildRequest, {}, Readable.from(['tar']));
 
-    assert.equal((error as NodeJS.ErrnoException).code, 'EBUSY');
-    assert.equal(calls.length, POLICY.maxAttempts);
+    assert.equal((error as NodeJS.ErrnoException).code, 'ENOENT');
+    assert.equal(calls.length, 1);
   });
 
-  it('does not retry an error after the socket connected', async () => {
-    const calls: number[] = [];
-    const socket = Object.assign(new EventEmitter(), {
-      destroy: () => socket,
-    });
-    const connect = () => {
-      // eslint-disable-next-line functional/immutable-data -- spy
-      calls.push(1);
-      return socket as unknown as net.Socket;
-    };
+  it('does not open stdin again', async () => {
+    const { calls, buildRequest } = scripted([connectError('ENOENT'), 'ok']);
+    const { error } = await send(buildRequest, { openStdin: true }, '{}');
 
-    const results: Array<Error | null> = [];
-    subject.connectToPipe(
-      connect,
-      '//./pipe/docker_engine',
-      error => {
-        // eslint-disable-next-line functional/immutable-data -- spy
-        results.push(error);
-      },
-      POLICY,
-    );
-    socket.emit('connect');
-    socket.emit('error', codeError('ENOENT'));
-    await new Promise(resolve => {
-      setTimeout(resolve, 20);
-    });
-
-    assert.deepEqual(results, [null]);
+    assert.equal((error as NodeJS.ErrnoException).code, 'ENOENT');
     assert.equal(calls.length, 1);
   });
 });
 
-describe('createNpipeAgent', () => {
-  it('connects through the callback with the request socketPath', async () => {
-    const { calls, connect } = scripted([codeError('ENOENT'), 'connect']);
-    const agent = subject.createNpipeAgent(connect, POLICY) as unknown as {
-      createConnection: (
-        options: unknown,
-        callback: (error: Error | null, socket?: net.Socket) => void,
-      ) => unknown;
-    };
+describe('withBusyPipeRetry', () => {
+  // The real dockerode, docker-modem and agent, on an engine whose socket
+  // only appears once a connect has failed: the ping goes through, once
+  it('pings an engine whose socket was busy at first', async () => {
+    const socketPath = socketPathFor('busy.sock');
+    const { requests, server } = fakeEngine();
+    const listening: Array<Promise<void>> = [];
+    const withRetry = load(() => {
+      if (listening.length === 0) {
+        // eslint-disable-next-line functional/immutable-data -- once
+        listening.push(listen(server, socketPath));
+      }
+    });
 
-    const result = await new Promise<{ error: Error | null; socket?: unknown }>(
-      resolve => {
-        const returned = agent.createConnection(
-          { socketPath: '//./pipe/docker_engine' },
-          (error, socket) => resolve({ error, socket }),
-        );
-        assert.equal(returned, undefined);
-      },
+    const docker = withRetry.withBusyPipeRetry(
+      new Docker({
+        socketPath,
+        agent: withRetry.createNpipeAgent(),
+      } as Docker.DockerOptions),
+      { maxAttempts: 200, firstDelayMs: 1, maxDelayMs: 5 },
     );
 
-    assert.equal(result.error, null);
-    assert.ok(result.socket);
-    assert.deepEqual(calls, [
-      '//./pipe/docker_engine',
-      '//./pipe/docker_engine',
-    ]);
+    const answer: unknown = await docker.ping();
+    await Promise.all(listening);
+    await close(server);
+
+    assert.equal(String(answer), 'OK');
+    assert.equal(listening.length, 1);
+    assert.deepEqual(requests, ['GET /_ping']);
   });
 });
