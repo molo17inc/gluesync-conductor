@@ -37,6 +37,38 @@ const normalizeVersion = (version: string | null): string | null =>
 const isWindows = process.env.IS_WINDOWS?.toLowerCase() === 'true';
 const windowsYear = process.env.WINDOWS_YEAR;
 
+// A third-party image has its own catalog row per Windows Server year
+const catalogImageName = (
+  shortImageName: string,
+  isThirdParty: boolean,
+): string =>
+  isWindows && isThirdParty && windowsYear
+    ? `${shortImageName}-win-${windowsYear}`
+    : shortImageName;
+
+// False when the Docker daemon is not answering yet (Windows pipe cold boot):
+// versions are then read from compose.yml
+const isDockerReady = async (
+  docker: Parameters<typeof waitForDockerDaemon>[0],
+  log: Readonly<{ warn: (message: string) => void }>,
+): Promise<boolean> => {
+  try {
+    await waitForDockerDaemon(docker, logger, {
+      totalTimeoutMs: 5000,
+      perAttemptTimeoutMs: 800,
+    });
+    return true;
+  } catch (error) {
+    if (isTransientDockerConnError(error)) {
+      log.warn(
+        '[get-service-version] Docker daemon not ready — falling back to compose.yml',
+      );
+      return false;
+    }
+    throw error;
+  }
+};
+
 const handler: GetServiceVersionHandler = async (req, reply) => {
   try {
     const { id, releaseChannel } = castObject<GetServiceVersionParams>(
@@ -58,24 +90,7 @@ const handler: GetServiceVersionHandler = async (req, reply) => {
       });
     }
 
-    // Ensure docker ready (Windows pipe cold boot fix)
-    const dockerReady = await (async () => {
-      try {
-        await waitForDockerDaemon(req.server.docker, logger, {
-          totalTimeoutMs: 5000,
-          perAttemptTimeoutMs: 800,
-        });
-        return true;
-      } catch (error) {
-        if (isTransientDockerConnError(error)) {
-          req.log.warn(
-            '[get-service-version] Docker daemon not ready — falling back to compose.yml',
-          );
-          return false;
-        }
-        throw error;
-      }
-    })();
+    const dockerReady = await isDockerReady(req.server.docker, req.log);
 
     const swarm = (await getOrchestrator(req.server.docker)).mode === 'swarm';
 
@@ -132,12 +147,10 @@ const handler: GetServiceVersionHandler = async (req, reply) => {
         interpolatedTag,
       } = parseImage(svc.image);
 
-      const isThirdParty = serviceTypeOf(serviceId, svc) === 'third-party';
-
-      const imageNameToFetch =
-        isWindows && isThirdParty && windowsYear
-          ? `${shortImageName}-win-${windowsYear}`
-          : shortImageName;
+      const imageNameToFetch = catalogImageName(
+        shortImageName,
+        serviceTypeOf(serviceId, svc) === 'third-party',
+      );
 
       const [svcInfo, currentVersion] = await Promise.all([
         fetchAgentInfo(imageNameToFetch),
@@ -185,12 +198,10 @@ const handler: GetServiceVersionHandler = async (req, reply) => {
 
     logger.info({ id, shortImageName }, 'fetching agent info');
 
-    const isThirdParty = serviceTypeOf(id, service) === 'third-party';
-
-    const imageNameToFetch =
-      isWindows && isThirdParty && windowsYear
-        ? `${shortImageName}-win-${windowsYear}`
-        : shortImageName;
+    const imageNameToFetch = catalogImageName(
+      shortImageName,
+      serviceTypeOf(id, service) === 'third-party',
+    );
 
     // The service itself first: when the backoffice does not publish its
     // image, that is the answer, and nothing else is asked about it (no

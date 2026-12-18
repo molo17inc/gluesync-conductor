@@ -34,6 +34,13 @@ describe('toEntryList', () => {
     );
   });
 
+  it('writes a map or list value as JSON, never [object Object]', () => {
+    assert.deepEqual(toEntryList({ A: { b: 1 }, L: [1, 'x'] }), [
+      'A={"b":1}',
+      'L=[1,"x"]',
+    ]);
+  });
+
   it('is empty for no entries', () => {
     assert.deepEqual(toEntryList(undefined), []);
     assert.deepEqual(toEntryList(null), []);
