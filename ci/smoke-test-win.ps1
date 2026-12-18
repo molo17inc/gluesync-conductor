@@ -26,7 +26,9 @@ $jobId = if ($env:CI_JOB_ID) { $env:CI_JOB_ID } else { [guid]::NewGuid().ToStrin
 $name = "conductor-smoke-$jobId"
 
 function Get-ContainerLog {
-  # Conductor logs to stdout; docker logs writes it on both streams
+  # Conductor logs to stdout and warns on stderr; docker logs writes both. Before
+  # pwsh 7.2 a native stderr line under 'Stop' throws, so not here
+  $ErrorActionPreference = 'Continue'
   return (docker logs $name 2>&1 | Out-String)
 }
 
@@ -39,8 +41,12 @@ function Get-ContainerState {
 function Test-Health {
   param([string] $Address)
 
+  # The image sets SSL_ENABLED=true and, with no certificate here, serves plain
+  # HTTP; a browser-like User-Agent (PowerShell's says Mozilla) from outside the
+  # container is redirected to HTTPS, so send another and follow no redirect
   try {
-    $reply = Invoke-WebRequest -Uri "http://${Address}:1717/health" -UseBasicParsing -TimeoutSec 5
+    $reply = Invoke-WebRequest -Uri "http://${Address}:1717/health" -UseBasicParsing -TimeoutSec 5 `
+      -UserAgent 'gluesync-conductor-smoke-test' -MaximumRedirection 0
     return $reply.StatusCode -eq 200
   }
   catch {
@@ -94,5 +100,6 @@ catch {
   throw
 }
 finally {
+  $ErrorActionPreference = 'Continue'
   docker rm --force $name 2>&1 | Out-Null
 }
