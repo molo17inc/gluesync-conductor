@@ -102,7 +102,8 @@ export const retryBusyPipeRequests =
  * find every pipe instance busy and fail with ENOENT.
  */
 export const withBusyPipeRetry = (
-  docker: Readonly<Docker>,
+  // eslint-disable-next-line functional/prefer-immutable-types -- its modem's request step is replaced in place
+  docker: Docker,
   policy: NpipeRetryPolicy = DEFAULT_RETRY_POLICY,
 ): Docker => {
   // buildRequest is private in docker-modem's types

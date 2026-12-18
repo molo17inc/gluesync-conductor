@@ -27,9 +27,10 @@ afterEach(() => {
   });
 });
 
-// getDocker, loaded on `platform` with `existing` sockets on disk
+// docker-modem's request step, as the fake client starts with it
 const sendRequest = () => undefined;
 
+// getDocker, loaded on `platform` with `existing` sockets on disk
 const load = (platform: string, existing: ReadonlyArray<string> = []) => {
   const built: unknown[] = [];
   const clients: Array<{ modem: { buildRequest: unknown } }> = [];
