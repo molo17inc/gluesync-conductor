@@ -57,8 +57,11 @@ const load = (platform: string, existing: ReadonlyArray<string> = []) => {
 };
 
 // Whether the Docker client sends a request again when the pipe is busy
-const retriesBusyPipe = (platform: string): boolean =>
-  load(platform).clients[0].modem.buildRequest !== sendRequest;
+const retriesBusyPipe = (
+  platform: string,
+  existing: ReadonlyArray<string> = [],
+): boolean =>
+  load(platform, existing).clients[0].modem.buildRequest !== sendRequest;
 
 // The options the Docker client was built with
 const clientOptions = (
@@ -150,7 +153,7 @@ describe('getDocker on a Windows named pipe', () => {
       (clientOptions('linux', ['/var/run/docker.sock']) as Built).agent,
       undefined,
     );
-    assert.equal(retriesBusyPipe('linux'), false);
+    assert.equal(retriesBusyPipe('linux', ['/var/run/docker.sock']), false);
   });
 });
 
