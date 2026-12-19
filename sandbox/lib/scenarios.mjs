@@ -609,9 +609,9 @@ export const PROFILES = [
     name: 'compose-customization',
     description:
       'A customer edit (env var, label with $$, a comment) is added before the update and must survive it. The conductor and grafana also get a bare `- CUSTOMER_PASSTHROUGH` (takes the host value) and `CUSTOMER_VERSION=1.10`, and grafana a `depends_on`: the new conductor\'s startup adoption removes it, which rewrites every service through mergeServices, and both entries must come out as written (not dropped, not 1.1).',
-    // The new conductor's startup adoption recreates grafana, so the next click can meet its 409
-    // "finishing its startup checks": the user clicks again.
-    plan: () => ({ expect: 'updated', customization: true, minRounds: 6, expectedDrift: [{ service: 'grafana', key: 'depends_on' }] }),
+    // The new conductor's startup adoption recreates grafana, so the next click often meets its
+    // 409 "finishing its startup checks": the driver waits that out (no `minRounds` needed).
+    plan: () => ({ expect: 'updated', customization: true, expectedDrift: [{ service: 'grafana', key: 'depends_on' }] }),
     before: async (ctx, it) => {
       const marker = /(\n {2}grafana:\n)/;
       if (!marker.test(fs.readFileSync(path.join(env.kitDir, 'docker-compose.yml'), 'utf8'))) {

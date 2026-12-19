@@ -92,7 +92,7 @@ export const writeReport = (dir, run) => {
     const failed = it.checks.filter(c => c.severity === 'fail').map(c => c.id);
     lines.push(
       `| ${k + 1} | ${it.profile} | ${it.expect} | ${it.outcome}${it.error ? ' (runner error)' : ''} | ${it.rounds
-        .map(r => `${r.phase}:${(r.statuses || [r.error]).join('/')}`)
+        .map(r => `${r.phase}:${(r.statuses || [r.error]).join('/')}${r.startupChecksBusy ? ' (startup checks, waited)' : ''}`)
         .join(' → ')} | ${secs(it.metrics?.conductorSelfUpdateMs)} | ${secs(it.durationMs)} | ${failed.join(', ') || '—'} |`,
     );
   });
