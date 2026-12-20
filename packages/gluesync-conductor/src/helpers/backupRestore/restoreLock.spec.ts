@@ -4,7 +4,10 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import createRestoreLock, { RestoreLockHeldError } from './restoreLock';
+import createRestoreLock, {
+  defaultIsPidAlive,
+  RestoreLockHeldError,
+} from './restoreLock';
 
 const silentLogger = {
   info: () => undefined,
@@ -128,6 +131,49 @@ describe('restoreLock', () => {
       });
       assert.equal(res.recovered, true);
       assert.equal(res.reason, 'corrupt_lock_file');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('checks defaultIsPidAlive, recovers expired locks, and handles update/release when unlocked', async () => {
+    assert.equal(defaultIsPidAlive(process.pid), true);
+    assert.equal(defaultIsPidAlive(-1), false);
+    assert.equal(defaultIsPidAlive(999_999_999), false);
+
+    const dir = await mkdtemp(join(tmpdir(), 'gs-restore-expired-'));
+    try {
+      const startMs = 1_000_000;
+      const lock = createRestoreLock(dir, {
+        pid: process.pid,
+        now: () => new Date(startMs),
+        logger: silentLogger,
+      });
+
+      assert.equal(await lock.update({ phase: 'restoring' }), null);
+      assert.equal(await lock.release(), false);
+
+      await lock.acquire({
+        runId: 'run-exp',
+        phase: 'restoring',
+        containerId: 'c-exp',
+        swarmServiceId: 's-exp',
+      });
+
+      const res = await lock.recoverStaleLock({
+        staleMs: 10_000,
+        now: () => startMs + 20_000,
+        isPidAlive: () => true,
+        cleanupContainer: async () => {
+          throw new Error('already gone');
+        },
+        cleanupSwarmService: async () => {
+          throw new Error('already gone');
+        },
+        logger: silentLogger,
+      });
+      assert.equal(res.recovered, true);
+      assert.equal(res.reason, 'lock_expired');
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

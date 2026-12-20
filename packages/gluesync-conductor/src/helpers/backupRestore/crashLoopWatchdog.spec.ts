@@ -137,4 +137,97 @@ describe('crashLoopWatchdog', () => {
     watchdog.recordRestoreOutcome(CLI_EXIT_CODES.EXIT_BAD_KEY, false);
     assert.equal(watchdog.getCircuitBreakerState().tripped, true);
   });
+
+  it('handles unknown crash category, statfs failure, and all Flow B gate blocks including cooldown', async () => {
+    assert.equal(
+      classifyCoreHubCrash({ exitCode: null, oomKilled: false }).category,
+      'unknown',
+    );
+    assert.equal(
+      classifyCoreHubCrash({ exitCode: 1, oomKilled: false, uptimeMs: 500_000 })
+        .eligible,
+      false,
+    );
+
+    const errDisk = await checkFreeDiskSpace('/tmp', 0, 1024, async () => {
+      throw new Error('statfs boom');
+    });
+    assert.equal(errDisk.ok, false);
+
+    let clock = 5_000_000;
+    const watchdog = createCrashLoopWatchdog({
+      minCrashRestarts: 1,
+      crashWindowSec: 600,
+      cooldownSec: 21_600,
+      maxAutoRestoresPer24h: 2,
+      now: () => clock,
+    });
+    const dbCrash = {
+      exitCode: 1,
+      oomKilled: false,
+      recentLogs: 'SQLITE_CORRUPT',
+    };
+
+    assert.equal(
+      watchdog.recordCrashAndEvaluate(dbCrash, {
+        autoRestoreEnabled: false,
+        keyFileReady: true,
+        updateOrRestoreActive: false,
+        diskSpaceOk: true,
+      }).shouldRequestAutoRestore,
+      false,
+    );
+    assert.equal(
+      watchdog.recordCrashAndEvaluate(dbCrash, {
+        autoRestoreEnabled: true,
+        keyFileReady: false,
+        updateOrRestoreActive: false,
+        diskSpaceOk: true,
+      }).shouldRequestAutoRestore,
+      false,
+    );
+    assert.equal(
+      watchdog.recordCrashAndEvaluate(dbCrash, {
+        autoRestoreEnabled: true,
+        keyFileReady: true,
+        updateOrRestoreActive: true,
+        diskSpaceOk: true,
+      }).shouldRequestAutoRestore,
+      false,
+    );
+    assert.equal(
+      watchdog.recordCrashAndEvaluate(dbCrash, {
+        autoRestoreEnabled: true,
+        keyFileReady: true,
+        updateOrRestoreActive: false,
+        diskSpaceOk: false,
+      }).shouldRequestAutoRestore,
+      false,
+    );
+
+    // Trigger 1st attempt, then verify cooldown blocks 2nd attempt until 6h elapses
+    assert.equal(
+      watchdog.recordCrashAndEvaluate(dbCrash, {
+        autoRestoreEnabled: true,
+        keyFileReady: true,
+        updateOrRestoreActive: false,
+        diskSpaceOk: true,
+      }).shouldRequestAutoRestore,
+      true,
+    );
+    watchdog.recordAutoRestoreAttempt();
+    clock += 60_000;
+    const duringCooldown = watchdog.recordCrashAndEvaluate(dbCrash, {
+      autoRestoreEnabled: true,
+      keyFileReady: true,
+      updateOrRestoreActive: false,
+      diskSpaceOk: true,
+    });
+    assert.equal(duringCooldown.shouldRequestAutoRestore, false);
+    assert.ok(duringCooldown.blockedReason?.includes('cooldown'));
+
+    // Successful restore clears crash window
+    watchdog.recordRestoreOutcome(CLI_EXIT_CODES.EXIT_OK, true);
+    assert.equal(watchdog.getRestartsInWindow(), 0);
+  });
 });

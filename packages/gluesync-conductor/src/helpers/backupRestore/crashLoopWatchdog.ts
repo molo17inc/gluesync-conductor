@@ -14,35 +14,40 @@ export type CrashSample = Readonly<{
   uptimeMs?: number | null;
 }>;
 
-const DISK_FULL_PATTERNS: readonly RegExp[] = [
-  /\bENOSPC\b/i,
-  /no space left on device/i,
-  /\bSQLITE_FULL\b/i,
-  /database or disk is full/i,
-  /disk full/i,
+const DISK_FULL_TERMS: readonly string[] = [
+  'enospc',
+  'no space left on device',
+  'sqlite_full',
+  'database or disk is full',
+  'disk full',
 ];
 
-const LICENSE_PATTERNS: readonly RegExp[] = [
-  /invalid license/i,
-  /license (?:has )?expired/i,
-  /license verification failed/i,
-  /license check failed/i,
-  /missing license/i,
-  /bad license/i,
+const LICENSE_TERMS: readonly string[] = [
+  'invalid license',
+  'license expired',
+  'license has expired',
+  'license verification failed',
+  'license check failed',
+  'missing license',
+  'bad license',
 ];
 
-const DB_CORRUPTION_PATTERNS: readonly RegExp[] = [
-  /\bSQLITE_CORRUPT\b/i,
-  /\bSQLITE_NOTADB\b/i,
-  /database disk image is malformed/i,
-  /file is not a database/i,
-  /sqlite.*corrupt/i,
-  /failed to initialize database/i,
-  /migration failed/i,
-  /flyway.*(?:failed|checksum|corrupt)/i,
-  /schema.*(?:mismatch|corrupt)/i,
-  /pragma integrity_check.*failed/i,
+const DB_CORRUPTION_TERMS: readonly string[] = [
+  'sqlite_corrupt',
+  'sqlite_notadb',
+  'database disk image is malformed',
+  'file is not a database',
+  'failed to initialize database',
+  'migration failed',
+  'flyway',
+  'schema mismatch',
+  'pragma integrity_check',
 ];
+
+const containsAnyTerm = (text: string, terms: readonly string[]): boolean => {
+  const lower = text.toLowerCase();
+  return terms.some(term => lower.includes(term));
+};
 
 // Startup crashes within 2 minutes of container start are considered crash-loop candidates
 // when no disqualifying condition (OOMKill, ENOSPC, license) is present.
@@ -70,7 +75,7 @@ export const classifyCoreHubCrash = (
     };
   }
 
-  if (DISK_FULL_PATTERNS.some(pattern => pattern.test(combinedText))) {
+  if (containsAnyTerm(combinedText, DISK_FULL_TERMS)) {
     return {
       eligible: false,
       category: 'disk_full',
@@ -79,7 +84,7 @@ export const classifyCoreHubCrash = (
     };
   }
 
-  if (LICENSE_PATTERNS.some(pattern => pattern.test(combinedText))) {
+  if (containsAnyTerm(combinedText, LICENSE_TERMS)) {
     return {
       eligible: false,
       category: 'bad_license',
@@ -96,7 +101,7 @@ export const classifyCoreHubCrash = (
     };
   }
 
-  if (DB_CORRUPTION_PATTERNS.some(pattern => pattern.test(combinedText))) {
+  if (containsAnyTerm(combinedText, DB_CORRUPTION_TERMS)) {
     return {
       eligible: true,
       category: 'startup_db',
@@ -197,16 +202,18 @@ export type CrashEvaluationResult = Readonly<{
   blockedReason: string | null;
 }>;
 
+export type CrashEvaluationContext = Readonly<{
+  autoRestoreEnabled: boolean;
+  keyFileReady: boolean;
+  updateOrRestoreActive: boolean;
+  diskSpaceOk: boolean;
+  diskSpaceReason?: string;
+}>;
+
 export type CrashLoopWatchdog = Readonly<{
   recordCrashAndEvaluate: (
     sample: CrashSample,
-    context: Readonly<{
-      autoRestoreEnabled: boolean;
-      keyFileReady: boolean;
-      updateOrRestoreActive: boolean;
-      diskSpaceOk: boolean;
-      diskSpaceReason?: string;
-    }>,
+    context: CrashEvaluationContext,
   ) => CrashEvaluationResult;
   recordAutoRestoreAttempt: () => void;
   recordRestoreOutcome: (exitCode: number, succeeded: boolean) => void;
@@ -223,6 +230,46 @@ const BREAKER_TRIP_EXIT_CODES: ReadonlySet<number> = new Set([
   CLI_EXIT_CODES.EXIT_INCOMPATIBLE,
   CLI_EXIT_CODES.EXIT_CORRUPT_BUNDLE,
 ]);
+
+const blockedResult = (
+  classification: CrashClassification,
+  restartsInWindow: number,
+  blockedReason: string,
+): CrashEvaluationResult => ({
+  shouldRequestAutoRestore: false,
+  classification,
+  restartsInWindow,
+  blockedReason,
+});
+
+const evaluateStaticGates = (
+  context: CrashEvaluationContext,
+  breaker: CircuitBreakerState,
+  restartsInWindow: number,
+  minCrashRestarts: number,
+): string | null => {
+  if (!context.autoRestoreEnabled) {
+    return 'Flow B auto-restore is disabled';
+  }
+  if (!context.keyFileReady) {
+    return 'Recovery key file is not ready';
+  }
+  if (context.updateOrRestoreActive) {
+    return 'An update or restore is already active';
+  }
+  if (breaker.tripped) {
+    return `Circuit breaker tripped: ${breaker.reason ?? 'unknown'}`;
+  }
+  if (restartsInWindow < minCrashRestarts) {
+    return `Restart threshold not reached (${restartsInWindow}/${minCrashRestarts})`;
+  }
+  if (!context.diskSpaceOk) {
+    return (
+      context.diskSpaceReason ?? 'Insufficient free disk space for restore'
+    );
+  }
+  return null;
+};
 
 /**
  * Local Flow B crash-loop watchdog with exit classification, sliding restart
@@ -312,7 +359,6 @@ const createCrashLoopWatchdog = (
     const nowMs = now();
     const attempts = getAttemptsIn24h(nowMs);
     attemptTimestampsCell.set('value', [...attempts, nowMs]);
-    // Clear crash window so the same crashes do not immediately re-trigger
     crashTimestampsCell.set('value', []);
   };
 
@@ -334,12 +380,11 @@ const createCrashLoopWatchdog = (
     const nowMs = now();
 
     if (!classification.eligible) {
-      return {
-        shouldRequestAutoRestore: false,
+      return blockedResult(
         classification,
-        restartsInWindow: getRestartsInWindow(),
-        blockedReason: classification.reason,
-      };
+        getRestartsInWindow(),
+        classification.reason,
+      );
     }
 
     const pruned = pruneWindow(
@@ -351,60 +396,14 @@ const createCrashLoopWatchdog = (
     crashTimestampsCell.set('value', updated);
     const restartsInWindow = updated.length;
 
-    if (!context.autoRestoreEnabled) {
-      return {
-        shouldRequestAutoRestore: false,
-        classification,
-        restartsInWindow,
-        blockedReason: 'Flow B auto-restore is disabled',
-      };
-    }
-
-    if (!context.keyFileReady) {
-      return {
-        shouldRequestAutoRestore: false,
-        classification,
-        restartsInWindow,
-        blockedReason: 'Recovery key file is not ready',
-      };
-    }
-
-    if (context.updateOrRestoreActive) {
-      return {
-        shouldRequestAutoRestore: false,
-        classification,
-        restartsInWindow,
-        blockedReason: 'An update or restore is already active',
-      };
-    }
-
-    const breaker = getCircuitBreakerState();
-    if (breaker.tripped) {
-      return {
-        shouldRequestAutoRestore: false,
-        classification,
-        restartsInWindow,
-        blockedReason: `Circuit breaker tripped: ${breaker.reason ?? 'unknown'}`,
-      };
-    }
-
-    if (restartsInWindow < options.minCrashRestarts) {
-      return {
-        shouldRequestAutoRestore: false,
-        classification,
-        restartsInWindow,
-        blockedReason: `Restart threshold not reached (${restartsInWindow}/${options.minCrashRestarts})`,
-      };
-    }
-
-    if (!context.diskSpaceOk) {
-      return {
-        shouldRequestAutoRestore: false,
-        classification,
-        restartsInWindow,
-        blockedReason:
-          context.diskSpaceReason ?? 'Insufficient free disk space for restore',
-      };
+    const gateBlock = evaluateStaticGates(
+      context,
+      getCircuitBreakerState(),
+      restartsInWindow,
+      options.minCrashRestarts,
+    );
+    if (gateBlock) {
+      return blockedResult(classification, restartsInWindow, gateBlock);
     }
 
     const attempts = getAttemptsIn24h(nowMs);
@@ -412,13 +411,11 @@ const createCrashLoopWatchdog = (
       tripBreaker(
         `Auto-restore cap reached (${attempts.length}/${options.maxAutoRestoresPer24h} in 24h) and Core Hub crashed again`,
       );
-      return {
-        shouldRequestAutoRestore: false,
+      return blockedResult(
         classification,
         restartsInWindow,
-        blockedReason:
-          'Max auto-restores per 24h reached; circuit breaker tripped',
-      };
+        'Max auto-restores per 24h reached; circuit breaker tripped',
+      );
     }
 
     const lastAttempt =
@@ -427,12 +424,11 @@ const createCrashLoopWatchdog = (
       lastAttempt !== null &&
       nowMs - lastAttempt < options.cooldownSec * 1_000
     ) {
-      return {
-        shouldRequestAutoRestore: false,
+      return blockedResult(
         classification,
         restartsInWindow,
-        blockedReason: 'Auto-restore cooldown window has not elapsed',
-      };
+        'Auto-restore cooldown window has not elapsed',
+      );
     }
 
     return {

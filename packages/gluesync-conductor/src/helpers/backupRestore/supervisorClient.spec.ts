@@ -205,4 +205,111 @@ describe('supervisorClient', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('handles 204 poll/auto-restore, { command } wrapper, sendHeartbeat, default crypto jitter, and missing token errors', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gs-sup-extra-'));
+    const tokenFile = join(dir, 'supervisor.token');
+    try {
+      const jitter = computeJitteredPollDelayMs(15_000, 30_000);
+      assert.ok(jitter >= 15_000 && jitter <= 30_000);
+      assert.equal(computeJitteredPollDelayMs(20_000, 20_000), 20_000);
+
+      let pollMode: '204' | 'wrapped' | 'empty' = '204';
+      let autoMode: '204' | 'ok' = '204';
+
+      const client = createSupervisorClient({
+        baseUrl: 'https://oneglue.example.com/',
+        tokenFile,
+        isWindows: true,
+        httpClient: {
+          get: async () => {
+            if (pollMode === '204') {
+              return { status: 204, data: null };
+            }
+            if (pollMode === 'wrapped') {
+              return {
+                status: 200,
+                data: { command: { runId: 'r-wrap', backupId: 'b-wrap' } },
+              };
+            }
+            return { status: 200, data: {} };
+          },
+          post: async (url: string) => {
+            if (url === '/supervisor/v1/auto-restore/request') {
+              return autoMode === '204'
+                ? { status: 204, data: null }
+                : {
+                    status: 200,
+                    data: {
+                      runId: 'r-auto',
+                      backupId: 'b-auto',
+                      downloadUrl: 'https://s3.example.com/a.gsbk?sig=1',
+                    },
+                  };
+            }
+            if (url === '/supervisor/v1/enroll') {
+              return { status: 200, data: {} };
+            }
+            return { status: 200, data: {} };
+          },
+        } as any,
+        logger: silentLogger,
+      });
+
+      // No token yet -> SupervisorAuthError
+      assert.equal(await client.hasSupervisorToken(), false);
+      await assert.rejects(
+        () => client.pollNextCommand(),
+        err => err instanceof SupervisorAuthError,
+      );
+      // Missing supervisorToken in enroll response -> throws Error
+      await assert.rejects(() =>
+        client.enroll({
+          enrollmentToken: 'etok',
+          supervisorKind: 'conductor-docker',
+        }),
+      );
+
+      await writeFile(tokenFile, 'tok-valid\n', 'utf8');
+      await client.sendHeartbeat({
+        supervisorKind: 'conductor-docker',
+        coreHubState: 'running',
+        chronosState: 'running',
+        exitCode: 0,
+        restarts: 0,
+        keyFileReady: true,
+        freeDiskBytes: 1024,
+        restorePhase: 'idle',
+        activeRunId: null,
+      });
+
+      assert.equal(await client.pollNextCommand(), null);
+      pollMode = 'wrapped';
+      assert.equal((await client.pollNextCommand())?.runId, 'r-wrap');
+      pollMode = 'empty';
+      assert.equal(await client.pollNextCommand(), null);
+
+      assert.equal(
+        await client.requestAutoRestore({
+          reason: 'db corrupt',
+          restarts: 5,
+          lastExitCode: 1,
+        }),
+        null,
+      );
+      autoMode = 'ok';
+      assert.equal(
+        (
+          await client.requestAutoRestore({
+            reason: 'db corrupt',
+            restarts: 5,
+            lastExitCode: 1,
+          })
+        )?.runId,
+        'r-auto',
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

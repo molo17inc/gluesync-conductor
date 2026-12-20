@@ -330,8 +330,14 @@ export const parseRestoreJsonFromLogs = (
   };
 };
 
-const ASIDE_DIR_PATTERN =
-  /^(?:backup-restore-aside-|restore-aside-|.*\.aside-)/i;
+const isAsideDirectoryName = (name: string): boolean => {
+  const lower = name.toLowerCase();
+  return (
+    lower.startsWith('backup-restore-aside-') ||
+    lower.startsWith('restore-aside-') ||
+    lower.includes('.aside-')
+  );
+};
 
 /**
  * Prunes older `asideDirectory` snapshots created by `BackupRestorer.kt`,
@@ -346,7 +352,7 @@ export const pruneAsideDirectories = async (
   try {
     const entries = await readdir(baseDir, { withFileTypes: true });
     const asideDirs = entries.filter(
-      entry => entry.isDirectory() && ASIDE_DIR_PATTERN.test(entry.name),
+      entry => entry.isDirectory() && isAsideDirectoryName(entry.name),
     );
     if (asideDirs.length <= safeKeep) {
       return [];
@@ -429,8 +435,7 @@ export type ExecuteRestoreResult = Readonly<{
 
 const sleep = (ms: number): Promise<void> =>
   new Promise(resolve => {
-    const timer = setTimeout(resolve, ms);
-    timer.unref?.();
+    setTimeout(resolve, ms);
   });
 
 const isCoreHubContainer = (info: Readonly<Docker.ContainerInfo>): boolean => {
@@ -471,13 +476,23 @@ const waitWithTimeout = async <T>(
   timeoutMs: number,
   label: string,
 ): Promise<T> => {
+  const timerCell = new Map<'id', ReturnType<typeof setTimeout> | null>([
+    ['id', null],
+  ]);
   const timeoutPromise = new Promise<never>((_resolve, reject) => {
     const timer = setTimeout(() => {
       reject(new Error(`${label} timed out after ${timeoutMs}ms`));
     }, timeoutMs);
-    timer.unref?.();
+    timerCell.set('id', timer);
   });
-  return Promise.race([promise, timeoutPromise]);
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    const id = timerCell.get('id');
+    if (id) {
+      clearTimeout(id);
+    }
+  }
 };
 
 /**
@@ -490,13 +505,10 @@ const waitWithTimeout = async <T>(
  * always cleans up the ephemeral container in `finally {}`, restarts Core Hub
  * & Chronos, checks stability, and prunes old `asideDirectory` copies.
  */
-export const runContainerRestore = async (
-  docker: Readonly<Docker>,
+const beginRestoreSession = async (
   lockManager: RestoreLockManager,
   params: ExecuteRestoreParams,
-  logger: Pick<Logger, 'info' | 'warn' | 'error'> = getLogger(),
-): Promise<ExecuteRestoreResult> => {
-  const startedAtMs = Date.now();
+): Promise<Readonly<{ setPhase: (phase: RestorePhase) => Promise<void> }>> => {
   const keyCheck = await validateRecoveryKeyFile(
     params.recoveryKeyFile,
     params.isWindows,
@@ -522,6 +534,33 @@ export const runContainerRestore = async (
     phase: lock.phase,
     startedAt: lock.startedAt,
   });
+
+  return { setPhase };
+};
+
+const buildCmdForParams = (
+  params: ExecuteRestoreParams,
+  keyMountTarget: string,
+): readonly string[] =>
+  buildRestoreCmd({
+    downloadUrl: params.downloadUrl,
+    isWindows: params.isWindows,
+    recoveryKeyMountPath: keyMountTarget,
+    expectedKeyId: params.expectedKeyId,
+    expectedSiteId: params.expectedSiteId,
+    minCreatedAt: params.minCreatedAt,
+    expectedVersion: params.expectedVersion,
+    failOnStackError: params.failOnStackError,
+  });
+
+export const runContainerRestore = async (
+  docker: Readonly<Docker>,
+  lockManager: RestoreLockManager,
+  params: ExecuteRestoreParams,
+  logger: Pick<Logger, 'info' | 'warn' | 'error'> = getLogger(),
+): Promise<ExecuteRestoreResult> => {
+  const startedAtMs = Date.now();
+  const { setPhase } = await beginRestoreSession(lockManager, params);
 
   const ephemeralContainerIdCell = new Map<'id', string | null>([['id', null]]);
   const stoppedContainersCell = new Map<'list', readonly string[]>([
@@ -587,16 +626,7 @@ export const runContainerRestore = async (
       coreHubInspect.Config?.Env ?? [],
       params.isWindows,
     );
-    const cmd = buildRestoreCmd({
-      downloadUrl: params.downloadUrl,
-      isWindows: params.isWindows,
-      recoveryKeyMountPath: keyMountTarget,
-      expectedKeyId: params.expectedKeyId,
-      expectedSiteId: params.expectedSiteId,
-      minCreatedAt: params.minCreatedAt,
-      expectedVersion: params.expectedVersion,
-      failOnStackError: params.failOnStackError,
-    });
+    const cmd = buildCmdForParams(params, keyMountTarget);
 
     const ephemeral = await docker.createContainer({
       name: `gluesync-vault-restore-${params.runId.replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 32)}`,
@@ -753,31 +783,7 @@ export const runSwarmRestore = async (
   logger: Pick<Logger, 'info' | 'warn' | 'error'> = getLogger(),
 ): Promise<ExecuteRestoreResult> => {
   const startedAtMs = Date.now();
-  const keyCheck = await validateRecoveryKeyFile(
-    params.recoveryKeyFile,
-    params.isWindows,
-  );
-  if (!keyCheck.ready) {
-    throw new Error(
-      `Recovery key file validation failed: ${keyCheck.reason ?? 'unknown'}`,
-    );
-  }
-
-  const setPhase = async (phase: RestorePhase): Promise<void> => {
-    updateRestoreBlockingPhase(phase);
-    params.onPhaseChange?.(phase);
-    await lockManager.update({ phase }).catch(() => undefined);
-  };
-
-  const lock = await lockManager.acquire({
-    runId: params.runId,
-    phase: 'claiming',
-  });
-  enterRestoreBlocking({
-    runId: lock.runId,
-    phase: lock.phase,
-    startedAt: lock.startedAt,
-  });
+  const { setPhase } = await beginRestoreSession(lockManager, params);
 
   const swarmServiceIdCell = new Map<'id', string | null>([['id', null]]);
 
@@ -860,16 +866,7 @@ export const runSwarmRestore = async (
       },
     ];
     const env = buildRestoreEnv(containerSpec?.Env ?? [], params.isWindows);
-    const cmd = buildRestoreCmd({
-      downloadUrl: params.downloadUrl,
-      isWindows: params.isWindows,
-      recoveryKeyMountPath: keyMountTarget,
-      expectedKeyId: params.expectedKeyId,
-      expectedSiteId: params.expectedSiteId,
-      minCreatedAt: params.minCreatedAt,
-      expectedVersion: params.expectedVersion,
-      failOnStackError: params.failOnStackError,
-    });
+    const cmd = buildCmdForParams(params, keyMountTarget);
 
     const restoreServiceName = `${orchestrator.namespace}_vault-restore-${params.runId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24)}`;
     const constraints = coreHubNodeId

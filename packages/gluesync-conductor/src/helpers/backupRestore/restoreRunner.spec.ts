@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import {
   buildRestoreCmd,
   buildRestoreEnv,
+  decodeDockerLogPayload,
   parseRestoreJsonFromLogs,
   pruneAsideDirectories,
   runContainerRestore,
@@ -393,6 +394,9 @@ describe('restoreRunner', () => {
                   ID: 'task-ch-1',
                   NodeID: 'worker-node-7',
                   DesiredState: 'running',
+                  Spec: {
+                    ContainerSpec: { Image: 'molo17/gluesync-core-hub:2.3.4' },
+                  },
                   Status: { State: 'running' },
                 },
               ]
@@ -455,6 +459,112 @@ describe('restoreRunner', () => {
       assert.deepEqual(removedServices, ['svc-restore-1']);
       assert.equal(replicaState.get('gluesync_core-hub'), 1);
       assert.equal(replicaState.get('gluesync_chronos'), 1);
+      assert.equal(await lock.isLocked(), false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('covers key validation edge cases, log decoder fallbacks, and all exit code mappings', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gs-rn-edge-'));
+    const emptyFile = join(dir, 'empty.key');
+    try {
+      assert.equal((await validateRecoveryKeyFile('', false)).ready, false);
+      assert.equal((await validateRecoveryKeyFile(dir, false)).ready, false);
+      await writeFile(emptyFile, '', 'utf8');
+      assert.equal(
+        (await validateRecoveryKeyFile(emptyFile, false)).ready,
+        false,
+      );
+
+      assert.equal(decodeDockerLogPayload('plain-str'), 'plain-str');
+      assert.equal(decodeDockerLogPayload(Buffer.from('hi')), 'hi');
+      assert.equal(
+        decodeDockerLogPayload(Buffer.from('not multiplexed buffer text')),
+        'not multiplexed buffer text',
+      );
+
+      assert.equal(
+        parseRestoreJsonFromLogs(
+          'GS_RESTORE_JSON:{bad',
+          CLI_EXIT_CODES.EXIT_INCOMPATIBLE,
+        ).errorCode,
+        'INCOMPATIBLE',
+      );
+      assert.equal(
+        parseRestoreJsonFromLogs('', CLI_EXIT_CODES.EXIT_CORRUPT_BUNDLE)
+          .errorCode,
+        'CORRUPT_BUNDLE',
+      );
+      assert.equal(
+        parseRestoreJsonFromLogs('', CLI_EXIT_CODES.EXIT_TARGET_BUSY).errorCode,
+        'TARGET_BUSY',
+      );
+      assert.equal(
+        parseRestoreJsonFromLogs('', CLI_EXIT_CODES.EXIT_USAGE).errorCode,
+        'USAGE',
+      );
+      assert.equal(
+        parseRestoreJsonFromLogs('', CLI_EXIT_CODES.EXIT_FAILURE).errorCode,
+        'FAILURE',
+      );
+      assert.equal(
+        parseRestoreJsonFromLogs('', CLI_EXIT_CODES.EXIT_OK).ok,
+        true,
+      );
+
+      // Non-existent aside directory returns []
+      assert.deepEqual(
+        await pruneAsideDirectories(join(dir, 'nope'), 2, silentLogger),
+        [],
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects missing Core Hub container or missing Swarm service and releases lock cleanly', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gs-rn-missing-'));
+    const keyFile = join(dir, 'recovery.key');
+    await writeFile(keyFile, 'GSRK1-KEY\n', 'utf8');
+    await chmod(keyFile, 0o600);
+
+    try {
+      const lock = createRestoreLock(dir, { logger: silentLogger });
+      await assert.rejects(() =>
+        runContainerRestore(
+          { listContainers: async () => [] } as any,
+          lock,
+          {
+            runId: 'run-missing-ch',
+            downloadUrl: 'https://s3.example.com/a.gsbk',
+            recoveryKeyFile: keyFile,
+            isWindows: false,
+          },
+          silentLogger,
+        ),
+      );
+      assert.equal(await lock.isLocked(), false);
+
+      await assert.rejects(() =>
+        runSwarmRestore(
+          { listServices: async () => [] } as any,
+          {
+            mode: 'swarm',
+            namespace: 'gluesync',
+            isManager: true,
+            selfService: 'gluesync-conductor',
+          },
+          lock,
+          {
+            runId: 'run-missing-swarm',
+            downloadUrl: 'https://s3.example.com/a.gsbk',
+            recoveryKeyFile: keyFile,
+            isWindows: false,
+          },
+          silentLogger,
+        ),
+      );
       assert.equal(await lock.isLocked(), false);
     } finally {
       await rm(dir, { recursive: true, force: true });

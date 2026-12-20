@@ -1,4 +1,5 @@
 /* eslint-disable max-classes-per-file -- typed Error subclasses for instanceof checks */
+import { randomInt } from 'node:crypto';
 import { chmod, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import axios, { type AxiosInstance, type AxiosResponse } from 'axios';
@@ -40,18 +41,24 @@ export class SupervisorRateLimitError extends Error {
 
 /**
  * Computes a uniform jittered polling interval in `[minMs, maxMs]` (default
- * 15–30s) so short polls avoid load-balancer idle timeouts without thundering
- * herds.
+ * 15–30s) using cryptographically strong `crypto.randomInt` so short polls
+ * avoid load-balancer idle timeouts without thundering herds.
  */
 export const computeJitteredPollDelayMs = (
   minMs = 15_000,
   maxMs = 30_000,
-  randomFn: () => number = Math.random,
+  randomFn: (() => number) | undefined = undefined,
 ): number => {
   const low = Math.max(1_000, Math.floor(minMs));
   const high = Math.max(low, Math.floor(maxMs));
-  const r = Math.min(1, Math.max(0, randomFn()));
-  return Math.floor(low + r * (high - low));
+  if (low === high) {
+    return low;
+  }
+  if (randomFn) {
+    const r = Math.min(1, Math.max(0, randomFn()));
+    return Math.floor(low + r * (high - low));
+  }
+  return randomInt(low, high + 1);
 };
 
 /** Strips URL query strings and recovery key patterns before logging errors. */
@@ -209,6 +216,19 @@ const createSupervisorClient = (
     return { Authorization: `Bearer ${token}` };
   };
 
+  const postAuthed = async <T>(
+    path: string,
+    body: unknown,
+    operation: string,
+  ): Promise<AxiosResponse<T>> => {
+    const headers = await requireAuthHeaders(operation);
+    try {
+      return await http.post<T>(path, body, { headers });
+    } catch (error) {
+      throw mapHttpError(error, operation);
+    }
+  };
+
   const enroll: SupervisorClient['enroll'] = async request => {
     try {
       const response: AxiosResponse<EnrollResponse> = await http.post(
@@ -258,12 +278,7 @@ const createSupervisorClient = (
     };
 
   const sendHeartbeat: SupervisorClient['sendHeartbeat'] = async payload => {
-    const headers = await requireAuthHeaders('heartbeat');
-    try {
-      await http.post('/supervisor/v1/heartbeat', payload, { headers });
-    } catch (error) {
-      throw mapHttpError(error, 'heartbeat');
-    }
+    await postAuthed('/supervisor/v1/heartbeat', payload, 'heartbeat');
   };
 
   const pollNextCommand: SupervisorClient['pollNextCommand'] = async () => {
@@ -289,65 +304,46 @@ const createSupervisorClient = (
   };
 
   const claimRestoreRun: SupervisorClient['claimRestoreRun'] = async runId => {
-    const headers = await requireAuthHeaders('restore-runs/claim');
-    try {
-      const response: AxiosResponse<ClaimRestoreResponse> = await http.post(
-        `/supervisor/v1/restore-runs/${encodeURIComponent(runId)}/claim`,
-        {},
-        { headers },
-      );
-      return response.data;
-    } catch (error) {
-      throw mapHttpError(error, 'restore-runs/claim');
-    }
+    const response = await postAuthed<ClaimRestoreResponse>(
+      `/supervisor/v1/restore-runs/${encodeURIComponent(runId)}/claim`,
+      {},
+      'restore-runs/claim',
+    );
+    return response.data;
   };
 
   const requestAutoRestore: SupervisorClient['requestAutoRestore'] =
     async payload => {
-      const headers = await requireAuthHeaders('auto-restore/request');
-      try {
-        const response: AxiosResponse<ClaimRestoreResponse | null> =
-          await http.post('/supervisor/v1/auto-restore/request', payload, {
-            headers,
-          });
-        if (response.status === 204 || !response.data?.runId) {
-          return null;
-        }
-        return response.data;
-      } catch (error) {
-        throw mapHttpError(error, 'auto-restore/request');
+      const response = await postAuthed<ClaimRestoreResponse | null>(
+        '/supervisor/v1/auto-restore/request',
+        payload,
+        'auto-restore/request',
+      );
+      if (response.status === 204 || !response.data?.runId) {
+        return null;
       }
+      return response.data;
     };
 
   const requestRollbackRestore: SupervisorClient['requestRollbackRestore'] =
     async payload => {
-      const headers = await requireAuthHeaders('restore-runs/rollback');
-      try {
-        const response: AxiosResponse<ClaimRestoreResponse> = await http.post(
-          '/supervisor/v1/restore-runs/rollback',
-          payload,
-          { headers },
-        );
-        return response.data;
-      } catch (error) {
-        throw mapHttpError(error, 'restore-runs/rollback');
-      }
+      const response = await postAuthed<ClaimRestoreResponse>(
+        '/supervisor/v1/restore-runs/rollback',
+        payload,
+        'restore-runs/rollback',
+      );
+      return response.data;
     };
 
   const completeRestoreRun: SupervisorClient['completeRestoreRun'] = async (
     runId,
     payload,
   ) => {
-    const headers = await requireAuthHeaders('restore-runs/complete');
-    try {
-      await http.post(
-        `/supervisor/v1/restore-runs/${encodeURIComponent(runId)}/complete`,
-        payload,
-        { headers },
-      );
-    } catch (error) {
-      throw mapHttpError(error, 'restore-runs/complete');
-    }
+    await postAuthed(
+      `/supervisor/v1/restore-runs/${encodeURIComponent(runId)}/complete`,
+      payload,
+      'restore-runs/complete',
+    );
   };
 
   return {
