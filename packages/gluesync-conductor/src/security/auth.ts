@@ -39,8 +39,14 @@ const BYPASS_PATHS: ReadonlySet<string> = new Set([
 const failOpenEnabled = (): boolean =>
   process.env.CONDUCTOR_AUTH_FAIL_OPEN?.toLowerCase() === 'true';
 
-const isBypassPath = (url: Readonly<string>): boolean => {
+const isBypassPath = (
+  url: Readonly<string>,
+  method?: Readonly<string>,
+): boolean => {
   const path = url.split('?')[0];
+  if (path === '/backup-restore/status' && method?.toUpperCase() === 'GET') {
+    return true;
+  }
   if (BYPASS_PATHS.has(path)) {
     return true;
   }
@@ -230,7 +236,7 @@ const authPlugin: FastifyPluginCallback = (fastify, opts, done) => {
       // reads: the active Core Hub passes back only a signed answer. Without
       // the header, /health stays open to probes.
       if (
-        isBypassPath(req.url) &&
+        isBypassPath(req.url, req.method) &&
         !(relayed && isRelayedEndpoint(req.method, req.url))
       ) {
         return undefined;

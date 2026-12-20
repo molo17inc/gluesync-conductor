@@ -579,3 +579,34 @@ How code is written here, what a review checks, the quality gates and the releas
 This project is dual-licensed under the GNU General Public License (GPL) Version 3 and the MOLO17 Commercial License. See the main project README for details.
 
 Copyright (C) 2025 MOLO17. All rights reserved.
+
+## Automated Database Vault Restore (Out-of-Band Supervisor)
+
+Conductor can act as an out-of-band Database Vault restore supervisor for Oneglue Control (`/supervisor/v1/*`) across Docker, Podman, Swarm, and Windows containers. The feature is **disabled by default** (`BACKUP_RESTORE_ENABLED=false`) so existing installations are unaffected until opted in.
+
+### How it works
+- **Dedicated restore lock & blocker:** Active restores acquire `<BASE_PATH>/.restore-lock.json` (with stale-lock recovery on startup) and enable a dedicated Fastify `onRequest` hook (`restoreBlocker`) that blocks `POST /containers` and update routes with `503` while keeping `GET /health` and read-only `GET /backup-restore/status` open. It never calls `apiBlockerAsUpdating` / `enableUpdateMode()`.
+- **Zero-knowledge RO key file mount:** The customer recovery key (`GSRK1-...`) is read from a host-local file (`0600` on Linux, ACL-protected on Windows) and bind-mounted read-only at `/run/secrets/gs-recovery-key` (`C:\run\secrets\gs-recovery-key` on Windows). It is **never** passed in container `Env`.
+- **Read-only local HTTP surface:** Only `GET /backup-restore/status` is exposed locally; restore triggers go through Oneglue `/supervisor/v1/*`.
+
+### Environment variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `BACKUP_RESTORE_ENABLED` | `false` | Off-switch for the out-of-band Database Vault restore supervisor loop. |
+| `ONEGLUE_API_URL` | `""` | Base URL of the Oneglue Control API (e.g. `https://api.oneglue.gluesync.com`). |
+| `ONEGLUE_SUPERVISOR_TOKEN_FILE` | `/etc/gluesync/supervisor.token` | Host file holding the site-scoped Oneglue supervisor bearer token (`0600` on Linux). |
+| `ONEGLUE_ENROLLMENT_TOKEN_FILE` | `/etc/gluesync/enrollment.token` | Optional one-time enrollment token file exchanged on startup via `POST /supervisor/v1/enroll` and removed once consumed. |
+| `GS_RESTORE_RECOVERY_KEY_FILE` | `/etc/gluesync/recovery.key` | Host recovery key file (`0600` Linux / Windows ACL) bind-mounted read-only into the ephemeral restore container. |
+| `BACKUP_RESTORE_POLL_MIN_MS` | `15000` | Lower bound (ms) for jittered `GET /supervisor/v1/commands/next` polling. |
+| `BACKUP_RESTORE_POLL_MAX_MS` | `30000` | Upper bound (ms) for jittered `GET /supervisor/v1/commands/next` polling. |
+| `BACKUP_RESTORE_HEARTBEAT_INTERVAL_MS` | `30000` | Interval (ms) between `POST /supervisor/v1/heartbeat` reports. |
+| `BACKUP_RESTORE_AUTO_ENABLED` | `false` | Opt-in switch for Flow B autonomous crash-loop restore (requires `BACKUP_RESTORE_ENABLED=true`). |
+| `BACKUP_RESTORE_MIN_CRASH_RESTARTS` | `5` | Minimum classified startup/DB crashes within `BACKUP_RESTORE_CRASH_WINDOW_SEC` before Flow B triggers. |
+| `BACKUP_RESTORE_CRASH_WINDOW_SEC` | `600` | Sliding crash observation window in seconds. |
+| `BACKUP_RESTORE_COOLDOWN_SEC` | `21600` | Cooldown (6 hours) between Flow B auto-restores. |
+| `BACKUP_RESTORE_MAX_AUTO_PER_24H` | `1` | Maximum Flow B auto-restores allowed in a rolling 24-hour window. |
+| `BACKUP_RESTORE_KEEP_ASIDE_COPIES` | `2` | Number of `asideDirectory` snapshots retained after restore; older ones are pruned. |
+| `BACKUP_RESTORE_STABILITY_WINDOW_MS` | `30000` | Post-restore stability verification window (ms). |
+| `BACKUP_RESTORE_CONTAINER_TIMEOUT_MS` | `900000` | Timeout (ms) for the ephemeral restore container or one-shot Swarm service. |
+| `BACKUP_RESTORE_LOCK_STALE_MS` | `1800000` | Age threshold (ms) after which a leftover `.restore-lock.json` is considered stale on startup. |
