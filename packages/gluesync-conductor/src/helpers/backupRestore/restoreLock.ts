@@ -97,6 +97,34 @@ const isLockRecord = (value: unknown): value is RestoreLockRecord => {
   );
 };
 
+const cleanupStaleLockResources = async (
+  existing: RestoreLockRecord,
+  recoveryOpts: StaleLockRecoveryOptions,
+  log: Readonly<Pick<Logger, 'info' | 'warn' | 'error'>>,
+): Promise<void> => {
+  if (existing.containerId && recoveryOpts.cleanupContainer) {
+    await recoveryOpts
+      .cleanupContainer(existing.containerId)
+      .catch((error: unknown) => {
+        log.warn(
+          { error, containerId: existing.containerId },
+          '[backup-restore] failed to clean up stale restore container',
+        );
+      });
+  }
+
+  if (existing.swarmServiceId && recoveryOpts.cleanupSwarmService) {
+    await recoveryOpts
+      .cleanupSwarmService(existing.swarmServiceId)
+      .catch((error: unknown) => {
+        log.warn(
+          { error, swarmServiceId: existing.swarmServiceId },
+          '[backup-restore] failed to clean up stale restore Swarm service',
+        );
+      });
+  }
+};
+
 /**
  * Atomic file-backed restore lock at `<rootPath>/.restore-lock.json`.
  *
@@ -276,27 +304,7 @@ const createRestoreLock = (
         '[backup-restore] recovering stale restore lock on startup',
       );
 
-      if (existing.containerId && recoveryOpts.cleanupContainer) {
-        await recoveryOpts
-          .cleanupContainer(existing.containerId)
-          .catch((error: unknown) => {
-            log.warn(
-              { error, containerId: existing.containerId },
-              '[backup-restore] failed to clean up stale restore container',
-            );
-          });
-      }
-
-      if (existing.swarmServiceId && recoveryOpts.cleanupSwarmService) {
-        await recoveryOpts
-          .cleanupSwarmService(existing.swarmServiceId)
-          .catch((error: unknown) => {
-            log.warn(
-              { error, swarmServiceId: existing.swarmServiceId },
-              '[backup-restore] failed to clean up stale restore Swarm service',
-            );
-          });
-      }
+      await cleanupStaleLockResources(existing, recoveryOpts, log);
 
       await release();
       return {

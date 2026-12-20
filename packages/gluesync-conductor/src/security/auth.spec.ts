@@ -254,4 +254,29 @@ describe('authPlugin', () => {
     });
     await app.close();
   });
+
+  it('bypasses introspection for GET /backup-restore/status when CoreHub is down, but not POST', async () => {
+    mock.method(console, 'warn', () => undefined);
+    setIntrospector(
+      fakeIntrospector(async () => {
+        throw new Error('corehub down');
+      }),
+    );
+    const app = await buildApp();
+    app.get('/backup-restore/status', async () => ({ ok: true }));
+    app.post('/backup-restore/status', async () => ({ ok: true }));
+
+    const getRes = await app.inject({
+      method: 'GET',
+      url: '/backup-restore/status',
+    });
+    assert.equal(getRes.statusCode, 200);
+
+    const postRes = await app.inject({
+      method: 'POST',
+      url: '/backup-restore/status',
+    });
+    assert.equal(postRes.statusCode, 503);
+    await app.close();
+  });
 });

@@ -99,9 +99,13 @@ export type BuildRestoreCmdParams = Readonly<{
 /**
  * Builds the ephemeral Core Hub restore container `Cmd`.
  *
- * Keeps `./entrypoint.sh` (or `pwsh -File ./entrypoint.ps1` on Windows) as
- * `Cmd[0]` because Core Hub's `Dockerfile` `ENTRYPOINT` is
- * `./startup-entrypoint.sh` which execs via `setpriv -- "$@"`.
+ * On Linux, keeps `./entrypoint.sh` as `Cmd[0]` because Core Hub's Linux
+ * `Dockerfile` `ENTRYPOINT` is `./startup-entrypoint.sh` which execs via
+ * `setpriv -- "$@"`.
+ * On Windows, `Dockerfile.windows.nanoserver` already has `ENTRYPOINT`
+ * `["pwsh", ..., "-File", "./startup-entrypoint.ps1"]`, which detects
+ * `--restore-backup` in `$args` and forwards `$args` verbatim to `java -jar`,
+ * so no script prefix is prepended.
  * Always passes `--recovery-key-file` (never Env) and omits `--reset-oneglue`
  * on normal in-place restores.
  */
@@ -112,9 +116,7 @@ export const buildRestoreCmd = (
     params.recoveryKeyMountPath ??
     (params.isWindows ? RECOVERY_KEY_MOUNT_WINDOWS : RECOVERY_KEY_MOUNT_LINUX);
 
-  const prefix: readonly string[] = params.isWindows
-    ? ['pwsh', '-File', './entrypoint.ps1']
-    : ['./entrypoint.sh'];
+  const prefix: readonly string[] = params.isWindows ? [] : ['./entrypoint.sh'];
 
   const baseArgs: readonly string[] = [
     ...prefix,
@@ -580,7 +582,7 @@ export const runContainerRestore = async (
 
     const coreHubContainer = docker.getContainer(coreHubInfo.Id);
     const coreHubInspect = await coreHubContainer.inspect();
-    const coreHubWasRunning = coreHubInspect.State?.Running === true;
+    const coreHubWasRunning = Boolean(coreHubInspect.State?.Running);
 
     if (coreHubWasRunning && params.drainPipelines) {
       await setPhase('draining');
@@ -629,7 +631,7 @@ export const runContainerRestore = async (
     const cmd = buildCmdForParams(params, keyMountTarget);
 
     const ephemeral = await docker.createContainer({
-      name: `gluesync-vault-restore-${params.runId.replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 32)}`,
+      name: `gluesync-vault-restore-${params.runId.replaceAll(/[^A-Za-z0-9_.-]/g, '').slice(0, 32)}`,
       Image: image,
       Cmd: [...cmd],
       Env: [...env],
@@ -868,7 +870,7 @@ export const runSwarmRestore = async (
     const env = buildRestoreEnv(containerSpec?.Env ?? [], params.isWindows);
     const cmd = buildCmdForParams(params, keyMountTarget);
 
-    const restoreServiceName = `${orchestrator.namespace}_vault-restore-${params.runId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24)}`;
+    const restoreServiceName = `${orchestrator.namespace}_vault-restore-${params.runId.replaceAll(/[^A-Za-z0-9_-]/g, '').slice(0, 24)}`;
     const constraints = coreHubNodeId
       ? [`node.id == ${coreHubNodeId}`]
       : undefined;

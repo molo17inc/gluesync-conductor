@@ -120,8 +120,11 @@ const inspectCoreHubAndChronosState = async (
       coreHubState: mapState(coreHub.State),
       chronosState: mapState(chronos?.State),
       exitCode: inspected?.State?.ExitCode ?? null,
-      oomKilled: inspected?.State?.OOMKilled === true,
-      errorMessage: inspected?.State?.Error || null,
+      oomKilled: Boolean(inspected?.State?.OOMKilled),
+      errorMessage:
+        inspected?.State?.Error && inspected.State.Error.length > 0
+          ? inspected.State.Error
+          : null,
     };
   } catch {
     return {
@@ -488,7 +491,7 @@ const createBackupRestoreService = (
       isContainerRunning: async containerId => {
         try {
           const inspected = await docker.getContainer(containerId).inspect();
-          return inspected.State?.Running === true;
+          return Boolean(inspected.State?.Running);
         } catch {
           return false;
         }

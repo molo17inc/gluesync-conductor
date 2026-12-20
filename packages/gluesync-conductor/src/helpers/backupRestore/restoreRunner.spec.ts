@@ -73,7 +73,7 @@ describe('restoreRunner', () => {
     }
   });
 
-  it('builds Linux ./entrypoint.sh and Windows pwsh ./entrypoint.ps1 Cmd with replay guards and omits --reset-oneglue', () => {
+  it('builds Linux ./entrypoint.sh Cmd and Windows direct --restore-backup Cmd with replay guards and omits --reset-oneglue', () => {
     const linuxCmd = buildRestoreCmd({
       downloadUrl: 'https://s3.example.com/bak.gsbk?sig=1',
       isWindows: false,
@@ -96,7 +96,9 @@ describe('restoreRunner', () => {
       downloadUrl: 'https://s3.example.com/bak.gsbk?sig=1',
       isWindows: true,
     });
-    assert.deepEqual(winCmd.slice(0, 3), ['pwsh', '-File', './entrypoint.ps1']);
+    assert.equal(winCmd[0], '--restore-backup');
+    assert.ok(!winCmd.includes('pwsh'));
+    assert.ok(!winCmd.includes('./entrypoint.ps1'));
     assert.ok(winCmd.includes(RECOVERY_KEY_MOUNT_WINDOWS));
     assert.ok(!winCmd.includes('--reset-oneglue'));
   });

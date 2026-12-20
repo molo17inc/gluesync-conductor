@@ -8,7 +8,6 @@ import gluesyncPlugin from './plugins/gluesync';
 import apiBlockerAsUpdatingPlugin, {
   disableUpdateMode,
 } from './plugins/apiBlockerAsUpdating';
-import restoreBlockerPlugin from './plugins/restoreBlocker';
 import localErrorHandlerPlugin from './plugins/localErrorHandler';
 import tzFix from './plugins/tzFix';
 import fakeErrorInjectorPlugin from './plugins/fakeErrorInjector';
@@ -62,12 +61,7 @@ import migrateRoutes from './routes/migrate';
 import envRoutes from './routes/env';
 import disasterRecoveryRoutes from './routes/disasterRecovery';
 import updateChannelsRoutes from './routes/updateChannels';
-import backupRestoreRoutes from './routes/backupRestore';
-import { loadBackupRestoreConfig } from './helpers/backupRestore/backupRestore.model';
-import createRestoreLock from './helpers/backupRestore/restoreLock';
-import createBackupRestoreService, {
-  type BackupRestoreService,
-} from './helpers/backupRestore/backupRestoreService';
+import setupBackupRestore from './helpers/backupRestore/registerBackupRestore';
 import updateModeEmitter from './plugins/updateModeEmitter';
 import { startUpdateWatchdog } from './helpers/updateWatchdog/updateWatchdog';
 import createPipelineMaintenance, {
@@ -465,13 +459,12 @@ const startServer = async (): Promise<void> => {
   // On a swarm worker every route but /health and the docs answers 503
   await server.register(swarmManagerGuardPlugin);
 
-  // Dedicated restore blocker backed by <rootPath>/.restore-lock.json
-  // (intentionally separate from apiBlockerAsUpdating so it never triggers
-  // the update self-reboot watchdog and blocks POST /containers with 503).
-  const restoreRootPath = getRootPath({ basePath: process.env.BASE_PATH });
-  const restoreLockManager = createRestoreLock(restoreRootPath, { logger });
-  await server.register(restoreBlockerPlugin, {
-    lockManager: restoreLockManager,
+  // Dedicated restore blocker + read-only GET /backup-restore/status
+  const backupRestore = await setupBackupRestore(server, {
+    docker: server.docker,
+    rootPath: getRootPath({ basePath: process.env.BASE_PATH }),
+    isContainerActionRunning,
+    logger,
   });
 
   // Register api blocker when updating plugin, routes after this will be blocked when updating
@@ -577,34 +570,6 @@ const startServer = async (): Promise<void> => {
   await server.register(disasterRecoveryRoutes);
   await server.register(updateChannelsRoutes);
 
-  const backupRestoreServiceCell = new Map<'current', BackupRestoreService>([
-    [
-      'current',
-      createBackupRestoreService({
-        docker: server.docker,
-        config: loadBackupRestoreConfig(restoreRootPath),
-        lockManager: restoreLockManager,
-        isContainerActionRunning,
-        logger,
-      }),
-    ],
-  ]);
-
-  await server.register(backupRestoreRoutes, {
-    getStatus: () => {
-      const current = backupRestoreServiceCell.get('current');
-      if (!current) {
-        throw new Error('Backup restore service not initialized');
-      }
-      return current.getStatus();
-    },
-  });
-
-  server.addHook('onClose', (_instance, done) => {
-    backupRestoreServiceCell.get('current')?.stop();
-    done();
-  });
-
   await server.ready();
   await server.listen({ host, port });
 
@@ -617,19 +582,9 @@ const startServer = async (): Promise<void> => {
   );
   logger.info(`Gluesync Conductor server started on port ${port}`);
 
-  await runPostListenStartup(server.docker, logger, async orchestrator => {
-    backupRestoreServiceCell.get('current')?.stop();
-    const service = createBackupRestoreService({
-      docker: server.docker,
-      config: loadBackupRestoreConfig(restoreRootPath),
-      orchestrator: orchestrator ?? undefined,
-      lockManager: restoreLockManager,
-      isContainerActionRunning,
-      logger,
-    });
-    backupRestoreServiceCell.set('current', service);
-    await service.start();
-  });
+  await runPostListenStartup(server.docker, logger, orchestrator =>
+    backupRestore.startForOrchestrator(orchestrator),
+  );
 };
 
 // Handle unhandled rejections

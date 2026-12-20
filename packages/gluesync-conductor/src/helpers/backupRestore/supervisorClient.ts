@@ -64,9 +64,9 @@ export const computeJitteredPollDelayMs = (
 /** Strips URL query strings and recovery key patterns before logging errors. */
 export const redactSensitiveText = (text: string): string =>
   text
-    .replace(/(https?:\/\/[^\s?]+)\?[^\s"']+/gi, '$1?[REDACTED]')
-    .replace(/GSRK1-[A-Za-z0-9_-]+/g, 'GSRK1-[REDACTED]')
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]');
+    .replaceAll(/(https?:\/\/[^\s?]+)\?[^\s"']+/gi, '$1?[REDACTED]')
+    .replaceAll(/GSRK1-[A-Za-z0-9_-]+/g, 'GSRK1-[REDACTED]')
+    .replaceAll(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]');
 
 const parseRetryAfterMs = (header: unknown, fallbackMs = 30_000): number => {
   if (typeof header === 'string') {
@@ -164,8 +164,9 @@ const mapHttpError = (error: unknown, operation: string): Error => {
         ? error.response.data.error
         : error.message,
     );
+    const statusPart = status ? ` (HTTP ${status})` : '';
     return new Error(
-      `Oneglue supervisor ${operation} failed${status ? ` (HTTP ${status})` : ''}: ${detail}`,
+      `Oneglue supervisor ${operation} failed${statusPart}: ${detail}`,
     );
   }
   const msg = redactSensitiveText(
