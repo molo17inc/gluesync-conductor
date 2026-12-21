@@ -14,6 +14,7 @@ import fakeErrorInjectorPlugin from './plugins/fakeErrorInjector';
 
 import httpsRedirectMiddleware from './middleware/httpsRedirect';
 import { authPlugin } from './security';
+import basePathGuardPlugin from './plugins/basePathGuard';
 import swarmManagerGuardPlugin from './plugins/swarmManagerGuard';
 
 import {
@@ -81,14 +82,6 @@ import {
   ensureHostBasePath,
   resolveHostBasePathAtStartup,
 } from './helpers/resolveHostBasePath/resolveHostBasePath';
-
-// Requests that change nothing never read BASE_PATH: only the others wait for
-// it to be resolved
-const READ_ONLY_METHODS: ReadonlySet<string> = new Set([
-  'GET',
-  'HEAD',
-  'OPTIONS',
-]);
 
 type FastifyServices = {
   docker: Docker;
@@ -238,6 +231,7 @@ type DecidedOrchestrator = Awaited<ReturnType<typeof awaitDecidedOrchestrator>>;
 const prepareForOrchestrator = async (
   docker: Readonly<Docker>,
   orchestrator: DecidedOrchestrator,
+  basePathFinal: boolean,
   logger: Readonly<ReturnType<typeof getLogger>>,
 ): Promise<void> => {
   if (orchestrator?.mode === 'swarm') {
@@ -259,6 +253,10 @@ const prepareForOrchestrator = async (
   } else if (!orchestrator) {
     logger.warn(
       '[orchestrator] Docker did not answer, so compose or swarm is unknown: not adopting services nor healing the Conductor configuration',
+    );
+  } else if (!basePathFinal) {
+    logger.warn(
+      '[base-path] Docker did not answer the inspect of the conductor container, so the host project directory is unknown: not adopting services nor healing the Conductor configuration',
     );
   } else {
     await healComposeAtStartup(docker, logger);
@@ -402,18 +400,18 @@ const runPostListenStartup = async (
   // waits (bounded) until the mode is known instead of guessing
   const orchestrator = await awaitDecidedOrchestrator(docker);
 
-  // Adoption and the heals bind host paths from BASE_PATH: once Docker answers
-  // (a mode is decided) it is resolved first, one bounded inspect at most.
-  // Without a mode neither runs
-  if (orchestrator) {
-    await ensureHostBasePath(docker);
-  }
+  // Adoption and the heals bind host paths from BASE_PATH, so they run only
+  // once it is final. A decided mode does not prove Docker answers
+  // (CONDUCTOR_ORCHESTRATOR forces one): one bounded inspect tells
+  const basePathFinal =
+    orchestrator !== undefined &&
+    (await ensureHostBasePath(docker)) === 'settled';
 
-  await prepareForOrchestrator(docker, orchestrator, logger);
+  await prepareForOrchestrator(docker, orchestrator, basePathFinal, logger);
   resumePipelinesAtStartup(orchestrator);
   await syncCollectLogsAtStartup(logger);
 
-  if (orchestrator?.mode === 'compose') {
+  if (orchestrator?.mode === 'compose' && basePathFinal) {
     await healConductorAtStartup(logger);
   }
 };
@@ -462,14 +460,9 @@ const startServer = async (): Promise<void> => {
   // Before any route, healer or adoption reads BASE_PATH: a kit started by hand
   // has `.`, which the daemon would resolve against this container's own cwd.
   // Docker may not answer yet: it is then tried again in the background, and
-  // whatever reads it later (the startup heals, every request that changes
-  // something, the watchdog's recovery) resolves it first
+  // whatever reads it later (the startup heals, the operations behind
+  // basePathGuard, the watchdog's recovery) resolves it first
   await resolveHostBasePathAtStartup(server.docker);
-  server.addHook('preHandler', async request => {
-    if (!READ_ONLY_METHODS.has(request.method)) {
-      await ensureHostBasePath(server.docker);
-    }
-  });
 
   // Register Gluesync plugin
   await server.register(gluesyncPlugin);
@@ -479,6 +472,10 @@ const startServer = async (): Promise<void> => {
 
   // On a swarm worker every route but /health and the docs answers 503
   await server.register(swarmManagerGuardPlugin);
+
+  // An operation that binds host paths waits for BASE_PATH, or answers 503
+  // while Docker cannot be asked for it (after authentication)
+  await server.register(basePathGuardPlugin);
 
   // Register api blocker when updating plugin, routes after this will be blocked when updating
   await server.register(apiBlockerAsUpdatingPlugin, {
@@ -518,7 +515,13 @@ const startServer = async (): Promise<void> => {
         updateModeGraceMs: 45_000,
         recoveryFunction: async (serviceName: string) => {
           try {
-            await ensureHostBasePath(server.docker);
+            if ((await ensureHostBasePath(server.docker)) !== 'settled') {
+              getLogger().warn(
+                '[watchdog-recovery] the host project directory is not known yet (Docker does not answer): not rebooting',
+              );
+              return false;
+            }
+
             await autoReboot({
               hostProjectDir: getRootPath({ basePath: process.env.BASE_PATH }),
               serviceName,
