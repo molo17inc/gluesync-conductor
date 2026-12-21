@@ -50,6 +50,9 @@ describe('docker plugin', () => {
     await app.ready();
     assert.equal((app as any).docker, docker);
     assert.equal(typeof (app as any).dockerSafeCall, 'function');
+    // On the client the server keeps, not on one rebuilt for the wait
+    assert.equal(waits.length, 1);
+    assert.equal(waits[0][0], docker);
     assert.deepEqual(waits[0][1], { id: 'logger' });
     assert.deepEqual(waits[0][2], {
       totalTimeoutMs: 6000,
@@ -96,10 +99,6 @@ describe('docker plugin', () => {
       [path.resolve(__dirname, '../utils/docker/getDocker')]: {
         getDocker: () => silent,
       },
-      // The real one would reach this machine's own Docker
-      [path.resolve(__dirname, '../utils/docker/dockerSafeCall')]: {
-        default: async (fn: (d: unknown) => Promise<unknown>) => fn(silent),
-      },
       [path.resolve(__dirname, '../utils/logger')]: {
         getLogger: () => quiet,
       },
@@ -125,10 +124,21 @@ describe('docker plugin', () => {
     await app.close();
   });
 
-  it('keeps its default wait well inside the plugin timeout', () => {
-    const { DOCKER_STARTUP_WAIT_MS } = loadWithStubs<
-      Readonly<{ DOCKER_STARTUP_WAIT_MS: number }>
-    >(path.resolve(__dirname, './docker'), {});
-    assert.ok(DOCKER_STARTUP_WAIT_MS <= 6000);
+  it("keeps its default wait inside Fastify's plugin timeout", () => {
+    const { DOCKER_STARTUP_WAIT_MS, DOCKER_PING_TIMEOUT_MS } = loadWithStubs<
+      Readonly<{
+        DOCKER_STARTUP_WAIT_MS: number;
+        DOCKER_PING_TIMEOUT_MS: number;
+      }>
+    >(path.resolve(__dirname, './docker'), {
+      [path.resolve(__dirname, '../utils/docker/getDocker')]: {
+        getDocker: () => ({}),
+      },
+    });
+    // The wait caps each ping by the time left; one ping more is the margin
+    assert.ok(
+      DOCKER_STARTUP_WAIT_MS + DOCKER_PING_TIMEOUT_MS <=
+        (fastify().initialConfig.pluginTimeout ?? 0),
+    );
   });
 });

@@ -148,12 +148,15 @@ const restartConductorWithoutDocker = async (ctx, it) => {
     it.notes.push('no running conductor to restart');
     return;
   }
-  const until = Date.now() + DOCKER_DOWN_AT_START_MS;
-  it.dockerFault = { active: true };
   try {
-    await dockerProxy({ mode: 'refuse', until });
+    // Refuse first, with a cap in case this run dies, and count the 20 s only once the restart
+    // returned: stopping the old conductor can take its whole shutdown timeout, and a window
+    // counted from before would leave too little of it for the new process to boot into
+    await dockerProxy({ mode: 'refuse', until: Date.now() + DOCKER_DOWN_AT_START_MS + 60000 });
     const restartedAt = new Date().toISOString();
     const restarted = await docker(['restart', '-t', '10', conductor.id]);
+    const until = Date.now() + DOCKER_DOWN_AT_START_MS;
+    await dockerProxy({ mode: 'refuse', until });
     down.restarted = restarted.code === 0;
     it.notes.push(`conductor restarted (exit ${restarted.code}) at ${now()}, the Docker API refusing connections until ${new Date(until).toISOString()}`);
     await ctx.collector.sync();
@@ -170,10 +173,9 @@ const restartConductorWithoutDocker = async (ctx, it) => {
     down.pluginTimedOut = text.includes('AVV_ERR_PLUGIN_EXEC_TIMEOUT');
   } finally {
     await waitFor('Docker refusal over', async () => (await dockerProxy()).json?.effective !== 'refuse', {
-      timeoutMs: DOCKER_DOWN_AT_START_MS + 30000,
+      timeoutMs: DOCKER_DOWN_AT_START_MS + 90000,
       intervalMs: 500,
     });
-    it.dockerFault = { active: false };
   }
   const back = await waitConductor({ timeoutMs: 120000 });
   if (!back.ok) it.notes.push('conductor did not answer /health after the Docker API came back');

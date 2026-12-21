@@ -26,7 +26,25 @@ type Inspect = Readonly<{
   Mounts?: ReadonlyArray<{ Source: string; Destination: string }>;
 }>;
 
-const load = (inspect: () => Promise<Inspect | undefined>) => {
+type InspectStub = (
+  docker: Docker,
+  options?: Readonly<{ timeoutMs?: number }>,
+) => Promise<Inspect | undefined>;
+
+type ResolveModule = {
+  default: (docker: Docker) => Promise<'settled' | 'docker-unavailable'>;
+  resolveHostBasePathAtStartup: (
+    docker: Docker,
+    options?: Readonly<{
+      maxWaitMs?: number;
+      intervalMs?: number;
+      sleep?: (ms: number) => Promise<void>;
+      now?: () => number;
+    }>,
+  ) => Promise<{ settled: Promise<void> }>;
+};
+
+const load = (inspect: InspectStub) => {
   const logs: string[] = [];
   const log =
     (level: string) =>
@@ -35,18 +53,22 @@ const load = (inspect: () => Promise<Inspect | undefined>) => {
         `${level}: ${args.filter(a => typeof a === 'string').join(' ')}`,
       );
     };
-  const resolve = loadWithStubs<{
-    default: (docker: Docker) => Promise<void>;
-  }>(here('./resolveHostBasePath'), {
+  const helper = loadWithStubs<ResolveModule>(here('./resolveHostBasePath'), {
     [here('../../utils/logger')]: {
       getLogger: () => ({ info: log('info'), warn: log('warn') }),
     },
     [here('../orchestrator/getOrchestrator/getOrchestrator')]: {
       inspectSelf: inspect,
     },
-  }).default;
+  });
 
-  return { run: () => resolve({} as Docker), logs };
+  return {
+    run: () => helper.default({} as Docker),
+    atStartup: (
+      options?: Parameters<ResolveModule['resolveHostBasePathAtStartup']>[1],
+    ) => helper.resolveHostBasePathAtStartup({} as Docker, options),
+    logs,
+  };
 };
 
 const WORKING_DIR = 'com.docker.compose.project.working_dir';
@@ -229,9 +251,110 @@ describe('resolveHostBasePath', () => {
       throw new Error('daemon down');
     });
 
-    await run();
+    assert.equal(await run(), 'docker-unavailable');
 
     assert.equal(process.env.BASE_PATH, '.');
     assert.match(logs[0], /^warn:/);
+  });
+
+  it('bounds the inspect so a daemon that never answers cannot hold startup', async () => {
+    process.env.BASE_PATH = '.';
+    const seen: Array<number | undefined> = [];
+    const { run } = load(async (_docker, options) => {
+      seen.push(options?.timeoutMs);
+      return { Config: { Labels: { [WORKING_DIR]: '/srv/kit' } } };
+    });
+
+    assert.equal(await run(), 'settled');
+
+    assert.equal(seen.length, 1);
+    assert.ok(seen[0] !== undefined && seen[0] > 0 && seen[0] <= 5000);
+  });
+});
+
+describe('resolveHostBasePathAtStartup', () => {
+  // A clock the injected sleep moves forward, so no test waits for real time
+  const clock = () => {
+    const state = { ms: 0 };
+    return {
+      now: () => state.ms,
+      sleep: async (ms: number) => {
+        state.ms += ms;
+      },
+    };
+  };
+
+  it('settles at once when Docker answers the first time', async () => {
+    process.env.BASE_PATH = '.';
+    const { atStartup } = load(async () => ({
+      Config: { Labels: { [WORKING_DIR]: '/srv/kit' } },
+    }));
+
+    const { settled } = await atStartup(clock());
+    await settled;
+
+    assert.equal(process.env.BASE_PATH, '/srv/kit');
+  });
+
+  it('keeps trying after startup until Docker answers, then resolves BASE_PATH', async () => {
+    process.env.BASE_PATH = '.';
+    const calls = { n: 0 };
+    const { atStartup, logs } = load(async () => {
+      calls.n += 1;
+      if (calls.n < 4) {
+        throw new Error('connect ECONNREFUSED');
+      }
+      return {
+        Config: {
+          Labels: { [WORKING_DIR]: String.raw`C:\Program Files\Gluesync` },
+        },
+      };
+    });
+
+    const { settled } = await atStartup(clock());
+
+    assert.equal(process.env.BASE_PATH, '.');
+    await settled;
+
+    assert.equal(calls.n, 4);
+    assert.equal(process.env.BASE_PATH, String.raw`C:\Program Files\Gluesync`);
+    // One warning for the first failure, none for the retries, then the fix
+    assert.equal(logs.filter(l => l.startsWith('warn')).length, 1);
+    assert.match(logs[logs.length - 1], /^info: \[base-path\]/);
+  });
+
+  it('gives up after its bound with one warning and never throws', async () => {
+    process.env.BASE_PATH = '.';
+    const calls = { n: 0 };
+    const { atStartup, logs } = load(async () => {
+      calls.n += 1;
+      throw new Error('connect ECONNREFUSED');
+    });
+
+    const { settled } = await atStartup({
+      ...clock(),
+      maxWaitMs: 10_000,
+      intervalMs: 2000,
+    });
+    await settled;
+
+    assert.equal(process.env.BASE_PATH, '.');
+    assert.ok(calls.n >= 5 && calls.n <= 7);
+    assert.equal(logs.filter(l => l.startsWith('warn')).length, 2);
+    assert.match(logs[logs.length - 1], /Docker did not answer/);
+  });
+
+  it('does not retry when the answer is final', async () => {
+    process.env.BASE_PATH = '.';
+    const calls = { n: 0 };
+    const { atStartup } = load(async () => {
+      calls.n += 1;
+      return undefined;
+    });
+
+    const { settled } = await atStartup(clock());
+    await settled;
+
+    assert.equal(calls.n, 1);
   });
 });

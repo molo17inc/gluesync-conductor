@@ -53,9 +53,14 @@ const isNotFound = (error: unknown): boolean =>
 // host): that is an answer, not a failure.
 export const inspectSelf = async (
   docker: Readonly<Docker>,
+  { timeoutMs }: Readonly<{ timeoutMs?: number }> = {},
 ): Promise<Docker.ContainerInspectInfo | undefined> => {
+  const container = docker.getContainer(os.hostname());
+
   try {
-    return await docker.getContainer(os.hostname()).inspect();
+    return await (timeoutMs === undefined
+      ? container.inspect()
+      : container.inspect({ abortSignal: AbortSignal.timeout(timeoutMs) }));
   } catch (error) {
     if (isNotFound(error)) {
       return undefined;
