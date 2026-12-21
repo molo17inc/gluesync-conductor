@@ -77,7 +77,7 @@ import errorHandlerPlugin from './plugins/errorHandlerPlugin';
 import installShutdownHandlers from './helpers/installShutdownHandlers/installShutdownHandlers';
 import { getContainerEngine } from './helpers/containerRuntime/containerEngine';
 import { HELPER_IMAGE_CLI } from './helpers/containerRuntime/helperImages';
-import resolveHostBasePath from './helpers/resolveHostBasePath/resolveHostBasePath';
+import { resolveHostBasePathAtStartup } from './helpers/resolveHostBasePath/resolveHostBasePath';
 
 type FastifyServices = {
   docker: Docker;
@@ -373,6 +373,7 @@ const resumePipelinesAtStartup = (orchestrator: DecidedOrchestrator): void => {
 const runPostListenStartup = async (
   docker: Readonly<Docker>,
   logger: Readonly<ReturnType<typeof getLogger>>,
+  basePathSettled: Promise<void>,
 ): Promise<void> => {
   // Docker or Podman, rootful or rootless: asked once here, so it is in the log
   // of every report
@@ -390,6 +391,10 @@ const runPostListenStartup = async (
   // Docker can still be starting: the healing below only suits compose, so it
   // waits (bounded) until the mode is known instead of guessing
   const orchestrator = await awaitDecidedOrchestrator(docker);
+
+  // Adoption and the heals bind host paths from BASE_PATH: it has to be final
+  // first (bounded, never rejects)
+  await basePathSettled;
 
   await prepareForOrchestrator(docker, orchestrator, logger);
   resumePipelinesAtStartup(orchestrator);
@@ -442,8 +447,12 @@ const startServer = async (): Promise<void> => {
   await server.register(dockerPlugin);
 
   // Before any route, healer or adoption reads BASE_PATH: a kit started by hand
-  // has `.`, which the daemon would resolve against this container's own cwd
-  await resolveHostBasePath(server.docker);
+  // has `.`, which the daemon would resolve against this container's own cwd.
+  // Docker may not answer yet: it is then tried again in the background, and
+  // the post-listen startup waits for that before it heals or adopts
+  const { settled: basePathSettled } = await resolveHostBasePathAtStartup(
+    server.docker,
+  );
 
   // Register Gluesync plugin
   await server.register(gluesyncPlugin);
@@ -569,7 +578,7 @@ const startServer = async (): Promise<void> => {
   );
   logger.info(`Gluesync Conductor server started on port ${port}`);
 
-  await runPostListenStartup(server.docker, logger);
+  await runPostListenStartup(server.docker, logger, basePathSettled);
 };
 
 // Handle unhandled rejections

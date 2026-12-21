@@ -6,9 +6,22 @@ import stripTrailingSlashes from '../../utils/stripTrailingSlashes';
 import { isHelperKitDir } from '../autoReboot/windowsHelper';
 import { KIT_DIR_IN_CONTAINER } from '../containerRuntime/composeEnv';
 import { inspectSelf } from '../orchestrator/getOrchestrator/getOrchestrator';
+import {
+  ResolveOutcome,
+  StartupRetryOptions,
+} from './resolveHostBasePath.model';
 
 // Compose sets it, on every container, to the project directory on the host
 const WORKING_DIR_LABEL = 'com.docker.compose.project.working_dir';
+
+// One inspect of this container: startup must not wait longer on a daemon
+// that accepts the connection and never answers
+const INSPECT_TIMEOUT_MS = 3000;
+
+// How long, after startup, the resolve is tried again while Docker does not
+// answer: the same bound as the wait for the orchestrator mode
+const STARTUP_RETRY_MAX_WAIT_MS = 60_000;
+const STARTUP_RETRY_INTERVAL_MS = 2000;
 
 const WINDOWS_KIT_DIR_IN_CONTAINER = String.raw`C:\opt\gluesync-conductor\root-folder`;
 
@@ -49,9 +62,14 @@ const hostPathFromInspect = (
  * an absolute host path with the project directory Docker recorded on this very
  * container. So does the helper's own mount point (`C:/update_context`), which
  * an older Restart all leaked into the recreated Conductor. Any other absolute
- * BASE_PATH is never touched, and it never throws.
+ * BASE_PATH is never touched, and it never throws. It answers
+ * `docker-unavailable` when Docker did not answer, so the caller can try again;
+ * every other outcome is final.
  */
-const resolveHostBasePath = async (docker: Readonly<Docker>): Promise<void> => {
+const resolveHostBasePath = async (
+  docker: Readonly<Docker>,
+  { logFailure = true }: Readonly<{ logFailure?: boolean }> = {},
+): Promise<ResolveOutcome> => {
   const current = process.env.BASE_PATH?.trim() ?? '';
 
   // C:/update_context is absolute but only exists inside a Windows helper
@@ -59,13 +77,15 @@ const resolveHostBasePath = async (docker: Readonly<Docker>): Promise<void> => {
   const helperInternal = isHelperKitDir(current);
 
   if (current && isAbsoluteHostPath(current) && !helperInternal) {
-    return;
+    return 'settled';
   }
 
   const logger = getLogger();
 
   try {
-    const inspect = await inspectSelf(docker);
+    const inspect = await inspectSelf(docker, {
+      timeoutMs: INSPECT_TIMEOUT_MS,
+    });
     const resolved = inspect && hostPathFromInspect(inspect);
 
     if (resolved) {
@@ -79,12 +99,70 @@ const resolveHostBasePath = async (docker: Readonly<Docker>): Promise<void> => {
         `[base-path] BASE_PATH "${current}" is not ${helperInternal ? 'a host path (it is the update helper mount point)' : 'an absolute host path'} and the host project directory could not be found on the conductor container: relative binds may not resolve`,
       );
     }
+
+    return 'settled';
   } catch (error) {
-    logger.warn(
-      { error },
-      '[base-path] could not inspect the conductor container to resolve BASE_PATH',
-    );
+    if (logFailure) {
+      logger.warn(
+        { error },
+        '[base-path] could not inspect the conductor container to resolve BASE_PATH; trying again once Docker answers',
+      );
+    }
+
+    return 'docker-unavailable';
   }
+};
+
+const sleepMs = (ms: number): Promise<void> =>
+  new Promise(resolve => {
+    setTimeout(resolve, ms);
+  });
+
+/**
+ * Resolves BASE_PATH once before the server listens, bounded by one inspect
+ * timeout. When Docker does not answer yet (it can still be starting, and the
+ * Docker plugin starts the server without it), it keeps trying in the
+ * background for at most STARTUP_RETRY_MAX_WAIT_MS: `settled` resolves when
+ * BASE_PATH is final or the bound is reached. It never rejects. Startup work
+ * that reads BASE_PATH awaits `settled` first.
+ */
+export const resolveHostBasePathAtStartup = async (
+  docker: Readonly<Docker>,
+  {
+    maxWaitMs = STARTUP_RETRY_MAX_WAIT_MS,
+    intervalMs = STARTUP_RETRY_INTERVAL_MS,
+    sleep = sleepMs,
+    now = Date.now,
+  }: StartupRetryOptions = {},
+): Promise<Readonly<{ settled: Promise<void> }>> => {
+  const started = now();
+
+  if ((await resolveHostBasePath(docker)) === 'settled') {
+    return { settled: Promise.resolve() };
+  }
+
+  const retry = async (): Promise<void> => {
+    const waited = now() - started;
+
+    if (waited >= maxWaitMs) {
+      getLogger().warn(
+        `[base-path] Docker did not answer within ${maxWaitMs} ms; BASE_PATH stays "${process.env.BASE_PATH ?? ''}" until the conductor restarts`,
+      );
+      return;
+    }
+
+    await sleep(Math.min(intervalMs, maxWaitMs - waited));
+
+    if (
+      (await resolveHostBasePath(docker, { logFailure: false })) === 'settled'
+    ) {
+      return;
+    }
+
+    await retry();
+  };
+
+  return { settled: retry() };
 };
 
 export default resolveHostBasePath;
