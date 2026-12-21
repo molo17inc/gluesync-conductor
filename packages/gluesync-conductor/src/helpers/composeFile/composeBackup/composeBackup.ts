@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import getRootPath from '../../getRootPath/getRootPath';
@@ -59,6 +60,21 @@ export const getKitFolder = async (): Promise<string> => {
   return (await isDirectory(rootFolder))
     ? rootFolder
     : dirname(composeFilePath());
+};
+
+const isDirectorySync = (path: string): boolean => {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+/** getKitFolder without awaiting: for a check made on every entry to the action gate. */
+export const getKitFolderSync = (): string => {
+  const [rootFolder] = mountedFolders();
+
+  return isDirectorySync(rootFolder) ? rootFolder : dirname(composeFilePath());
 };
 
 /**

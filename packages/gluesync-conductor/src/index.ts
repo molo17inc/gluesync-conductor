@@ -78,6 +78,7 @@ import installShutdownHandlers from './helpers/installShutdownHandlers/installSh
 import { getContainerEngine } from './helpers/containerRuntime/containerEngine';
 import { HELPER_IMAGE_CLI } from './helpers/containerRuntime/helperImages';
 import resolveHostBasePath from './helpers/resolveHostBasePath/resolveHostBasePath';
+import { waitWhileControlOperation } from './helpers/controlOperation/controlOperation';
 
 type FastifyServices = {
   docker: Docker;
@@ -381,6 +382,19 @@ const runPostListenStartup = async (
   if (engine) {
     logger.info({ engine }, '[container-engine] container engine detected');
   }
+
+  // A Conductor that starts while Gluesync Control updates, restores or rolls
+  // back the stack (Control's own `compose up` recreates it) touches nothing
+  // until Control ends: the steps below that do not go through the action gate
+  // (the compose guard, the Swarm self-image reconcile, the Conductor heal and
+  // its self-restart) would recreate services or rewrite the file under it
+  await waitWhileControlOperation({
+    onWait: running =>
+      logger.info(
+        { running },
+        '[startup] Gluesync Control is working on this install: the startup checks wait for it',
+      ),
+  });
 
   // Both modes: DKR_COMPOSE_FILE is the compose file or the stack file, and
   // either is read and rewritten below (and on every request), so a damaged one

@@ -433,6 +433,36 @@ deleted, Gluesync's or not.
 |---|---|---|
 | `UPDATE_IMAGE_PRUNE` | `stack` | `stack`: the clean-up above. `all`: every unused image on the host, as before this change. `off`: no clean-up. Any other value is read as `stack`, with a warning in the log |
 
+## Updates, restores and rollbacks made by Gluesync Control
+
+Gluesync Control (the `gluesync` command on Linux, `gluesync.exe` / `gluesync.com`
+on Windows) updates, restores and rolls back the stack on its own: it stops
+Core Hub, rewrites the compose file and runs `compose up`. While it does, it
+keeps `.gluesync-control-operation.json` in the install folder (the folder
+Conductor mounts as `root-folder`), refreshes its `heartbeatAt` every 15 s and
+removes it at the end. While that file is there:
+
+- every container action is refused with 409 and `Retry-After`, the details
+  naming the operation (`Gluesync Control is running an update on this server
+  (started at …); try again when it has finished`);
+- the work that waits for the container-action lock (the startup heals, the
+  proxy error pages heal after a proxy start, the Chronos scrape heal, the
+  resume of paused pipelines) waits for Control too;
+- a Conductor that starts meanwhile, as Control's own `compose up` makes it
+  do, waits before its startup checks (the compose guard, the Swarm
+  self-image reconcile, the Conductor heal and its self-restart);
+- a compose file that looks broken is not restored from its last-good copy:
+  Control may be in the middle of writing it.
+
+A marker whose heartbeat is older than `CONTROL_OPERATION_STALE_SECONDS`
+belongs to a Control that was killed or a host that rebooted: it is logged as
+stale and ignored. Conductor never writes or removes the file.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `CONTROL_OPERATION_WAIT` | `true` | `false`: the marker is ignored, as before this change |
+| `CONTROL_OPERATION_STALE_SECONDS` | `120` | how old the heartbeat may be before the marker is ignored; any value that is not a positive number is read as `120` |
+
 ## Docker Labels
 
 Gluesync Conductor uses Docker labels to identify and track containers. The following labels are used:

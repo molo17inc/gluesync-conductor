@@ -55,7 +55,10 @@ import buildLocalErrorReply from '../../../diagnosis/buildLocalErrorReply';
 import buildOutboundErrorReply from '../../../diagnosis/buildOutboundErrorReply';
 import createActionGate from '../../../helpers/actionGate/actionGate';
 import enterWhenFree from '../../../helpers/actionGate/enterWhenFree';
-import { ActionOutcome } from '../../../helpers/actionGate/actionGate.model';
+import {
+  ActionOutcome,
+  RunningAction,
+} from '../../../helpers/actionGate/actionGate.model';
 import { RawComposeFile } from '../../../models/composeFile.model';
 import {
   ReleaseChannelChoice,
@@ -103,6 +106,11 @@ import {
   PruneOutcome,
 } from '../../../helpers/pruneStackImages/pruneStackImages.model';
 import ownComposeProject from '../../../helpers/ownComposeProject/ownComposeProject';
+import {
+  describeControlOperation,
+  isControlOperation,
+  readControlOperation,
+} from '../../../helpers/controlOperation/controlOperation';
 
 const isWindows = process.env.IS_WINDOWS?.toLowerCase() === 'true' || false;
 const helperImageWindows = process.env.HELPER_IMAGE_BASE || '';
@@ -143,14 +151,18 @@ const failed = (
 // One container action at a time (see actionGate). A retry of the same action
 // on the same ids joins the running one and gets its result, so a request that
 // lost its connection mid-update (the reverse proxy it travels through was just
-// recreated) ends with the real outcome instead of a refusal.
+// recreated) ends with the real outcome instead of a refusal. While Gluesync
+// Control updates, restores or rolls back the stack the gate is busy with it:
+// requests are refused, and the startup heals and the other work that waits
+// for the gate wait for Control too.
 const gate = createActionGate<DoContainersActionResponse>({
   onThrow: error =>
     buildLocalErrorReply(error, ACTION_FAILED) ??
     failed(500, ACTION_FAILED, errorMessage(error)),
+  externalHold: () => readControlOperation(),
 });
 
-/** True while an update, restart or other container action is running. */
+/** True while an update, restart or other container action is running, Gluesync Control's included. */
 export const isContainerActionRunning = (): boolean =>
   gate.current() !== undefined;
 
@@ -1317,6 +1329,15 @@ const perform = async (req: Readonly<Request>): Promise<Outcome> => {
   }
 };
 
+const busyDetails = (running: RunningAction): string => {
+  if (running.action === STARTUP_HEAL_ACTION) {
+    return `Conductor is finishing its startup checks (started at ${running.since}); try again shortly`;
+  }
+  return isControlOperation(running)
+    ? describeControlOperation(running)
+    : `"${running.action}" started at ${running.since}; try again when it has finished`;
+};
+
 const handler: DoContainersActionHandler = async (req, reply) => {
   const entry = gate.enter(
     { action: req.body.action, ids: req.body.ids || [] },
@@ -1334,10 +1355,7 @@ const handler: DoContainersActionHandler = async (req, reply) => {
     reply.send({
       success: false,
       error: 'Another container action is in progress',
-      details:
-        running.action === STARTUP_HEAL_ACTION
-          ? `Conductor is finishing its startup checks (started at ${running.since}); try again shortly`
-          : `"${running.action}" started at ${running.since}; try again when it has finished`,
+      details: busyDetails(running),
     });
     return;
   }

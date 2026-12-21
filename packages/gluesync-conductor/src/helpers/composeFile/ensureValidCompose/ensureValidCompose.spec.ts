@@ -6,6 +6,7 @@ import { afterEach, describe, it } from 'node:test';
 
 import {
   COMPOSE,
+  TRUNCATED,
   CORRUPT_SHAPES,
   makeComposeSandbox,
 } from '../../../testing/composeSandbox';
@@ -118,5 +119,33 @@ describe('ensureValidCompose', () => {
       ComposeFileCorruptError,
     );
     assert.equal(sandbox.read(other), '');
+  });
+});
+
+describe('ensureValidCompose while Gluesync Control holds the install', () => {
+  it('leaves a compose file that Control is writing as it is, instead of restoring the last-good copy over it', async () => {
+    sandbox = makeComposeSandbox();
+    sandbox.setLastGood(COMPOSE);
+    sandbox.setCompose(TRUNCATED);
+    writeFileSync(
+      path.join(sandbox.dir, '.gluesync-control-operation.json'),
+      JSON.stringify({
+        operation: 'update',
+        startedAt: new Date().toISOString(),
+        heartbeatAt: new Date().toISOString(),
+      }),
+    );
+    const { ensureValidCompose, errors } = load();
+
+    await assert.rejects(
+      ensureValidCompose(sandbox.compose),
+      (error: unknown) => {
+        assert.ok(error instanceof ComposeFileCorruptError);
+        assert.match(error.problem, /Gluesync Control is running an update/);
+        return true;
+      },
+    );
+    assert.equal(sandbox.read(sandbox.compose), TRUNCATED);
+    assert.equal(errors.length, 0);
   });
 });

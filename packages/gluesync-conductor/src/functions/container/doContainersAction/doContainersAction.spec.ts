@@ -11,6 +11,10 @@ import type { PruneDocker } from '../../../helpers/pruneStackImages/pruneStackIm
 import { UpdateRefusedByPipelinesError } from '../../../helpers/pipelineMaintenance/pipelineMaintenance.errors';
 import { drainTimeoutForRequest } from '../../../helpers/pipelineMaintenance/pipelineMaintenance';
 import type { DoContainersActionHandler } from './doContainersAction.model';
+import {
+  describeControlOperation,
+  isControlOperation,
+} from '../../../helpers/controlOperation/controlOperation';
 
 const root = path.resolve(__dirname, '../../..');
 const helper = (p: string): string => path.join(root, 'helpers', p);
@@ -63,6 +67,8 @@ type Options = {
   // Compose unless told otherwise; `null` is "Docker not answering"
   orchestrator?: unknown;
   // What the Chronos scrape heal returns, one per call
+  // What the Gluesync Control marker in the install folder says is running
+  controlOperation?: { action: string; ids: string[]; since: string };
   chronosScrape?: Array<{
     action: string;
     reason: string;
@@ -366,6 +372,11 @@ const load = (options: Options = {}) => {
           ? { allowed: true }
           : { allowed: false, reason: options.drReason },
     },
+    [helper('controlOperation/controlOperation')]: {
+      readControlOperation: () => options.controlOperation,
+      describeControlOperation,
+      isControlOperation,
+    },
     [path.join(root, 'utils/logger')]: { getLogger: () => logger },
   });
 
@@ -601,6 +612,36 @@ describe('doContainersAction failure details', () => {
 });
 
 describe('doContainersAction action gate', () => {
+  it('refuses every action while Gluesync Control updates the stack, and does nothing', async () => {
+    const calls = new Map([['stop', 0]]);
+    const loaded = load({
+      controlOperation: {
+        action: 'gluesync-control-update',
+        ids: [],
+        since: '2026-12-21T10:00:00.000Z',
+      },
+      actions: {
+        stop: async () => {
+          calls.set('stop', (calls.get('stop') ?? 0) + 1);
+          return 'stopped';
+        },
+      },
+    });
+
+    const refused = await run(loaded, { action: 'stop', ids: ['a'] });
+
+    assert.equal(refused.statusCode, 409);
+    assert.equal(refused.headers['Retry-After'], '30');
+    assert.deepEqual(body(refused), {
+      success: false,
+      error: 'Another container action is in progress',
+      details:
+        'Gluesync Control is running an update on this server (started at 2026-12-21T10:00:00.000Z); try again when it has finished',
+    });
+    assert.equal(calls.get('stop'), 0);
+    assert.equal(loaded.isRunning(), true);
+  });
+
   const deferred = () => {
     const state = { release: () => {} };
     const promise = new Promise<string>(resolve => {
