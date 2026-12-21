@@ -136,6 +136,49 @@ const stopProxyAfterRecreate = async (ctx, it) => {
 
 const containerOf = async service => (await containers()).find(c => c.service === service && c.state === 'running');
 
+// docker-down-at-start: the Docker API refuses connections while the conductor starts, for longer
+// than Fastify gives a plugin to load (10 s). The conductor must start anyway and answer /health
+// during the outage, instead of exiting and being restarted by Docker until the API is back.
+const DOCKER_DOWN_AT_START_MS = 20000;
+const restartConductorWithoutDocker = async (ctx, it) => {
+  const conductor = await containerOf('gluesync-conductor');
+  const down = { restarted: false, healthWhileDownMs: null, notReadyLogged: false, pluginTimedOut: false };
+  it.dockerDownAtStart = down;
+  if (!conductor) {
+    it.notes.push('no running conductor to restart');
+    return;
+  }
+  const until = Date.now() + DOCKER_DOWN_AT_START_MS;
+  it.dockerFault = { active: true };
+  try {
+    await dockerProxy({ mode: 'refuse', until });
+    const restartedAt = new Date().toISOString();
+    const restarted = await docker(['restart', '-t', '10', conductor.id]);
+    down.restarted = restarted.code === 0;
+    it.notes.push(`conductor restarted (exit ${restarted.code}) at ${now()}, the Docker API refusing connections until ${new Date(until).toISOString()}`);
+    await ctx.collector.sync();
+    const up = await waitFor('conductor /health while Docker refuses', async () => Date.now() < until && (await health()).status === 200, {
+      timeoutMs: DOCKER_DOWN_AT_START_MS,
+      intervalMs: 500,
+    });
+    down.healthWhileDownMs = up.ok ? up.ms : null;
+    // The update replaces this conductor right after: read its own log now. The collector can
+    // miss a container that lives this short
+    const startup = await docker(['logs', '--since', restartedAt, conductor.id]);
+    const text = `${startup.out}\n${startup.err}`;
+    down.notReadyLogged = text.includes('Docker daemon not ready at startup');
+    down.pluginTimedOut = text.includes('AVV_ERR_PLUGIN_EXEC_TIMEOUT');
+  } finally {
+    await waitFor('Docker refusal over', async () => (await dockerProxy()).json?.effective !== 'refuse', {
+      timeoutMs: DOCKER_DOWN_AT_START_MS + 30000,
+      intervalMs: 500,
+    });
+    it.dockerFault = { active: false };
+  }
+  const back = await waitConductor({ timeoutMs: 120000 });
+  if (!back.ok) it.notes.push('conductor did not answer /health after the Docker API came back');
+};
+
 // A hand edit of the kit compose file. Two things made the conductor restore its last-good copy
 // over the edit:
 // - it reads and rewrites the file all the time, so it could read it half-written: it is frozen
@@ -497,6 +540,13 @@ export const PROFILES = [
     plan: () => ({ expect: 'updated', minRounds: 8 }),
     faultActive: (ctx, it) => it.dockerFault?.active === true,
     during: stopProxyAfterRecreate,
+  },
+  {
+    name: 'docker-down-at-start',
+    description:
+      'The conductor is restarted while the Docker API refuses connections for 20s, longer than Fastify gives a plugin to load (10s). It must start anyway and answer /health during the outage, without Docker restarting it; once the API is back the update works.',
+    plan: () => ({ expect: 'updated', dockerDownAtStart: true }),
+    before: restartConductorWithoutDocker,
   },
   {
     name: 'concurrent-update',

@@ -52,7 +52,7 @@ describe('docker plugin', () => {
     assert.equal(typeof (app as any).dockerSafeCall, 'function');
     assert.deepEqual(waits[0][1], { id: 'logger' });
     assert.deepEqual(waits[0][2], {
-      totalTimeoutMs: 15000,
+      totalTimeoutMs: 6000,
       perAttemptTimeoutMs: 1500,
     });
     assert.ok(
@@ -77,5 +77,58 @@ describe('docker plugin', () => {
       false,
     );
     await app.close();
+  });
+
+  // Fastify gives each plugin 10 s (AVV_ERR_PLUGIN_EXEC_TIMEOUT); a startup
+  // wait longer than that crash-looped Conductor instead of starting it anyway
+  it('lets Fastify finish loading it while the daemon never answers', async () => {
+    // A ping that never settles
+    const silent = {
+      ping: () =>
+        new Promise(() => {
+          /* never answers */
+        }),
+    };
+    const quiet = { info: () => 0, warn: () => 0, debug: () => 0 };
+    const subject = loadWithStubs<
+      Readonly<{ default: FastifyPluginAsync<{ startupWaitMs?: number }> }>
+    >(path.resolve(__dirname, './docker'), {
+      [path.resolve(__dirname, '../utils/docker/getDocker')]: {
+        getDocker: () => silent,
+      },
+      // The real one would reach this machine's own Docker
+      [path.resolve(__dirname, '../utils/docker/dockerSafeCall')]: {
+        default: async (fn: (d: unknown) => Promise<unknown>) => fn(silent),
+      },
+      [path.resolve(__dirname, '../utils/logger')]: {
+        getLogger: () => quiet,
+      },
+    });
+    const lines: Record<string, unknown>[] = [];
+    const app = fastify({
+      pluginTimeout: 2000,
+      loggerInstance: pino(
+        { level: 'info' },
+        {
+          write: (line: string) => lines.push(JSON.parse(line)),
+        },
+      ),
+    });
+
+    await app.register(subject.default, { startupWaitMs: 300 });
+    await app.ready();
+
+    assert.equal((app as any).docker, silent);
+    assert.ok(
+      lines.some(l => /Docker daemon not ready at startup/.test(String(l.msg))),
+    );
+    await app.close();
+  });
+
+  it('keeps its default wait well inside the plugin timeout', () => {
+    const { DOCKER_STARTUP_WAIT_MS } = loadWithStubs<
+      Readonly<{ DOCKER_STARTUP_WAIT_MS: number }>
+    >(path.resolve(__dirname, './docker'), {});
+    assert.ok(DOCKER_STARTUP_WAIT_MS <= 6000);
   });
 });

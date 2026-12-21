@@ -488,6 +488,26 @@ const apiChecks = x => {
 
 // ---------------------------------------------------------------- resilience
 
+// docker-down-at-start: started without Docker inside Fastify's plugin timeout, said so, and was
+// not restarted by Docker (resilience.conductor-no-crash counts the restarts).
+const NOT_READY_AT_START = 'Docker daemon not ready at startup';
+const dockerDownAtStartCheck = (it, conductorLogs) => {
+  const d = it.dockerDownAtStart;
+  if (!d?.restarted) return result('resilience', 'resilience.starts-without-docker', false, 'the profile did not restart the conductor');
+  const problems = [];
+  if (d.healthWhileDownMs === null) problems.push('the conductor did not answer /health while the Docker API refused connections');
+  if (!d.notReadyLogged && !conductorLogs.some(l => l.line.includes(NOT_READY_AT_START))) {
+    problems.push(`the restarted conductor never logged "${NOT_READY_AT_START}"`);
+  }
+  if (d.pluginTimedOut) problems.push("a plugin outlived Fastify's plugin timeout (AVV_ERR_PLUGIN_EXEC_TIMEOUT)");
+  return result(
+    'resilience',
+    'resilience.starts-without-docker',
+    problems.length === 0,
+    problems.length ? problems.join('; ') : `answered /health ${d.healthWhileDownMs}ms after its restart, the Docker API still refusing`,
+  );
+};
+
 // How often Docker restarted the conductor this iteration (a recreated container counts from zero).
 const conductorRestarts = (cPre, cPost) => {
   if (!cPost) return 0;
@@ -591,6 +611,7 @@ const resilienceChecks = x => {
   );
 
   it.metrics.coreHubStarts = starts;
+  if (plan.dockerDownAtStart) out.push(dockerDownAtStartCheck(it, x.conductorLogs));
   return out;
 };
 
