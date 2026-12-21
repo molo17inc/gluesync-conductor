@@ -26,6 +26,7 @@
 //   logUpload     the log-upload-voucher profile: steps recorded in it.logUpload (see logUpload.mjs)
 //   pipelines     the pipelines-* profiles: evidence recorded in it.pipelines (see pipelineMaintenance.mjs)
 //   courierInbound  the courier-inbound profile: steps recorded in it.courier (see courierInbound.mjs)
+//   controlOperation  the control-operation-hold profile: steps recorded in it.control (see controlOperation.mjs)
 //   imagePrune    the image-prune-scope profile: evidence recorded in it.imagePrune (see imagePrune.mjs)
 //   cpuWithoutAvx2  the cpu-without-avx2 profile: evidence recorded in it.cpu (see cpuWithoutAvx2.mjs)
 //   faultActive   (on the profile, not the plan) (ctx, it) => boolean | Promise<boolean>: true while the
@@ -47,6 +48,7 @@ import { composeProblem } from './composeSampler.mjs';
 import { releaseDiskFault, startDiskFault } from './diskFault.mjs';
 import { DR_REFUSED_TEXT, enableDrByHand, guardOnSingleServices, guidedSetup } from './disasterRecovery.mjs';
 import { courierInbound } from './courierInbound.mjs';
+import { controlOperationHold } from './controlOperation.mjs';
 import { recordPrune, seedBystanders } from './imagePrune.mjs';
 import { fakeCpuWithoutAvx2, restoreCpu } from './cpuWithoutAvx2.mjs';
 import { logUploadWithVoucher } from './logUpload.mjs';
@@ -824,6 +826,14 @@ export const PROFILES = [
     // Core Hub starts: put back without labels, the heal's recreate, the opt-out setup, the wired kit put back
     plan: () => ({ expect: 'updated', courierInbound: true, extraCoreHubStarts: 4 }),
     after: courierInbound,
+  },
+  {
+    name: 'control-operation-hold',
+    description:
+      'After the update, Gluesync Control is made to hold the install: its marker (.gluesync-control-operation.json, with a heartbeat) is written in the kit folder, the kit is put back without the Courier wiring and the conductor is restarted. While the marker is there the conductor must log that it waits, finish no startup, recreate nothing, leave the compose file and traefik.yml byte for byte, and refuse an action with 409 naming Gluesync Control. Once the marker goes the Courier heal must run and recreate the proxy and Core Hub once each. A marker whose heartbeat is ten minutes old must be ignored. The kit is left wired.',
+    // Core Hub starts: put back without labels, the heal's recreate, the wired kit put back
+    plan: () => ({ expect: 'updated', controlOperation: true, extraCoreHubStarts: 3 }),
+    after: controlOperationHold,
   },
   {
     name: 'image-prune-scope',
