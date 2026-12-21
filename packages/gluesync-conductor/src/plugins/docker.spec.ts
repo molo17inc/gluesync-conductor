@@ -5,6 +5,7 @@ import fastify, { type FastifyPluginAsync } from 'fastify';
 import pino from 'pino';
 
 import loadWithStubs from '../testing/loadWithStubs';
+import { createFastifyHttpsOptions } from '../utils/ssl';
 
 type Subject = Readonly<{ default: FastifyPluginAsync }>;
 
@@ -135,10 +136,12 @@ describe('docker plugin', () => {
         getDocker: () => ({}),
       },
     });
+    // The server's own options, so a pluginTimeout set there counts too
+    const pluginTimeout =
+      createFastifyHttpsOptions().pluginTimeout ??
+      fastify().initialConfig.pluginTimeout ??
+      0;
     // The wait caps each ping by the time left; one ping more is the margin
-    assert.ok(
-      DOCKER_STARTUP_WAIT_MS + DOCKER_PING_TIMEOUT_MS <=
-        (fastify().initialConfig.pluginTimeout ?? 0),
-    );
+    assert.ok(DOCKER_STARTUP_WAIT_MS + DOCKER_PING_TIMEOUT_MS <= pluginTimeout);
   });
 });

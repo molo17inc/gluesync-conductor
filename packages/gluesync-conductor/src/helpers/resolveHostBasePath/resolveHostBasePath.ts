@@ -113,6 +113,43 @@ const resolveHostBasePath = async (
   }
 };
 
+// The outcome once final, and the attempt in flight: every caller shares them,
+// so concurrent operations run one inspect and a final answer is never asked
+// again. Map cells: the state has to change and outlive each call
+const settledOutcome = new Map<'outcome', ResolveOutcome>();
+const attemptInFlight = new Map<'attempt', Promise<ResolveOutcome>>();
+
+/**
+ * What every reader of BASE_PATH awaits before it acts: resolves it once
+ * Docker answers (see resolveHostBasePath), then answers from memory. While
+ * Docker does not answer it answers `docker-unavailable`, and the next call
+ * tries again; callers at the same time share one inspect. It never rejects.
+ */
+export const ensureHostBasePath = (
+  docker: Readonly<Docker>,
+  { logFailure = false }: Readonly<{ logFailure?: boolean }> = {},
+): Promise<ResolveOutcome> => {
+  const known = settledOutcome.get('outcome') ?? attemptInFlight.get('attempt');
+
+  if (known) {
+    return Promise.resolve(known);
+  }
+
+  const attempt = resolveHostBasePath(docker, { logFailure }).then(outcome => {
+    attemptInFlight.delete('attempt');
+
+    if (outcome === 'settled') {
+      settledOutcome.set('outcome', outcome);
+    }
+
+    return outcome;
+  });
+
+  attemptInFlight.set('attempt', attempt);
+
+  return attempt;
+};
+
 const sleepMs = (ms: number): Promise<void> =>
   new Promise(resolve => {
     setTimeout(resolve, ms);
@@ -123,8 +160,8 @@ const sleepMs = (ms: number): Promise<void> =>
  * timeout. When Docker does not answer yet (it can still be starting, and the
  * Docker plugin starts the server without it), it keeps trying in the
  * background for at most STARTUP_RETRY_MAX_WAIT_MS: `settled` resolves when
- * BASE_PATH is final or the bound is reached. It never rejects. Startup work
- * that reads BASE_PATH awaits `settled` first.
+ * BASE_PATH is final or the bound is reached. It never rejects. Past the bound,
+ * each operation that reads BASE_PATH resolves it first (ensureHostBasePath).
  */
 export const resolveHostBasePathAtStartup = async (
   docker: Readonly<Docker>,
@@ -137,7 +174,7 @@ export const resolveHostBasePathAtStartup = async (
 ): Promise<Readonly<{ settled: Promise<void> }>> => {
   const started = now();
 
-  if ((await resolveHostBasePath(docker)) === 'settled') {
+  if ((await ensureHostBasePath(docker, { logFailure: true })) === 'settled') {
     return { settled: Promise.resolve() };
   }
 
@@ -146,16 +183,14 @@ export const resolveHostBasePathAtStartup = async (
 
     if (waited >= maxWaitMs) {
       getLogger().warn(
-        `[base-path] Docker did not answer within ${maxWaitMs} ms; BASE_PATH stays "${process.env.BASE_PATH ?? ''}" until the conductor restarts`,
+        `[base-path] Docker did not answer within ${maxWaitMs} ms; BASE_PATH "${process.env.BASE_PATH ?? ''}" is resolved before the next operation instead`,
       );
       return;
     }
 
     await sleep(Math.min(intervalMs, maxWaitMs - waited));
 
-    if (
-      (await resolveHostBasePath(docker, { logFailure: false })) === 'settled'
-    ) {
+    if ((await ensureHostBasePath(docker)) === 'settled') {
       return;
     }
 
