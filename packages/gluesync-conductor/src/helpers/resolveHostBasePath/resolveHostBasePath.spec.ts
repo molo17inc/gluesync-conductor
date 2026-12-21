@@ -73,6 +73,12 @@ const load = (inspect: InspectStub) => {
 
 const WORKING_DIR = 'com.docker.compose.project.working_dir';
 
+// What dockerode rejects with while the daemon is down
+const refused = () =>
+  Object.assign(new Error('connect ECONNREFUSED /var/run/docker.sock'), {
+    code: 'ECONNREFUSED',
+  });
+
 describe('resolveHostBasePath', () => {
   it('leaves an absolute posix BASE_PATH untouched', async () => {
     process.env.BASE_PATH = '/srv/gluesync';
@@ -248,7 +254,7 @@ describe('resolveHostBasePath', () => {
   it('does not throw when the inspect fails', async () => {
     process.env.BASE_PATH = '.';
     const { run, logs } = load(async () => {
-      throw new Error('daemon down');
+      throw refused();
     });
 
     assert.equal(await run(), 'docker-unavailable');
@@ -260,12 +266,14 @@ describe('resolveHostBasePath', () => {
   it('bounds the inspect so a daemon that never answers cannot hold startup', async () => {
     process.env.BASE_PATH = '.';
     const seen: Array<number | undefined> = [];
-    const { run } = load(async (_docker, options) => {
+    const { atStartup } = load(async (_docker, options) => {
       seen.push(options?.timeoutMs);
       return { Config: { Labels: { [WORKING_DIR]: '/srv/kit' } } };
     });
 
-    assert.equal(await run(), 'settled');
+    await (
+      await atStartup()
+    ).settled;
 
     assert.equal(seen.length, 1);
     assert.ok(seen[0] !== undefined && seen[0] > 0 && seen[0] <= 5000);
@@ -302,7 +310,7 @@ describe('resolveHostBasePathAtStartup', () => {
     const { atStartup, logs } = load(async () => {
       calls.n += 1;
       if (calls.n < 4) {
-        throw new Error('connect ECONNREFUSED');
+        throw refused();
       }
       return {
         Config: {
@@ -328,7 +336,7 @@ describe('resolveHostBasePathAtStartup', () => {
     const calls = { n: 0 };
     const { atStartup, logs } = load(async () => {
       calls.n += 1;
-      throw new Error('connect ECONNREFUSED');
+      throw refused();
     });
 
     const { settled } = await atStartup({
@@ -395,7 +403,7 @@ describe('ensureHostBasePath', () => {
     const { ensure } = load(async () => {
       calls.n += 1;
       if (calls.n === 1) {
-        throw new Error('connect ECONNREFUSED');
+        throw refused();
       }
       return { Config: { Labels: { [WORKING_DIR]: '/srv/kit' } } };
     });
@@ -414,7 +422,7 @@ describe('ensureHostBasePath', () => {
     const state = { ms: 0 };
     const { atStartup, ensure } = load(async () => {
       if (!dockerUp.now) {
-        throw new Error('connect ECONNREFUSED');
+        throw refused();
       }
       return { Config: { Labels: { [WORKING_DIR]: '/srv/kit' } } };
     });
@@ -433,5 +441,50 @@ describe('ensureHostBasePath', () => {
     dockerUp.now = true;
     assert.equal(await ensure(), 'settled');
     assert.equal(process.env.BASE_PATH, '/srv/kit');
+  });
+});
+
+describe('resolveHostBasePath on an answer that is not an outage', () => {
+  it('settles with one warning when Docker refuses the inspect', async () => {
+    process.env.BASE_PATH = '.';
+    const calls = { n: 0 };
+    const { ensure, logs } = load(async () => {
+      calls.n += 1;
+      throw Object.assign(new Error('(HTTP code 403) forbidden'), {
+        statusCode: 403,
+      });
+    });
+
+    assert.equal(await ensure(), 'settled');
+    assert.equal(await ensure(), 'settled');
+
+    assert.equal(calls.n, 1);
+    assert.equal(process.env.BASE_PATH, '.');
+    assert.equal(logs.filter(l => l.startsWith('warn')).length, 1);
+  });
+
+  it('counts a timed-out inspect as Docker not answering', async () => {
+    process.env.BASE_PATH = '.';
+    const { ensure } = load(async () => {
+      throw new DOMException(
+        'The operation was aborted due to timeout',
+        'TimeoutError',
+      );
+    });
+
+    assert.equal(await ensure(), 'docker-unavailable');
+  });
+
+  it('gives a slower daemon more time once the server listens', async () => {
+    process.env.BASE_PATH = '.';
+    const seen: Array<number | undefined> = [];
+    const { ensure } = load(async (_docker, options) => {
+      seen.push(options?.timeoutMs);
+      throw refused();
+    });
+
+    await ensure();
+
+    assert.ok(seen[0] !== undefined && seen[0] > 3000);
   });
 });

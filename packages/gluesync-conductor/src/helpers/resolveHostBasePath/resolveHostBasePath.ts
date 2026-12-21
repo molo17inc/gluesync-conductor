@@ -5,6 +5,7 @@ import { getLogger } from '../../utils/logger';
 import stripTrailingSlashes from '../../utils/stripTrailingSlashes';
 import { isHelperKitDir } from '../autoReboot/windowsHelper';
 import { KIT_DIR_IN_CONTAINER } from '../containerRuntime/composeEnv';
+import isTransientDockerConnError from '../dockerode/isTransientDockerConnError/isTransientDockerConnError';
 import { inspectSelf } from '../orchestrator/getOrchestrator/getOrchestrator';
 import {
   ResolveOutcome,
@@ -14,14 +15,25 @@ import {
 // Compose sets it, on every container, to the project directory on the host
 const WORKING_DIR_LABEL = 'com.docker.compose.project.working_dir';
 
-// One inspect of this container: startup must not wait longer on a daemon
-// that accepts the connection and never answers
-const INSPECT_TIMEOUT_MS = 3000;
+// One inspect of this container before the server listens: startup must not
+// wait longer on a daemon that accepts the connection and never answers
+export const STARTUP_INSPECT_TIMEOUT_MS = 3000;
+
+// Once the server listens, a slow daemon gets more time: an operation that
+// waits for this would otherwise be refused on a host that is only loaded
+const INSPECT_TIMEOUT_MS = 10_000;
 
 // How long, after startup, the resolve is tried again while Docker does not
 // answer: the same bound as the wait for the orchestrator mode
 const STARTUP_RETRY_MAX_WAIT_MS = 60_000;
 const STARTUP_RETRY_INTERVAL_MS = 2000;
+
+// A refused or reset connection, or no answer before the timeout: Docker may
+// answer later. Anything else is Docker's answer
+const isDockerNotAnswering = (error: unknown): boolean =>
+  isTransientDockerConnError(error) ||
+  (error instanceof Error &&
+    (error.name === 'AbortError' || error.name === 'TimeoutError'));
 
 const WINDOWS_KIT_DIR_IN_CONTAINER = String.raw`C:\opt\gluesync-conductor\root-folder`;
 
@@ -63,12 +75,16 @@ const hostPathFromInspect = (
  * container. So does the helper's own mount point (`C:/update_context`), which
  * an older Restart all leaked into the recreated Conductor. Any other absolute
  * BASE_PATH is never touched, and it never throws. It answers
- * `docker-unavailable` when Docker did not answer, so the caller can try again;
- * every other outcome is final.
+ * `docker-unavailable` when Docker did not answer (a connection error or the
+ * timeout), so the caller can try again; any other answer is final, an error
+ * from Docker included, which is logged once.
  */
 const resolveHostBasePath = async (
   docker: Readonly<Docker>,
-  { logFailure = true }: Readonly<{ logFailure?: boolean }> = {},
+  {
+    logFailure = true,
+    timeoutMs = INSPECT_TIMEOUT_MS,
+  }: Readonly<{ logFailure?: boolean; timeoutMs?: number }> = {},
 ): Promise<ResolveOutcome> => {
   const current = process.env.BASE_PATH?.trim() ?? '';
 
@@ -83,9 +99,7 @@ const resolveHostBasePath = async (
   const logger = getLogger();
 
   try {
-    const inspect = await inspectSelf(docker, {
-      timeoutMs: INSPECT_TIMEOUT_MS,
-    });
+    const inspect = await inspectSelf(docker, { timeoutMs });
     const resolved = inspect && hostPathFromInspect(inspect);
 
     if (resolved) {
@@ -102,6 +116,15 @@ const resolveHostBasePath = async (
 
     return 'settled';
   } catch (error) {
+    if (!isDockerNotAnswering(error)) {
+      logger.warn(
+        { error },
+        `[base-path] Docker refused to inspect the conductor container; BASE_PATH stays "${current}": relative binds may not resolve`,
+      );
+
+      return 'settled';
+    }
+
     if (logFailure) {
       logger.warn(
         { error },
@@ -127,7 +150,10 @@ const attemptInFlight = new Map<'attempt', Promise<ResolveOutcome>>();
  */
 export const ensureHostBasePath = (
   docker: Readonly<Docker>,
-  { logFailure = false }: Readonly<{ logFailure?: boolean }> = {},
+  {
+    logFailure = false,
+    timeoutMs = INSPECT_TIMEOUT_MS,
+  }: Readonly<{ logFailure?: boolean; timeoutMs?: number }> = {},
 ): Promise<ResolveOutcome> => {
   const known = settledOutcome.get('outcome') ?? attemptInFlight.get('attempt');
 
@@ -135,15 +161,17 @@ export const ensureHostBasePath = (
     return Promise.resolve(known);
   }
 
-  const attempt = resolveHostBasePath(docker, { logFailure }).then(outcome => {
-    attemptInFlight.delete('attempt');
+  const attempt = resolveHostBasePath(docker, { logFailure, timeoutMs }).then(
+    outcome => {
+      attemptInFlight.delete('attempt');
 
-    if (outcome === 'settled') {
-      settledOutcome.set('outcome', outcome);
-    }
+      if (outcome === 'settled') {
+        settledOutcome.set('outcome', outcome);
+      }
 
-    return outcome;
-  });
+      return outcome;
+    },
+  );
 
   attemptInFlight.set('attempt', attempt);
 
@@ -160,8 +188,9 @@ const sleepMs = (ms: number): Promise<void> =>
  * timeout. When Docker does not answer yet (it can still be starting, and the
  * Docker plugin starts the server without it), it keeps trying in the
  * background for at most STARTUP_RETRY_MAX_WAIT_MS: `settled` resolves when
- * BASE_PATH is final or the bound is reached. It never rejects. Past the bound,
- * each operation that reads BASE_PATH resolves it first (ensureHostBasePath).
+ * BASE_PATH is final or the bound is reached, for a caller that has to know
+ * (the specs; startup does not wait for it). It never rejects. Every reader of
+ * BASE_PATH resolves it again first (ensureHostBasePath), past the bound too.
  */
 export const resolveHostBasePathAtStartup = async (
   docker: Readonly<Docker>,
@@ -174,7 +203,12 @@ export const resolveHostBasePathAtStartup = async (
 ): Promise<Readonly<{ settled: Promise<void> }>> => {
   const started = now();
 
-  if ((await ensureHostBasePath(docker, { logFailure: true })) === 'settled') {
+  if (
+    (await ensureHostBasePath(docker, {
+      logFailure: true,
+      timeoutMs: STARTUP_INSPECT_TIMEOUT_MS,
+    })) === 'settled'
+  ) {
     return { settled: Promise.resolve() };
   }
 
