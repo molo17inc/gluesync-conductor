@@ -77,7 +77,18 @@ import errorHandlerPlugin from './plugins/errorHandlerPlugin';
 import installShutdownHandlers from './helpers/installShutdownHandlers/installShutdownHandlers';
 import { getContainerEngine } from './helpers/containerRuntime/containerEngine';
 import { HELPER_IMAGE_CLI } from './helpers/containerRuntime/helperImages';
-import { resolveHostBasePathAtStartup } from './helpers/resolveHostBasePath/resolveHostBasePath';
+import {
+  ensureHostBasePath,
+  resolveHostBasePathAtStartup,
+} from './helpers/resolveHostBasePath/resolveHostBasePath';
+
+// Requests that change nothing never read BASE_PATH: only the others wait for
+// it to be resolved
+const READ_ONLY_METHODS: ReadonlySet<string> = new Set([
+  'GET',
+  'HEAD',
+  'OPTIONS',
+]);
 
 type FastifyServices = {
   docker: Docker;
@@ -373,7 +384,6 @@ const resumePipelinesAtStartup = (orchestrator: DecidedOrchestrator): void => {
 const runPostListenStartup = async (
   docker: Readonly<Docker>,
   logger: Readonly<ReturnType<typeof getLogger>>,
-  basePathSettled: Promise<void>,
 ): Promise<void> => {
   // Docker or Podman, rootful or rootless: asked once here, so it is in the log
   // of every report
@@ -392,9 +402,12 @@ const runPostListenStartup = async (
   // waits (bounded) until the mode is known instead of guessing
   const orchestrator = await awaitDecidedOrchestrator(docker);
 
-  // Adoption and the heals bind host paths from BASE_PATH: it has to be final
-  // first (bounded, never rejects)
-  await basePathSettled;
+  // Adoption and the heals bind host paths from BASE_PATH: once Docker answers
+  // (a mode is decided) it is resolved first, one bounded inspect at most.
+  // Without a mode neither runs
+  if (orchestrator) {
+    await ensureHostBasePath(docker);
+  }
 
   await prepareForOrchestrator(docker, orchestrator, logger);
   resumePipelinesAtStartup(orchestrator);
@@ -449,10 +462,14 @@ const startServer = async (): Promise<void> => {
   // Before any route, healer or adoption reads BASE_PATH: a kit started by hand
   // has `.`, which the daemon would resolve against this container's own cwd.
   // Docker may not answer yet: it is then tried again in the background, and
-  // the post-listen startup waits for that before it heals or adopts
-  const { settled: basePathSettled } = await resolveHostBasePathAtStartup(
-    server.docker,
-  );
+  // whatever reads it later (the startup heals, every request that changes
+  // something, the watchdog's recovery) resolves it first
+  await resolveHostBasePathAtStartup(server.docker);
+  server.addHook('preHandler', async request => {
+    if (!READ_ONLY_METHODS.has(request.method)) {
+      await ensureHostBasePath(server.docker);
+    }
+  });
 
   // Register Gluesync plugin
   await server.register(gluesyncPlugin);
@@ -501,6 +518,7 @@ const startServer = async (): Promise<void> => {
         updateModeGraceMs: 45_000,
         recoveryFunction: async (serviceName: string) => {
           try {
+            await ensureHostBasePath(server.docker);
             await autoReboot({
               hostProjectDir: getRootPath({ basePath: process.env.BASE_PATH }),
               serviceName,
@@ -578,7 +596,7 @@ const startServer = async (): Promise<void> => {
   );
   logger.info(`Gluesync Conductor server started on port ${port}`);
 
-  await runPostListenStartup(server.docker, logger, basePathSettled);
+  await runPostListenStartup(server.docker, logger);
 };
 
 // Handle unhandled rejections

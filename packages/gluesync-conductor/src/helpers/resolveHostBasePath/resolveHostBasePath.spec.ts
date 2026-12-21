@@ -4,6 +4,10 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import type Docker from 'dockerode';
 
 import loadWithStubs from '../../testing/loadWithStubs';
+import type {
+  ResolveOutcome,
+  StartupRetryOptions,
+} from './resolveHostBasePath.model';
 
 const here = (p: string): string => path.resolve(__dirname, p);
 
@@ -32,15 +36,11 @@ type InspectStub = (
 ) => Promise<Inspect | undefined>;
 
 type ResolveModule = {
-  default: (docker: Docker) => Promise<'settled' | 'docker-unavailable'>;
+  default: (docker: Docker) => Promise<ResolveOutcome>;
+  ensureHostBasePath: (docker: Docker) => Promise<ResolveOutcome>;
   resolveHostBasePathAtStartup: (
     docker: Docker,
-    options?: Readonly<{
-      maxWaitMs?: number;
-      intervalMs?: number;
-      sleep?: (ms: number) => Promise<void>;
-      now?: () => number;
-    }>,
+    options?: StartupRetryOptions,
   ) => Promise<{ settled: Promise<void> }>;
 };
 
@@ -64,9 +64,9 @@ const load = (inspect: InspectStub) => {
 
   return {
     run: () => helper.default({} as Docker),
-    atStartup: (
-      options?: Parameters<ResolveModule['resolveHostBasePathAtStartup']>[1],
-    ) => helper.resolveHostBasePathAtStartup({} as Docker, options),
+    atStartup: (options?: StartupRetryOptions) =>
+      helper.resolveHostBasePathAtStartup({} as Docker, options),
+    ensure: () => helper.ensureHostBasePath({} as Docker),
     logs,
   };
 };
@@ -356,5 +356,82 @@ describe('resolveHostBasePathAtStartup', () => {
     await settled;
 
     assert.equal(calls.n, 1);
+  });
+});
+
+describe('ensureHostBasePath', () => {
+  it('inspects once, then answers from memory', async () => {
+    process.env.BASE_PATH = '.';
+    const calls = { n: 0 };
+    const { ensure } = load(async () => {
+      calls.n += 1;
+      return { Config: { Labels: { [WORKING_DIR]: '/srv/kit' } } };
+    });
+
+    assert.equal(await ensure(), 'settled');
+    assert.equal(await ensure(), 'settled');
+
+    assert.equal(calls.n, 1);
+    assert.equal(process.env.BASE_PATH, '/srv/kit');
+  });
+
+  it('shares one inspect between callers at the same time', async () => {
+    process.env.BASE_PATH = '.';
+    const calls = { n: 0 };
+    const { ensure } = load(async () => {
+      calls.n += 1;
+      return { Config: { Labels: { [WORKING_DIR]: '/srv/kit' } } };
+    });
+
+    const outcomes = await Promise.all([ensure(), ensure(), ensure()]);
+
+    assert.deepEqual(outcomes, ['settled', 'settled', 'settled']);
+    assert.equal(calls.n, 1);
+  });
+
+  it('tries again on the next call while Docker does not answer', async () => {
+    process.env.BASE_PATH = '.';
+    const calls = { n: 0 };
+    const { ensure } = load(async () => {
+      calls.n += 1;
+      if (calls.n === 1) {
+        throw new Error('connect ECONNREFUSED');
+      }
+      return { Config: { Labels: { [WORKING_DIR]: '/srv/kit' } } };
+    });
+
+    assert.equal(await ensure(), 'docker-unavailable');
+    assert.equal(process.env.BASE_PATH, '.');
+    assert.equal(await ensure(), 'settled');
+    assert.equal(process.env.BASE_PATH, '/srv/kit');
+  });
+
+  // Docker came back after the startup retry gave up: the next operation
+  // still gets the host path, not "."
+  it('resolves BASE_PATH after the startup retry gave up', async () => {
+    process.env.BASE_PATH = '.';
+    const dockerUp = { now: false };
+    const state = { ms: 0 };
+    const { atStartup, ensure } = load(async () => {
+      if (!dockerUp.now) {
+        throw new Error('connect ECONNREFUSED');
+      }
+      return { Config: { Labels: { [WORKING_DIR]: '/srv/kit' } } };
+    });
+
+    const { settled } = await atStartup({
+      maxWaitMs: 4000,
+      intervalMs: 2000,
+      now: () => state.ms,
+      sleep: async ms => {
+        state.ms += ms;
+      },
+    });
+    await settled;
+    assert.equal(process.env.BASE_PATH, '.');
+
+    dockerUp.now = true;
+    assert.equal(await ensure(), 'settled');
+    assert.equal(process.env.BASE_PATH, '/srv/kit');
   });
 });
