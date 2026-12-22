@@ -4,7 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { after, describe, it } from 'node:test';
+import { after, afterEach, beforeEach, describe, it } from 'node:test';
 import Docker from 'dockerode';
 
 import loadWithStubs from '../../testing/loadWithStubs';
@@ -21,6 +21,20 @@ const load = (onDebug: () => void = () => undefined): Subject =>
   });
 
 const subject = load();
+
+// docker-modem lets DOCKER_HOST win over the socketPath a test gives it, and
+// CI runners set it
+const savedDockerHost = process.env.DOCKER_HOST;
+
+beforeEach(() => {
+  delete process.env.DOCKER_HOST;
+});
+
+afterEach(() => {
+  if (savedDockerHost !== undefined) {
+    process.env.DOCKER_HOST = savedDockerHost;
+  }
+});
 
 const POLICY = { maxAttempts: 4, firstDelayMs: 1, maxDelayMs: 2 };
 
