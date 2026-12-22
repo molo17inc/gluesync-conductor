@@ -4,7 +4,8 @@
 // `compose up` makes it do, must touch nothing until the marker goes: no heal recreates a service, nothing
 // writes the compose file, and an action asked of it is refused with 409. Once the marker is gone the
 // startup goes on and the heals run. A marker whose heartbeat stopped (a Control that was killed) is
-// ignored.
+// ignored. A marker written with a clock an hour ahead (a VM clock that drifted from the host's) is waited
+// for all the same once the Conductor sees its heartbeat move.
 //
 // The heal that shows it is the Courier one (see courierInbound.mjs): the kit is put back without the
 // courier wiring while the conductor is stopped, so a conductor start that does not wait recreates the
@@ -157,6 +158,35 @@ const stalePhase = async (ctx, it) => {
   }
 };
 
+// Control's clock is an hour ahead of the conductor's: the marker looks stale by the clocks, but it beats,
+// and the conductor must wait for it once it has seen a beat
+const SKEW_MS = 3600000;
+const skewedPhase = async (ctx, it) => {
+  const id = await stopConductor();
+  const ahead = () => new Date(Date.now() + SKEW_MS).toISOString();
+  const startedAt = ahead();
+  writeMarker(startedAt, ahead());
+  const heartbeat = setInterval(() => writeMarker(startedAt, ahead()), HEARTBEAT_MS);
+  try {
+    const { since } = await startConductor(ctx, id);
+    const waiting = await waitFor('startup waits for a Control whose clock is ahead', () => conductorLine(ctx, since, WAITING), { timeoutMs: 120000, intervalMs: 2000 });
+    const finished = await waitFor('startup must not finish', () => conductorLine(ctx, since, STARTUP_DONE), { timeoutMs: 30000, intervalMs: 2000 });
+    clearInterval(heartbeat);
+    const releasedAt = new Date().toISOString();
+    fs.rmSync(markerFile(), { force: true });
+    const startup = await waitFor('startup verdict after the skewed marker went', () => conductorLine(ctx, releasedAt, STARTUP_DONE), { timeoutMs: 180000, intervalMs: 2000 });
+    step(
+      it,
+      'control.skewed-clock-waits',
+      waiting.ok && !finished.ok && startup.ok,
+      `marker written an hour ahead, beating: conductor logged that it waits ${waiting.ok}; startup verdict while the marker was there ${finished.ok}; startup verdict once it went ${startup.ok}`,
+    );
+  } finally {
+    clearInterval(heartbeat);
+    fs.rmSync(markerFile(), { force: true });
+  }
+};
+
 export const controlOperationHold = async (ctx, it) => {
   it.control ||= { steps: [] };
   const { start, unwired } = unwiredKit();
@@ -167,6 +197,7 @@ export const controlOperationHold = async (ctx, it) => {
     await heldPhase(ctx, it, unwired);
     const wired = await releasePhase(ctx, it);
     await stalePhase(ctx, it);
+    await skewedPhase(ctx, it);
     await restoreWired(ctx, it, wired);
   } catch (error) {
     // Whatever happened, the next profiles get a kit with no marker and the wiring they started with

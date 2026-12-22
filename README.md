@@ -478,15 +478,29 @@ On Docker Swarm the file Control and the Conductor write is the kit's stack
 file (`DKR_COMPOSE_FILE`), in the same folder as the marker: everything above
 applies to it.
 
-A marker whose heartbeat is older than `CONTROL_OPERATION_STALE_SECONDS`
+A marker whose heartbeat has stopped for `CONTROL_OPERATION_STALE_SECONDS`
 belongs to a Control that was killed or a host that rebooted: it is logged as
-stale and ignored, and so is one whose heartbeat is that far in the future (a
-clock that was wrong while Control ran). A marker held for longer than
-`CONTROL_OPERATION_MAX_HOLD_SECONDS` since its `startedAt` is ignored too,
-with a warning in the log: a Control that hangs while its heartbeat still runs
-would otherwise hold the install for good. To release a hold earlier, check
-that no `gluesync` command or Control window is still working on this server,
-then remove `.gluesync-control-operation.json` from the install folder.
+stale and ignored. Control writes `heartbeatAt` with the host's clock, which
+the clock of a WSL2 or Docker Desktop VM can drift away from after a sleep, so
+the Conductor judges by its own clock once it has seen the heartbeat move: the
+marker is held while the heartbeat moved forward within the stale age, however
+far apart the two clocks are. Until it has seen a beat, only the clocks can
+tell: a heartbeat older than the stale age, or that far in the future (a clock
+that was wrong while Control ran), is stale. So that a beat has been seen by
+the time something asks, the Conductor looks at the marker every 5 s in the
+background, and at startup it watches a marker that the clocks call stale for
+20 s (longer than the 15 s between two heartbeats) before its startup checks
+go on.
+
+A marker held for longer than `CONTROL_OPERATION_MAX_HOLD_SECONDS` since its
+`startedAt` is ignored too, with a warning in the log: a Control that hangs
+while its heartbeat still runs would otherwise hold the install for good. The
+default is a day, since the data copy of a rollback or restore of a very large
+Core Hub can take hours. A marker caught half written has no `startedAt`, so
+the limit does not apply to that read; it still goes stale once Control stops
+writing. To release a hold earlier, check that no `gluesync` command or
+Control window is still working on this server, then remove
+`.gluesync-control-operation.json` from the install folder.
 
 A marker that is there but cannot be read is judged by its modification time,
 which Control's heartbeat keeps recent. When the install folder itself cannot
@@ -495,16 +509,18 @@ permission denied), whether there is a marker cannot be told: it is taken as
 absent, so the Conductor does not wait, and the log warns once until the
 folder can be read again. Conductor never writes or removes the file.
 
-The loops that wait for Control read the marker without blocking. The entry to
-the container-action lock and the guard before a write of the compose file or
+The loops that wait for Control, the background look and the check whether a
+container action is running (which the proxy error pages heal asks after a
+proxy start) read the marker without blocking. The entry to the
+container-action lock and the guard before a write of the compose file or
 `.env` read it synchronously, so that no action can start between the check
 and the write.
 
 | Variable | Default | Effect |
 |---|---|---|
 | `CONTROL_OPERATION_WAIT` | `true` | `false`: the marker is ignored, as before this change |
-| `CONTROL_OPERATION_STALE_SECONDS` | `120` | how old the heartbeat may be before the marker is ignored; any value that is not a positive number is read as `120` |
-| `CONTROL_OPERATION_MAX_HOLD_SECONDS` | `14400` | how long after its `startedAt` a marker is still waited for, whatever its heartbeat (4 hours: the data copy of a large Core Hub is slow); any value that is not a positive number is read as `14400` |
+| `CONTROL_OPERATION_STALE_SECONDS` | `120` | how long the heartbeat may stand still before the marker is ignored; any value that is not a positive number is read as `120` |
+| `CONTROL_OPERATION_MAX_HOLD_SECONDS` | `86400` | how long after its `startedAt` a marker is still waited for, whatever its heartbeat (a day: the data copy of a very large Core Hub can take hours); any value that is not a positive number is read as `86400` |
 
 ## Docker Labels
 

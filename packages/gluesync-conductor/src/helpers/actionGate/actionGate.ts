@@ -27,7 +27,9 @@ const sameIds = (
 type ActionGateOptions<Body> = Readonly<{
   onThrow?: (error: unknown) => ActionOutcome<Body>;
   // An operation outside this process that holds the stack (Gluesync Control's
-  // update): while it runs the gate is busy with it, as with an action of its own
+  // update): while it runs the gate refuses entry, as with an action of its own.
+  // Read only at entry, which must check and take the gate without yielding;
+  // current() does not read it, so that a status look does not block
   externalHold?: () => RunningAction | undefined;
 }>;
 
@@ -47,7 +49,7 @@ const createActionGate = <Body>(
       const running = state.get('current');
       return running
         ? { action: running.action, ids: running.ids, since: running.since }
-        : externalHold();
+        : undefined;
     },
     enter: (key, perform) => {
       const running = state.get('current');

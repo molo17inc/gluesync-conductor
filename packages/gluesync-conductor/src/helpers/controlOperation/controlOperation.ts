@@ -13,6 +13,7 @@ import {
   ReadControlOperationAsync,
   ReadControlOperationOptions,
   WaitWhileControlOperationOptions,
+  WatchControlOperationOptions,
 } from './controlOperation.model';
 import { ControlOperationRunningError } from './controlOperation.errors';
 import describeOperation, {
@@ -31,17 +32,29 @@ const OPERATION_NAME = /^[a-z][a-z-]{0,31}$/;
 const DEFAULT_STALE_SECONDS = 120;
 
 // A Control that hangs while its heartbeat timer still runs would hold the
-// install for good: a hold is ignored this long after it started. Generous,
-// since the data copy of a rollback or restore of a large Core Hub is slow
-const DEFAULT_MAX_HOLD_SECONDS = 4 * 3600;
+// install for good: a hold is ignored this long after it started. A day, since
+// the data copy of a rollback or restore of a very large Core Hub can take
+// hours, and healing in the middle of it is worse than waiting for a hang.
+// startedAt is Control's clock: a drift of minutes does not matter here
+const DEFAULT_MAX_HOLD_SECONDS = 24 * 3600;
 
 const POLL_MS = 2000;
+
+// How often the background watch looks at the marker
+const WATCH_MS = 5000;
 
 // state: the last state logged; unreadable: whether the marker could not be read at the last look
 const lastSeen = new Map<'state' | 'unreadable', string>([
   ['state', 'none'],
   ['unreadable', 'no'],
 ]);
+
+// Per marker path: the heartbeat seen at the last look, and when the Conductor
+// last saw it move forward, by its own clock (undefined: not seen move yet)
+const beats = new Map<
+  string,
+  Readonly<{ heartbeatAt: number; beatAt?: number }>
+>();
 
 const staleMs = (env: Readonly<NodeJS.ProcessEnv>): number => {
   const seconds = Number(env.CONTROL_OPERATION_STALE_SECONDS?.trim() ?? '');
@@ -77,7 +90,9 @@ const operationOf = (value: unknown): string =>
     : UNNAMED_OPERATION;
 
 // Control writes the file in place: a read can catch it half written, which
-// still says that Control is at work (its modification time says since when)
+// still says that Control is at work (its modification time says since when).
+// Such a read has no startedAt, so the longest hold does not apply to it; it
+// still goes stale like any other once Control stops writing
 const parseMarker = (text: string, modifiedMs: number): Marker => {
   try {
     const raw = JSON.parse(text.replace(/^\uFEFF/, '')) as Readonly<
@@ -184,6 +199,21 @@ const markerOf = (
   return { operation: UNNAMED_OPERATION, heartbeatAt: look.modifiedMs };
 };
 
+// When the Conductor last saw the heartbeat of the marker at `path` move
+// forward, by its own clock. A heartbeat that moves back (Control's clock was
+// set back) is not a beat; the next one forward is
+const lastBeat = (
+  path: string,
+  heartbeatAt: number,
+  now: () => number,
+): number | undefined => {
+  const previous = beats.get(path);
+  const beatAt =
+    previous && heartbeatAt > previous.heartbeatAt ? now() : previous?.beatAt;
+  beats.set(path, { heartbeatAt, beatAt });
+  return beatAt;
+};
+
 const judge = (
   path: string,
   marker: Marker | typeof UNREADABLE | undefined,
@@ -195,6 +225,7 @@ const judge = (
   }
 
   if (!marker) {
+    beats.delete(path);
     // said only after a hold: not at the first look, nor after a marker that could not be read
     const wasHeld = lastSeen.get('state')?.startsWith('held') ?? false;
     logChange('none', () => {
@@ -209,10 +240,20 @@ const judge = (
 
   const heartbeatAge = now() - marker.heartbeatAt;
   const since = new Date(marker.startedAt ?? marker.heartbeatAt).toISOString();
+  const beatAt = lastBeat(path, marker.heartbeatAt, now);
 
-  // A heartbeat far in the future is from a clock that was wrong while Control
-  // ran (and was killed): left as recent, it would hold the install for hours
-  if (Math.abs(heartbeatAge) > staleMs(env)) {
+  // Control writes heartbeatAt with the host's clock, which the clock of a
+  // WSL2 or Docker Desktop VM can drift away from after a sleep: once the
+  // Conductor has seen the heartbeat move, its own clock says whether it still
+  // moves. Until then the two clocks are all it has, and a heartbeat far in the
+  // future is from a clock that was wrong while Control ran (and was killed):
+  // left as recent, it would hold the install for hours
+  const stale =
+    beatAt === undefined
+      ? Math.abs(heartbeatAge) > staleMs(env)
+      : now() - beatAt > staleMs(env);
+
+  if (stale) {
     logChange(`stale ${since}`, () =>
       getLogger().warn(
         {
@@ -220,6 +261,7 @@ const judge = (
           operation: marker.operation,
           since,
           heartbeatAgeMs: heartbeatAge,
+          lastBeatAgeMs: beatAt === undefined ? undefined : now() - beatAt,
         },
         '[control-operation] the Gluesync Control marker is stale (its heartbeat stopped): ignored',
       ),
@@ -351,29 +393,78 @@ const pollPause = (): Promise<void> =>
     setTimeout(resolve, POLL_MS);
   });
 
+/** True while a marker is there whose heartbeat the Conductor has not seen move yet. */
+const anyUnproven = (): boolean =>
+  [...beats.values()].some(seen => seen.beatAt === undefined);
+
 /**
  * Resolves once Gluesync Control holds the install no more (its marker is
  * gone or stale). For startup work that runs outside the action gate.
+ * With `watchForBeatMs`, a marker that is there but that the clocks call stale
+ * is watched that long for a beat first: at startup the Conductor has not seen
+ * it move yet, and a clock that drifted would otherwise let the startup heals
+ * run under a Control that is still at work.
  */
 export const waitWhileControlOperation = async ({
   read = () => readControlOperationAsync(),
   onWait,
   pause = pollPause,
+  watchForBeatMs = 0,
+  unproven = anyUnproven,
+  now = Date.now,
 }: WaitWhileControlOperationOptions = {}): Promise<void> => {
-  const look = async (waited: boolean): Promise<void> => {
-    const running = await read();
+  const until = now() + watchForBeatMs;
 
-    if (!running) {
-      return;
-    }
+  /* eslint-disable functional/no-let, no-await-in-loop, no-restricted-syntax, functional/no-loop-statements -- a wait that can last hours: each look waits for the last, and calling itself instead would chain one promise per look */
+  let running = await read();
+  let said = false;
 
-    if (!waited) {
+  while (running !== undefined || (unproven() && now() < until)) {
+    if (running && !said) {
+      said = true;
       onWait?.(running);
     }
 
     await pause();
-    await look(true);
+    running = await read();
+  }
+  /* eslint-enable functional/no-let, no-await-in-loop, no-restricted-syntax, functional/no-loop-statements */
+};
+
+/**
+ * Looks at the marker every few seconds in the background, so that the
+ * Conductor has seen its heartbeat move before anything asks whether Control
+ * holds the install (a proxy that Control's own `compose up` restarted, a
+ * request): a first look can only compare the clocks. Started once, at startup.
+ */
+export const watchControlOperation = ({
+  read = () => readControlOperationAsync(),
+  everyMs = WATCH_MS,
+}: WatchControlOperationOptions = {}): Readonly<{ stop: () => void }> => {
+  const cell = new Map<'stopped', boolean>([['stopped', false]]);
+
+  const look = (): void => {
+    setTimeout(() => {
+      if (cell.get('stopped')) {
+        return;
+      }
+      Promise.resolve()
+        .then(read)
+        .catch((error: unknown) =>
+          getLogger().warn(
+            { error },
+            '[control-operation] the background look at the Gluesync Control marker failed',
+          ),
+        )
+        .finally(look);
+    }, everyMs).unref();
   };
 
-  await look(false);
+  look();
+
+  return {
+    stop: () => {
+      cell.set('stopped', true);
+    },
+  };
 };

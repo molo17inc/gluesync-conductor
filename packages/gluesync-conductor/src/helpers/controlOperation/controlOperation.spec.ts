@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -12,6 +18,7 @@ import {
   readControlOperation,
   readControlOperationAsync,
   waitWhileControlOperation,
+  watchControlOperation,
 } from './controlOperation';
 import { ControlOperationRunningError } from './controlOperation.errors';
 import { RunningAction } from '../actionGate/actionGate.model';
@@ -34,6 +41,16 @@ const ago = (seconds: number): string =>
 
 const read = (dir: string, env: Readonly<NodeJS.ProcessEnv> = {}) =>
   readControlOperation({ folder: () => dir, now: () => NOW, env });
+
+// A look at the marker in `dir`, `seconds` after NOW by the Conductor's clock
+const lookAt =
+  (dir: string) =>
+  (seconds: number): RunningAction | undefined =>
+    readControlOperation({
+      folder: () => dir,
+      now: () => NOW + seconds * 1000,
+      env: {},
+    });
 
 describe('readControlOperation', () => {
   it('is undefined when Gluesync Control left no marker', () => {
@@ -137,10 +154,10 @@ describe('readControlOperation', () => {
     assert.ok(read(dir));
   });
 
-  it('ignores a marker held for longer than four hours, though its heartbeat is recent (a Control that hangs)', () => {
+  it('ignores a marker held for longer than a day, though its heartbeat is recent (a Control that hangs)', () => {
     const dir = marker({
       operation: 'update',
-      startedAt: ago(4 * 3600 + 1),
+      startedAt: ago(24 * 3600 + 1),
       heartbeatAt: ago(5),
     });
 
@@ -148,8 +165,18 @@ describe('readControlOperation', () => {
     assert.equal(
       read(
         marker({
+          operation: 'restore',
+          startedAt: ago(20 * 3600),
+          heartbeatAt: ago(5),
+        }),
+      )?.action,
+      'gluesync-control-restore',
+    );
+    assert.equal(
+      read(
+        marker({
           operation: 'update',
-          startedAt: ago(4 * 3600 - 60),
+          startedAt: ago(24 * 3600 - 60),
           heartbeatAt: ago(5),
         }),
       )?.action,
@@ -178,6 +205,63 @@ describe('readControlOperation', () => {
     const dir = marker({ operation: 'update', heartbeatAt: ago(-23 * 3600) });
 
     assert.equal(read(dir), undefined);
+  });
+
+  it('holds while it sees the heartbeat move, by its own clock, however far apart the two clocks are', () => {
+    // Control's clock is an hour ahead of the Conductor's (a VM that drifted)
+    const dir = marker({
+      operation: 'update',
+      startedAt: ago(-3600),
+      heartbeatAt: ago(-3600),
+    });
+    const at = lookAt(dir);
+
+    assert.equal(at(0), undefined);
+
+    marker(
+      { operation: 'update', startedAt: ago(-3600), heartbeatAt: ago(-3615) },
+      dir,
+    );
+    assert.equal(at(15)?.action, 'gluesync-control-update');
+    assert.equal(at(15 + 120)?.action, 'gluesync-control-update');
+    assert.equal(at(15 + 121), undefined);
+  });
+
+  it('calls a heartbeat that stopped moving stale after the stale age by its own clock, though the clocks say recent', () => {
+    // Control's clock is 100 s ahead: by the clocks alone its last heartbeat
+    // would look recent for 220 s
+    const dir = marker({ operation: 'rollback', heartbeatAt: ago(-90) });
+    const at = lookAt(dir);
+
+    assert.ok(at(0));
+    marker({ operation: 'rollback', heartbeatAt: ago(-100) }, dir);
+    assert.ok(at(10));
+    assert.ok(at(130));
+    assert.equal(at(131), undefined);
+  });
+
+  it('does not count a heartbeat that moves back as a beat', () => {
+    const dir = marker({ operation: 'update', heartbeatAt: ago(200) });
+    const at = lookAt(dir);
+
+    assert.equal(at(0), undefined);
+    marker({ operation: 'update', heartbeatAt: ago(300) }, dir);
+    assert.equal(at(1), undefined);
+  });
+
+  it('forgets the heartbeat of a marker that is gone: a new one is judged by the clocks first', () => {
+    const dir = marker({ operation: 'update', heartbeatAt: ago(-3600) });
+    const at = lookAt(dir);
+
+    at(0);
+    marker({ operation: 'update', heartbeatAt: ago(-3615) }, dir);
+    assert.ok(at(15));
+
+    rmSync(join(dir, CONTROL_OPERATION_FILE));
+    assert.equal(at(16), undefined);
+
+    marker({ operation: 'restore', heartbeatAt: ago(-3700) }, dir);
+    assert.equal(at(17), undefined);
   });
 });
 
@@ -211,7 +295,7 @@ describe('readControlOperationAsync', () => {
       await readAsync(
         marker({
           operation: 'update',
-          startedAt: ago(5 * 3600),
+          startedAt: ago(25 * 3600),
           heartbeatAt: ago(5),
         }),
       ),
@@ -222,6 +306,23 @@ describe('readControlOperationAsync', () => {
         CONTROL_OPERATION_WAIT: 'false',
       }),
       undefined,
+    );
+  });
+
+  it('shares the beats it sees with readControlOperation: a beat seen in the background holds the next entry of the gate', async () => {
+    const dir = marker({ operation: 'update', heartbeatAt: ago(-3600) });
+    const options = (seconds: number) => ({
+      folder: () => dir,
+      now: () => NOW + seconds * 1000,
+      env: {},
+    });
+
+    assert.equal(await readControlOperationAsync(options(0)), undefined);
+    marker({ operation: 'update', heartbeatAt: ago(-3615) }, dir);
+    assert.ok(await readControlOperationAsync(options(15)));
+    assert.equal(
+      readControlOperation(options(20))?.action,
+      'gluesync-control-update',
     );
   });
 
@@ -396,6 +497,84 @@ describe('waitWhileControlOperation', () => {
     assert.deepEqual(waits, [held]);
   });
 
+  it('watches a marker the clocks call stale for a beat before it lets startup go on, and waits once it beats', async () => {
+    const clock = new Map([['now', NOW]]);
+    const held: RunningAction = {
+      action: 'gluesync-control-restore',
+      ids: [],
+      since: ago(60),
+    };
+    // Stale by the clocks at the first two looks, then seen beating once
+    const answers = [undefined, undefined, held, undefined];
+    const looks = new Map([['count', 0]]);
+    const waits: RunningAction[] = [];
+
+    await waitWhileControlOperation({
+      read: () => {
+        const count = looks.get('count') ?? 0;
+        looks.set('count', count + 1);
+        return answers[count];
+      },
+      onWait: running => waits.push(running),
+      pause: async () => {
+        clock.set('now', (clock.get('now') ?? NOW) + 2000);
+      },
+      watchForBeatMs: 20_000,
+      unproven: () => (looks.get('count') ?? 0) < 3,
+      now: () => clock.get('now') ?? NOW,
+    });
+
+    assert.equal(looks.get('count'), 4);
+    assert.deepEqual(waits, [held]);
+  });
+
+  it('lets startup go on once a marker the clocks call stale has not beaten for the whole watch', async () => {
+    const clock = new Map([['now', NOW]]);
+    const looks = new Map([['count', 0]]);
+
+    await waitWhileControlOperation({
+      read: () => {
+        looks.set('count', (looks.get('count') ?? 0) + 1);
+        return undefined;
+      },
+      pause: async () => {
+        clock.set('now', (clock.get('now') ?? NOW) + 2000);
+      },
+      watchForBeatMs: 20_000,
+      unproven: () => true,
+      now: () => clock.get('now') ?? NOW,
+    });
+
+    // At 0, 2, ..., 20 s
+    assert.equal(looks.get('count'), 11);
+  });
+
+  it('does not watch for a beat when there is no marker', async () => {
+    await waitWhileControlOperation({
+      read: () => undefined,
+      pause: async () => assert.fail('no pause expected'),
+      watchForBeatMs: 20_000,
+      unproven: () => false,
+    });
+  });
+
+  it('waits through many looks without calling itself', async () => {
+    const looks = new Map([['count', 0]]);
+
+    await waitWhileControlOperation({
+      read: () => {
+        const count = (looks.get('count') ?? 0) + 1;
+        looks.set('count', count);
+        return count <= 20_000
+          ? { action: 'gluesync-control-update', ids: [], since: ago(60) }
+          : undefined;
+      },
+      pause: async () => undefined,
+    });
+
+    assert.equal(looks.get('count'), 20_001);
+  });
+
   it('reads the marker without blocking by default', async () => {
     const dir = marker({
       operation: 'update',
@@ -414,5 +593,34 @@ describe('waitWhileControlOperation', () => {
     });
 
     assert.equal(looks.get('count'), 3);
+  });
+});
+
+describe('watchControlOperation', () => {
+  const wait = (ms: number): Promise<void> =>
+    new Promise(done => {
+      setTimeout(done, ms);
+    });
+
+  it('looks at the marker in the background until stopped, and keeps looking after a failed look', async () => {
+    const looks = new Map([['count', 0]]);
+    const watch = watchControlOperation({
+      read: async () => {
+        const count = (looks.get('count') ?? 0) + 1;
+        looks.set('count', count);
+        if (count === 1) {
+          throw new Error('folder not mounted yet');
+        }
+      },
+      everyMs: 5,
+    });
+
+    await wait(80);
+    watch.stop();
+    const seen = looks.get('count') ?? 0;
+    assert.ok(seen >= 3, `only ${seen} looks`);
+
+    await wait(40);
+    assert.ok((looks.get('count') ?? 0) <= seen + 1);
   });
 });

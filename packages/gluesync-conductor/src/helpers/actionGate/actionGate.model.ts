@@ -33,5 +33,6 @@ export type ActionGate<Body> = Readonly<{
     key: ActionKey,
     perform: () => Promise<ActionOutcome<Body>>,
   ) => GateEntry<Body>;
+  /** The gate's own running action: an external hold is not read here. */
   current: () => RunningAction | undefined;
 }>;

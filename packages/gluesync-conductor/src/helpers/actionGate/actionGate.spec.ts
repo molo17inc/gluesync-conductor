@@ -142,7 +142,9 @@ describe('actionGate', () => {
       return { statusCode: 200, body: 'done' };
     };
 
-    assert.deepEqual(gate.current(), control);
+    // current() is the gate's own action: the hold is read only at entry,
+    // where it must be checked and taken without yielding
+    assert.equal(gate.current(), undefined);
     assert.deepEqual(gate.enter(update(['grafana']), perform), {
       kind: 'busy',
       running: control,

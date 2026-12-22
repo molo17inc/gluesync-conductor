@@ -132,6 +132,8 @@ const load = (options: Options = {}) => {
     swarmStackRestarts: [] as Call[],
     pinned: 0,
     order: [] as string[],
+    // How the Gluesync Control marker was read: 'sync' or 'async'
+    markerReads: [] as string[],
     proxyHeals: [] as unknown[],
     chronosScrape: [] as ChronosScrapeCall[],
     maintenanceOptions: [] as unknown[],
@@ -161,7 +163,7 @@ const load = (options: Options = {}) => {
       action: string,
       perform: () => Promise<unknown>,
     ) => Promise<unknown>;
-    isContainerActionRunning: () => boolean;
+    isContainerActionRunning: () => Promise<boolean>;
   }>(here('./doContainersAction'), {
     [helper('dockerode/createActions/createActions')]: {
       default: (...args: unknown[]) => {
@@ -373,7 +375,14 @@ const load = (options: Options = {}) => {
           : { allowed: false, reason: options.drReason },
     },
     [helper('controlOperation/controlOperation')]: {
-      readControlOperation: () => options.controlOperation,
+      readControlOperation: () => {
+        calls.markerReads.push('sync');
+        return options.controlOperation;
+      },
+      readControlOperationAsync: async () => {
+        calls.markerReads.push('async');
+        return options.controlOperation;
+      },
       describeControlOperation,
       isControlOperation,
     },
@@ -639,7 +648,20 @@ describe('doContainersAction action gate', () => {
         'Gluesync Control is running an update on this server (started at 2026-12-21T10:00:00.000Z); try again when it has finished (if Gluesync Control no longer runs, remove .gluesync-control-operation.json from the install folder)',
     });
     assert.equal(calls.get('stop'), 0);
-    assert.equal(loaded.isRunning(), true);
+  });
+
+  it('says that Gluesync Control holds the stack without reading its marker synchronously', async () => {
+    const loaded = load({
+      controlOperation: {
+        action: 'gluesync-control-restore',
+        ids: [],
+        since: '2026-12-21T10:00:00.000Z',
+      },
+    });
+
+    assert.equal(await loaded.isRunning(), true);
+    assert.deepEqual(loaded.calls.markerReads, ['async']);
+    assert.equal(await load().isRunning(), false);
   });
 
   const deferred = () => {
@@ -720,7 +742,7 @@ describe('doContainersAction runAsContainerActionWhenFree', () => {
     );
 
     assert.equal(value, true);
-    assert.equal(loaded.isRunning(), false);
+    assert.equal(await loaded.isRunning(), false);
   });
 
   it('waits for a running action before it runs the work', async () => {
@@ -766,7 +788,7 @@ describe('doContainersAction runAsContainerActionWhenFree', () => {
       }),
       /boom/,
     );
-    assert.equal(loaded.isRunning(), false);
+    assert.equal(await loaded.isRunning(), false);
   });
 });
 

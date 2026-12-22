@@ -78,7 +78,10 @@ import installShutdownHandlers from './helpers/installShutdownHandlers/installSh
 import { getContainerEngine } from './helpers/containerRuntime/containerEngine';
 import { HELPER_IMAGE_CLI } from './helpers/containerRuntime/helperImages';
 import resolveHostBasePath from './helpers/resolveHostBasePath/resolveHostBasePath';
-import { waitWhileControlOperation } from './helpers/controlOperation/controlOperation';
+import {
+  waitWhileControlOperation,
+  watchControlOperation,
+} from './helpers/controlOperation/controlOperation';
 
 type FastifyServices = {
   docker: Docker;
@@ -370,6 +373,9 @@ const resumePipelinesAtStartup = (orchestrator: DecidedOrchestrator): void => {
   watcher.start();
 };
 
+// Longer than the 15 s between two heartbeats of Gluesync Control's marker
+const STARTUP_BEAT_WATCH_MS = 20_000;
+
 // What runs once the server listens: adoption and healing depend on the mode
 const runPostListenStartup = async (
   docker: Readonly<Docker>,
@@ -388,7 +394,14 @@ const runPostListenStartup = async (
   // until Control ends: the steps below that do not go through the action gate
   // (the compose guard, the Swarm self-image reconcile, the Conductor heal and
   // its self-restart) would recreate services or rewrite the file under it
+  // From here on the marker is looked at in the background, so that its
+  // heartbeat has been seen move by the time anything asks
+  watchControlOperation();
+
   await waitWhileControlOperation({
+    // A marker that the clocks call stale may still beat (a clock that
+    // drifted): Control rewrites it every 15 s
+    watchForBeatMs: STARTUP_BEAT_WATCH_MS,
     onWait: running =>
       logger.info(
         { running },

@@ -111,6 +111,23 @@ describe('watchProxyStartEvents', () => {
     watcher.stop();
   });
 
+  it('waits while an asynchronous busy check says so', async () => {
+    const state = { busy: true };
+    const { watcher, streams, heals } = setUp({
+      isBusy: async () => state.busy,
+    });
+    await wait(10);
+
+    streams[0].write(startEvent(Date.now()));
+    await wait(600);
+    assert.deepEqual(heals, []);
+
+    state.busy = false;
+    await wait(400);
+    assert.deepEqual(heals, ['event']);
+    watcher.stop();
+  });
+
   it('watches again when the event stream ends', async () => {
     const { watcher, streams, filters } = setUp();
     await wait(10);

@@ -103,7 +103,10 @@ import {
   PruneOutcome,
 } from '../../../helpers/pruneStackImages/pruneStackImages.model';
 import ownComposeProject from '../../../helpers/ownComposeProject/ownComposeProject';
-import { readControlOperation } from '../../../helpers/controlOperation/controlOperation';
+import {
+  readControlOperation,
+  readControlOperationAsync,
+} from '../../../helpers/controlOperation/controlOperation';
 
 const isWindows = process.env.IS_WINDOWS?.toLowerCase() === 'true' || false;
 const helperImageWindows = process.env.HELPER_IMAGE_BASE || '';
@@ -155,9 +158,14 @@ const gate = createActionGate<DoContainersActionResponse>({
   externalHold: () => readControlOperation(),
 });
 
-/** True while an update, restart or other container action is running, Gluesync Control's included. */
-export const isContainerActionRunning = (): boolean =>
-  gate.current() !== undefined;
+/**
+ * True while an update, restart or other container action is running, Gluesync
+ * Control's included. Reads Control's marker without blocking: only the gate's
+ * entry needs the synchronous read.
+ */
+export const isContainerActionRunning = async (): Promise<boolean> =>
+  gate.current() !== undefined ||
+  (await readControlOperationAsync()) !== undefined;
 
 /**
  * Runs `perform` as a container action of its own: it holds the same lock as an
