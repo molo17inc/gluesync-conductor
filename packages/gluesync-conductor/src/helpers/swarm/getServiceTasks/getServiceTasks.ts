@@ -25,7 +25,7 @@ const nodeNames = async (
 const getServiceTasks: GetServiceTasks = async (
   docker,
   serviceName,
-  { includeStopped = false, resolveNodes = true } = {},
+  { includeStopped = false, resolveNodes = true, abortSignal } = {},
 ) => {
   const [tasks, names] = await Promise.all([
     docker.listTasks({
@@ -33,6 +33,7 @@ const getServiceTasks: GetServiceTasks = async (
         service: [serviceName],
         ...(!includeStopped && { 'desired-state': ['running'] }),
       },
+      ...(abortSignal && { abortSignal }),
     }),
     resolveNodes ? nodeNames(docker) : new Map<string, string>(),
   ]);

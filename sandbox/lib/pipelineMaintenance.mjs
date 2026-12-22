@@ -140,6 +140,32 @@ export const killConductorWhilePaused = async (ctx, it) => {
   it.notes.push(back.ok ? `conductor back after ${Math.round(back.ms / 1000)}s` : 'conductor did not restart');
 };
 
+// pipelines-docker-back-late: what an update interrupted while it held the running pipelines left
+// behind, both in Core Hub and in the conductor's file
+export const seedInterruptedUpdate = async (ctx, it) => {
+  await seedPipelines(ctx, it, { mode: 'docker-late' });
+  await corehub.admin('/__sandbox/pipelines', {
+    pipelines: SEED.map(p => ({
+      configurationCompleted: true,
+      isInMaintenanceMode: false,
+      ...p,
+      ...(RUNNING.includes(p.id) && { running: false, runningBeforeMaintenance: true, isInMaintenanceMode: true }),
+    })),
+  });
+  fs.mkdirSync(path.dirname(pausedFile()), { recursive: true });
+  fs.writeFileSync(pausedFile(), `${JSON.stringify({ pausedAt: new Date().toISOString(), pipelineIds: RUNNING }, null, 2)}\n`);
+  it.notes.push(`${RUNNING.join(', ')} left in maintenance mode, listed in the paused-pipelines file`);
+};
+
+// Docker answers again: the conductor, not restarted since, must resume them by itself
+export const waitResumedOnceDockerIsBack = async (ctx, it) => {
+  const pm = it.pipelines;
+  const { pipelines } = await pipelinesState();
+  pm.heldWhileDockerHung = RUNNING.every(id => pipelines.some(p => p.id === id && p.isInMaintenanceMode));
+  pm.killedAt = new Date().toISOString();
+  await waitResumedAfterRestart(ctx, it);
+};
+
 // The next click waits until the restarted conductor has resumed the pipelines by itself
 export const waitResumedAfterRestart = async (ctx, it) => {
   if (!it.pipelines?.killedAt || it.pipelines.resumedAfterRestart !== undefined) return;
@@ -388,6 +414,11 @@ const restartSteps = pm => {
   ];
 };
 
+const dockerLateSteps = pm => [
+  step('pipelines.docker-late-waited', pm.waitedInBackground === true && pm.heldWhileDockerHung === true, pm.waitedInBackground ? 'startup gave up on Docker and waited for it in the background, the pipelines still paused' : 'the conductor never said it waits for Docker in the background'),
+  step('pipelines.resumed-once-docker-back', pm.resumedAfterRestart === true, pm.resumedAfterRestart ? `resumed after Docker answered again (${pm.killedAt}), with no restart and no click` : 'never resumed after Docker answered again'),
+];
+
 export const pipelineChecks = it => {
   const pm = it.pipelines;
   if (!pm?.events) return [step('pipelines.evidence', false, 'the profile recorded nothing about the pipelines')];
@@ -401,5 +432,6 @@ export const pipelineChecks = it => {
     ...(mode === 'token-expired' ? tokenExpiredSteps(pm) : []),
     ...(mode === 'keepalive' ? keepaliveSteps(pm) : []),
     ...(mode === 'late' ? lateSteps(pm) : []),
+    ...(mode === 'docker-late' ? dockerLateSteps(pm) : []),
   ];
 };

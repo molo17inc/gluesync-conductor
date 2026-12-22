@@ -4,6 +4,7 @@ import fp from 'fastify-plugin';
 import buildDiagnosis from '../diagnosis/buildDiagnosis';
 import { ensureHostBasePath } from '../helpers/resolveHostBasePath/resolveHostBasePath';
 import { getLogger } from '../utils/logger';
+import READ_ONLY_METHODS from './readOnlyMethods';
 
 // The routes whose operations recreate services or bind host paths from
 // BASE_PATH. Reads, log collection and the channel setting need neither
@@ -14,12 +15,6 @@ const BINDS_HOST_PATHS: ReadonlyArray<string> = [
   '/disaster-recovery',
   '/env',
 ];
-
-const READ_ONLY_METHODS: ReadonlySet<string> = new Set([
-  'GET',
-  'HEAD',
-  'OPTIONS',
-]);
 
 export const BASE_PATH_RETRY_AFTER_SECONDS = '30';
 

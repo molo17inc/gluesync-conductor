@@ -25,6 +25,10 @@ In swarm mode `docker.info().Swarm.ControlAvailable` must be true: the Swarm
 API (services, tasks, service logs) only answers on managers. On a worker,
 every route except `/health` answers 503 with diagnosis `SWARM_NOT_MANAGER`.
 
+While Docker does not answer, neither refusal can be decided: a request waits
+for it for 5 s, then goes on. What needs Docker answers 503
+`DOCKER_NOT_READY`; reads that do not need it still work.
+
 ## Stack file
 
 The source of truth is the stack file in the root folder. The kit points
@@ -75,7 +79,8 @@ While the mode is undecided (the Docker daemon did not answer at startup),
 startup retries detection for up to 60 s; if it is still unknown the compose
 only healing is skipped with a warning. `POST /containers` and
 `POST/PUT /services` answer 503 `DOCKER_NOT_READY` until the mode is known, and
-container actions never fall back to compose.
+container actions never fall back to compose. Pipelines an interrupted update
+left in maintenance are resumed once the mode is known, however late that is.
 
 ## Shutdown
 

@@ -62,12 +62,14 @@ import {
   releasePinAfterFirstRound,
   releasePipelineRefusal,
   pinConductorAndChronos,
+  seedInterruptedUpdate,
   seedPipelines,
   waitResumedAfterRestart,
+  waitResumedOnceDockerIsBack,
 } from './pipelineMaintenance.mjs';
 import { backofficeAdmin, kitCompose } from './setup.mjs';
 import { callConductor, containers, corehub, dockerProxy, health, waitConductor } from './stack.mjs';
-import { docker, dockerBin, now, run, sleep, waitFor } from './util.mjs';
+import { docker, dockerBin, inSequence, now, run, sleep, waitFor } from './util.mjs';
 
 const ALL = Object.keys(SERVICES);
 const except = (...keep) => ALL.filter(s => !keep.includes(s));
@@ -136,35 +138,102 @@ const stopProxyAfterRecreate = async (ctx, it) => {
 
 const containerOf = async service => (await containers()).find(c => c.service === service && c.state === 'running');
 
-// docker-down-at-start: the Docker API refuses connections while the conductor starts, for longer
-// than Fastify gives a plugin to load (10 s). The conductor must start anyway and answer /health
-// during the outage, instead of exiting and being restarted by Docker until the API is back.
+// docker-down-at-start, docker-hangs-at-start: the Docker API refuses connections, or accepts them
+// and never answers, while the conductor starts, for longer than Fastify gives a plugin to load
+// (10 s). The conductor must start anyway and answer /health during the outage, instead of exiting
+// and being restarted by Docker until the API is back.
 const DOCKER_DOWN_AT_START_MS = 20000;
-const restartConductorWithoutDocker = async (ctx, it) => {
+// Until the requests below have their answers; released as soon as they do
+const DOCKER_HANGS_AT_START_MS = 90000;
+const HUNG_REQUEST_TIMEOUT_MS = 20000;
+// Longer than the conductor's startup waits for the mode: 10 s for the engine, then 60 s of retries
+const DOCKER_HANGS_PAST_STARTUP_MS = 100000;
+const WAITS_IN_BACKGROUND = 'waiting for it in the background';
+
+// pipelines-docker-back-late: Docker stays silent until the conductor says it went on without it
+const restartConductorPastStartup = async (ctx, it) => {
   const conductor = await containerOf('gluesync-conductor');
-  const down = { restarted: false, healthWhileDownMs: null, notReadyLogged: false, pluginTimedOut: false };
+  if (!conductor) {
+    it.notes.push('no running conductor to restart');
+    return;
+  }
+  const since = new Date().toISOString();
+  try {
+    await dockerProxy({ mode: 'hang', until: Date.now() + DOCKER_HANGS_PAST_STARTUP_MS + 60000 });
+    const restarted = await docker(['restart', '-t', '10', conductor.id]);
+    it.notes.push(`conductor restarted (exit ${restarted.code}) while the Docker API never answers`);
+    const waiting = await waitFor(
+      'conductor waits for Docker in the background',
+      async () => {
+        const r = await docker(['logs', '--since', since, conductor.id]);
+        return `${r.out}${r.err}`.includes(WAITS_IN_BACKGROUND);
+      },
+      { timeoutMs: DOCKER_HANGS_PAST_STARTUP_MS, intervalMs: 1000 },
+    );
+    it.pipelines.waitedInBackground = waiting.ok;
+    it.notes.push(waiting.ok ? `startup went on without Docker after ${Math.round(waiting.ms / 1000)}s` : 'startup never said it went on without Docker');
+  } finally {
+    await dockerProxy({ mode: 'pass' });
+  }
+  await waitResumedOnceDockerIsBack(ctx, it);
+};
+
+// Requests that ask Docker while it hangs: each must get an answer, not be left waiting. `start` of a
+// service that already runs changes nothing, should it ever get through.
+const askWhileDockerHangs = async (ctx, it, until) => {
+  const ask = (method, p, body) =>
+    callConductor(it, `docker-hangs:${method} ${p}`, method, p, { token: ctx.adminToken, body, timeoutMs: HUNG_REQUEST_TIMEOUT_MS });
+  const answers = [];
+  const refused = [['GET', '/containers'], ['POST', '/containers', { action: 'start', ids: ['grafana'] }]];
+  await inSequence(refused, async ([method, p, body]) => {
+    let last = null;
+    // The first ones can be refused because the Core Hub link is not up yet: not what is looked for
+    await waitFor(
+      `${method} ${p} refused while Docker hangs`,
+      async () => {
+        last = await ask(method, p, body);
+        return last.status === 0 || last.json?.diagnosis?.code === 'DOCKER_NOT_READY';
+      },
+      { timeoutMs: Math.max(1000, until - Date.now() - HUNG_REQUEST_TIMEOUT_MS), intervalMs: 1000 },
+    );
+    answers.push({ request: `${method} ${p}`, ok: last?.status === 503 && last.json?.diagnosis?.code === 'DOCKER_NOT_READY', status: last?.status ?? 0, ms: last?.ms, error: last?.error });
+  });
+  // Reads that answer without Docker (the versions of the compose file) or say it is unavailable
+  const reads = await Promise.all([['/update-channels', 200], ['/info', 503], ['/version', 503]].map(async ([p, expected]) => ({ p, expected, r: await ask('GET', p) })));
+  reads.forEach(({ p, expected, r }) => answers.push({ request: `GET ${p}`, ok: r.status === expected, status: r.status, ms: r.ms, error: r.error }));
+  return answers;
+};
+
+const restartConductorWithoutDocker = mode => async (ctx, it) => {
+  const conductor = await containerOf('gluesync-conductor');
+  const outageMs = mode === 'hang' ? DOCKER_HANGS_AT_START_MS : DOCKER_DOWN_AT_START_MS;
+  const down = { mode, restarted: false, healthWhileDownMs: null, notReadyLogged: false, pluginTimedOut: false, answers: [] };
   it.dockerDownAtStart = down;
   if (!conductor) {
     it.notes.push('no running conductor to restart');
     return;
   }
   try {
-    // Refuse first, with a cap in case this run dies, and count the 20 s only once the restart
+    // The fault first, with a cap in case this run dies, and count the outage only once the restart
     // returned: stopping the old conductor can take its whole shutdown timeout, and a window
     // counted from before would leave too little of it for the new process to boot into
-    await dockerProxy({ mode: 'refuse', until: Date.now() + DOCKER_DOWN_AT_START_MS + 60000 });
+    await dockerProxy({ mode, until: Date.now() + outageMs + 60000 });
     const restartedAt = new Date().toISOString();
     const restarted = await docker(['restart', '-t', '10', conductor.id]);
-    const until = Date.now() + DOCKER_DOWN_AT_START_MS;
-    await dockerProxy({ mode: 'refuse', until });
+    const until = Date.now() + outageMs;
+    await dockerProxy({ mode, until });
     down.restarted = restarted.code === 0;
-    it.notes.push(`conductor restarted (exit ${restarted.code}) at ${now()}, the Docker API refusing connections until ${new Date(until).toISOString()}`);
+    it.notes.push(`conductor restarted (exit ${restarted.code}) at ${now()}, Docker API fault "${mode}" until ${new Date(until).toISOString()} at the latest`);
     await ctx.collector.sync();
-    const up = await waitFor('conductor /health while Docker refuses', async () => Date.now() < until && (await health()).status === 200, {
-      timeoutMs: DOCKER_DOWN_AT_START_MS,
+    const up = await waitFor('conductor /health without Docker', async () => Date.now() < until && (await health()).status === 200, {
+      timeoutMs: outageMs,
       intervalMs: 500,
     });
     down.healthWhileDownMs = up.ok ? up.ms : null;
+    if (mode === 'hang' && up.ok) {
+      down.answers = await askWhileDockerHangs(ctx, it, until);
+      await dockerProxy({ mode: 'pass' });
+    }
     // The update replaces this conductor right after: read its own log now. The collector can
     // miss a container that lives this short
     const startup = await docker(['logs', '--since', restartedAt, conductor.id]);
@@ -172,8 +241,8 @@ const restartConductorWithoutDocker = async (ctx, it) => {
     down.notReadyLogged = text.includes('Docker daemon not ready at startup');
     down.pluginTimedOut = text.includes('AVV_ERR_PLUGIN_EXEC_TIMEOUT');
   } finally {
-    await waitFor('Docker refusal over', async () => (await dockerProxy()).json?.effective !== 'refuse', {
-      timeoutMs: DOCKER_DOWN_AT_START_MS + 90000,
+    await waitFor('Docker API fault over', async () => (await dockerProxy()).json?.effective === 'pass', {
+      timeoutMs: outageMs + 90000,
       intervalMs: 500,
     });
   }
@@ -548,7 +617,14 @@ export const PROFILES = [
     description:
       'The conductor is restarted while the Docker API refuses connections for 20s, longer than Fastify gives a plugin to load (10s). It must start anyway and answer /health during the outage, without Docker restarting it; once the API is back the update works.',
     plan: () => ({ expect: 'updated', dockerDownAtStart: true }),
-    before: restartConductorWithoutDocker,
+    before: restartConductorWithoutDocker('refuse'),
+  },
+  {
+    name: 'docker-hangs-at-start',
+    description:
+      'The conductor is restarted while the Docker API accepts connections and never answers. It must start and answer /health, and answer every request (GET and POST /containers with DOCKER_NOT_READY) instead of leaving them waiting; once the API is back the update works.',
+    plan: () => ({ expect: 'updated', dockerDownAtStart: true }),
+    before: restartConductorWithoutDocker('hang'),
   },
   {
     name: 'concurrent-update',
@@ -858,6 +934,17 @@ export const PROFILES = [
     before: (ctx, it) => seedPipelines(ctx, it, { mode: 'restart', chaos: { listDelayMs: 6000 } }),
     during: killConductorWhilePaused,
     beforeRound: waitResumedAfterRestart,
+    after: collectPipelines,
+  },
+  {
+    name: 'pipelines-docker-back-late',
+    description:
+      'An interrupted update left the running pipelines in maintenance mode, and the conductor starts while the Docker API accepts connections and never answers, for longer than startup waits for it. Once Docker answers, the conductor must resume them by itself, with no restart and no click; the next click then updates normally.',
+    plan: () => ({ expect: 'updated', pipelines: true }),
+    before: async (ctx, it) => {
+      await seedInterruptedUpdate(ctx, it);
+      await restartConductorPastStartup(ctx, it);
+    },
     after: collectPipelines,
   },
   {

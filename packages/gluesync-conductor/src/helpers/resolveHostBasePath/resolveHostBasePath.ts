@@ -5,7 +5,7 @@ import { getLogger } from '../../utils/logger';
 import stripTrailingSlashes from '../../utils/stripTrailingSlashes';
 import { isHelperKitDir } from '../autoReboot/windowsHelper';
 import { KIT_DIR_IN_CONTAINER } from '../containerRuntime/composeEnv';
-import isTransientDockerConnError from '../dockerode/isTransientDockerConnError/isTransientDockerConnError';
+import isDockerNotAnswering from '../dockerode/isDockerNotAnswering/isDockerNotAnswering';
 import { inspectSelf } from '../orchestrator/getOrchestrator/getOrchestrator';
 import {
   ResolveOutcome,
@@ -27,13 +27,6 @@ const INSPECT_TIMEOUT_MS = 10_000;
 // answer: the same bound as the wait for the orchestrator mode
 const STARTUP_RETRY_MAX_WAIT_MS = 60_000;
 const STARTUP_RETRY_INTERVAL_MS = 2000;
-
-// A refused or reset connection, or no answer before the timeout: Docker may
-// answer later. Anything else is Docker's answer
-const isDockerNotAnswering = (error: unknown): boolean =>
-  isTransientDockerConnError(error) ||
-  (error instanceof Error &&
-    (error.name === 'AbortError' || error.name === 'TimeoutError'));
 
 const WINDOWS_KIT_DIR_IN_CONTAINER = String.raw`C:\opt\gluesync-conductor\root-folder`;
 

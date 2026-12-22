@@ -62,11 +62,13 @@ describe('info handler', () => {
     });
     const res = await app.inject({ method: 'GET', url: '/info' });
     assert.equal(res.statusCode, 503);
-    assert.deepEqual(res.json(), {
+    const { diagnosis, ...body } = res.json();
+    assert.deepEqual(body, {
       success: false,
       error: 'Docker daemon unavailable',
       details: 'connect ECONNREFUSED /var/run/docker.sock',
     });
+    assert.equal(diagnosis.code, 'DOCKER_NOT_READY');
     await app.close();
   });
 

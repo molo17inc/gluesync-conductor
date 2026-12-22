@@ -15,7 +15,8 @@ const build = async (orchestrator: unknown, refusedOnPodman = false) => {
         __dirname,
         '../helpers/orchestrator/getOrchestrator/getOrchestrator',
       )]: {
-        default: async () => orchestrator,
+        ORCHESTRATOR_WAIT_MS: 5000,
+        detectedOrchestrator: async () => orchestrator,
         isSwarmRefusedOnPodman: async () => refusedOnPodman,
       },
     },
