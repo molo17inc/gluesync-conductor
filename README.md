@@ -443,8 +443,10 @@ Conductor mounts as `root-folder`), refreshes its `heartbeatAt` every 15 s and
 removes it at the end. While that file is there:
 
 - every container action is refused with 409 and `Retry-After`, the details
-  naming the operation (`Gluesync Control is running an update on this server
-  (started at …); try again when it has finished`);
+  naming the operation and how to release it (`Gluesync Control is running an
+  update on this server (started at …); try again when it has finished (if
+  Gluesync Control no longer runs, remove .gluesync-control-operation.json
+  from the install folder)`);
 - the work that waits for the container-action lock (the startup heals, the
   proxy error pages heal after a proxy start, the Chronos scrape heal, the
   resume of paused pipelines) waits for Control too;
@@ -478,14 +480,30 @@ applies to it.
 A marker whose heartbeat is older than `CONTROL_OPERATION_STALE_SECONDS`
 belongs to a Control that was killed or a host that rebooted: it is logged as
 stale and ignored, and so is one whose heartbeat is that far in the future (a
-clock that was wrong while Control ran). A marker that is there but cannot be read is judged by its
-modification time, which Control's heartbeat keeps recent. Conductor never
-writes or removes the file.
+clock that was wrong while Control ran). A marker held for longer than
+`CONTROL_OPERATION_MAX_HOLD_SECONDS` since its `startedAt` is ignored too,
+with a warning in the log: a Control that hangs while its heartbeat still runs
+would otherwise hold the install for good. To release a hold earlier, check
+that no `gluesync` command or Control window is still working on this server,
+then remove `.gluesync-control-operation.json` from the install folder.
+
+A marker that is there but cannot be read is judged by its modification time,
+which Control's heartbeat keeps recent. When the install folder itself cannot
+be looked at (an error other than "not found" on the marker's path, such as a
+permission denied), whether there is a marker cannot be told: it is taken as
+absent, so the Conductor does not wait, and the log warns once until the
+folder can be read again. Conductor never writes or removes the file.
+
+The loops that wait for Control read the marker without blocking. The entry to
+the container-action lock and the guard before a write of the compose file or
+`.env` read it synchronously, so that no action can start between the check
+and the write.
 
 | Variable | Default | Effect |
 |---|---|---|
 | `CONTROL_OPERATION_WAIT` | `true` | `false`: the marker is ignored, as before this change |
 | `CONTROL_OPERATION_STALE_SECONDS` | `120` | how old the heartbeat may be before the marker is ignored; any value that is not a positive number is read as `120` |
+| `CONTROL_OPERATION_MAX_HOLD_SECONDS` | `14400` | how long after its `startedAt` a marker is still waited for, whatever its heartbeat (4 hours: the data copy of a large Core Hub is slow); any value that is not a positive number is read as `14400` |
 
 ## Docker Labels
 

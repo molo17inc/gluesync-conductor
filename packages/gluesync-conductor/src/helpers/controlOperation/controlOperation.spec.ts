@@ -10,6 +10,7 @@ import {
   describeControlOperation,
   isControlOperation,
   readControlOperation,
+  readControlOperationAsync,
   waitWhileControlOperation,
 } from './controlOperation';
 import { ControlOperationRunningError } from './controlOperation.errors';
@@ -136,10 +137,101 @@ describe('readControlOperation', () => {
     assert.ok(read(dir));
   });
 
+  it('ignores a marker held for longer than four hours, though its heartbeat is recent (a Control that hangs)', () => {
+    const dir = marker({
+      operation: 'update',
+      startedAt: ago(4 * 3600 + 1),
+      heartbeatAt: ago(5),
+    });
+
+    assert.equal(read(dir), undefined);
+    assert.equal(
+      read(
+        marker({
+          operation: 'update',
+          startedAt: ago(4 * 3600 - 60),
+          heartbeatAt: ago(5),
+        }),
+      )?.action,
+      'gluesync-control-update',
+    );
+  });
+
+  it('takes the longest hold from CONTROL_OPERATION_MAX_HOLD_SECONDS', () => {
+    const dir = marker({
+      operation: 'restore',
+      startedAt: ago(700),
+      heartbeatAt: ago(5),
+    });
+
+    assert.equal(
+      read(dir, { CONTROL_OPERATION_MAX_HOLD_SECONDS: '600' }),
+      undefined,
+    );
+    assert.equal(
+      read(dir, { CONTROL_OPERATION_MAX_HOLD_SECONDS: 'never' })?.action,
+      'gluesync-control-restore',
+    );
+  });
+
   it('ignores a heartbeat further ahead than the stale age (a clock that was wrong while Control ran)', () => {
     const dir = marker({ operation: 'update', heartbeatAt: ago(-23 * 3600) });
 
     assert.equal(read(dir), undefined);
+  });
+});
+
+describe('readControlOperationAsync', () => {
+  const readAsync = (dir: string, env: Readonly<NodeJS.ProcessEnv> = {}) =>
+    readControlOperationAsync({ folder: () => dir, now: () => NOW, env });
+
+  it('judges the marker as readControlOperation does, without blocking on the file', async () => {
+    assert.equal(await readAsync(folder()), undefined);
+    assert.deepEqual(
+      await readAsync(
+        marker({
+          operation: 'update',
+          startedAt: ago(60),
+          heartbeatAt: ago(10),
+        }),
+      ),
+      { action: 'gluesync-control-update', ids: [], since: ago(60) },
+    );
+    assert.equal(
+      await readAsync(
+        marker({
+          operation: 'update',
+          startedAt: ago(600),
+          heartbeatAt: ago(300),
+        }),
+      ),
+      undefined,
+    );
+    assert.equal(
+      await readAsync(
+        marker({
+          operation: 'update',
+          startedAt: ago(5 * 3600),
+          heartbeatAt: ago(5),
+        }),
+      ),
+      undefined,
+    );
+    assert.equal(
+      await readAsync(marker({ operation: 'update', heartbeatAt: ago(5) }), {
+        CONTROL_OPERATION_WAIT: 'false',
+      }),
+      undefined,
+    );
+  });
+
+  it('judges a marker it can see but not read by its modification time', async () => {
+    const dir = folder();
+    const file = join(dir, CONTROL_OPERATION_FILE);
+    mkdirSync(file);
+    utimesSync(file, new Date(NOW - 5000), new Date(NOW - 5000));
+
+    assert.equal((await readAsync(dir))?.action, 'gluesync-control-operation');
   });
 });
 
@@ -259,7 +351,7 @@ describe('describeControlOperation', () => {
     assert.equal(isControlOperation(running), true);
     assert.equal(
       describeControlOperation(running),
-      'Gluesync Control is running a rollback on this server (started at 2026-12-21T10:00:00.000Z); try again when it has finished',
+      'Gluesync Control is running a rollback on this server (started at 2026-12-21T10:00:00.000Z); try again when it has finished (if Gluesync Control no longer runs, remove .gluesync-control-operation.json from the install folder)',
     );
     assert.equal(
       isControlOperation({ action: 'update', ids: [], since: '' }),
@@ -302,5 +394,25 @@ describe('waitWhileControlOperation', () => {
 
     assert.equal(reads.get('count'), 4);
     assert.deepEqual(waits, [held]);
+  });
+
+  it('reads the marker without blocking by default', async () => {
+    const dir = marker({
+      operation: 'update',
+      heartbeatAt: new Date().toISOString(),
+    });
+    const looks = new Map<string, number>([['count', 0]]);
+
+    await waitWhileControlOperation({
+      read: async () => {
+        looks.set('count', (looks.get('count') ?? 0) + 1);
+        return (looks.get('count') ?? 0) <= 2
+          ? readControlOperationAsync({ folder: () => dir })
+          : undefined;
+      },
+      pause: async () => undefined,
+    });
+
+    assert.equal(looks.get('count'), 3);
   });
 });

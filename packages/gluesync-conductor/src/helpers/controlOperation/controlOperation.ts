@@ -1,11 +1,16 @@
 import { readFileSync, statSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { RunningAction } from '../actionGate/actionGate.model';
-import { getKitFolderSync } from '../composeFile/composeBackup/composeBackup';
+import {
+  getKitFolder,
+  getKitFolderSync,
+} from '../composeFile/composeBackup/composeBackup';
 import { getLogger } from '../../utils/logger';
 import {
   ReadControlOperation,
+  ReadControlOperationAsync,
   ReadControlOperationOptions,
   WaitWhileControlOperationOptions,
 } from './controlOperation.model';
@@ -13,16 +18,9 @@ import { ControlOperationRunningError } from './controlOperation.errors';
 import describeOperation, {
   controlOperationRunning,
 } from './controlOperation.text';
+import CONTROL_OPERATION_FILE from './controlOperation.constants';
 
-// Gluesync Control (the `gluesync` command and the Windows Control window)
-// updates, restores and rolls back the stack on its own: it stops Core Hub,
-// rewrites the compose file and runs `compose up`. Its lock is on the host
-// (/var/lib/gluesync, C:\ProgramData\MOLO17\Gluesync), which this container
-// does not mount, so while it works it also writes this marker in the install
-// folder, refreshes its heartbeat and removes it at the end. Recreating a
-// service or rewriting the compose file meanwhile made its updates fail with
-// "No such container" and lost its compose writes.
-export const CONTROL_OPERATION_FILE = '.gluesync-control-operation.json';
+export { CONTROL_OPERATION_FILE };
 
 const ACTION_PREFIX = 'gluesync-control-';
 const UNNAMED_OPERATION = 'operation';
@@ -31,6 +29,11 @@ const OPERATION_NAME = /^[a-z][a-z-]{0,31}$/;
 // Control refreshes the heartbeat every 15 s: a marker not refreshed for this
 // long belongs to a Control that was killed or a host that rebooted
 const DEFAULT_STALE_SECONDS = 120;
+
+// A Control that hangs while its heartbeat timer still runs would hold the
+// install for good: a hold is ignored this long after it started. Generous,
+// since the data copy of a rollback or restore of a large Core Hub is slow
+const DEFAULT_MAX_HOLD_SECONDS = 4 * 3600;
 
 const POLL_MS = 2000;
 
@@ -45,6 +48,13 @@ const staleMs = (env: Readonly<NodeJS.ProcessEnv>): number => {
   return Number.isFinite(seconds) && seconds > 0
     ? seconds * 1000
     : DEFAULT_STALE_SECONDS * 1000;
+};
+
+const maxHoldMs = (env: Readonly<NodeJS.ProcessEnv>): number => {
+  const seconds = Number(env.CONTROL_OPERATION_MAX_HOLD_SECONDS?.trim() ?? '');
+  return Number.isFinite(seconds) && seconds > 0
+    ? seconds * 1000
+    : DEFAULT_MAX_HOLD_SECONDS * 1000;
 };
 
 const isOff = (env: Readonly<NodeJS.ProcessEnv>): boolean =>
@@ -112,54 +122,74 @@ const readable = <T>(value: T): T => {
   return value;
 };
 
-// undefined: no marker; UNREADABLE: whether there is one cannot be told
-const readMarker = (path: string): Marker | typeof UNREADABLE | undefined => {
+// What a look at the marker found, synchronously or not
+type Look =
+  | Readonly<{ kind: 'no-stat'; error: unknown }>
+  | Readonly<{ kind: 'no-read'; modifiedMs: number; error: unknown }>
+  | Readonly<{ kind: 'read'; modifiedMs: number; text: string }>;
+
+const lookSync = (path: string): Look => {
   const modifiedMs = (() => {
     try {
       return statSync(path).mtimeMs;
     } catch (error) {
-      if (isMissing(error)) {
-        return readable(undefined);
-      }
-      warnUnreadable(path, error, 'ignored');
-      return UNREADABLE;
+      return { error };
     }
   })();
-
-  if (modifiedMs === undefined || modifiedMs === UNREADABLE) {
-    return modifiedMs;
+  if (typeof modifiedMs !== 'number') {
+    return { kind: 'no-stat', error: modifiedMs.error };
   }
-
   try {
-    return readable(parseMarker(readFileSync(path, 'utf8'), modifiedMs));
+    return { kind: 'read', modifiedMs, text: readFileSync(path, 'utf8') };
   } catch (error) {
-    if (isMissing(error)) {
-      return readable(undefined);
-    }
-    // It is there: Control rewrites it at every heartbeat, so its modification time says whether it is held
-    warnUnreadable(path, error, 'judged by its modification time');
-    return { operation: UNNAMED_OPERATION, heartbeatAt: modifiedMs };
+    return { kind: 'no-read', modifiedMs, error };
   }
 };
 
-/**
- * What Gluesync Control is doing to this install, as a running action of the
- * container-action gate (`gluesync-control-<operation>`), or undefined when it
- * does nothing, its marker is stale, or CONTROL_OPERATION_WAIT=false.
- * Synchronous: it is read on every entry to the gate.
- */
-export const readControlOperation: ReadControlOperation = ({
-  folder = getKitFolderSync,
-  now = Date.now,
-  env = process.env,
-} = {}) => {
-  if (isOff(env)) {
-    return undefined;
+const lookAsync = async (path: string): Promise<Look> => {
+  const modifiedMs = await stat(path).then(
+    found => found.mtimeMs,
+    (error: unknown) => ({ error }),
+  );
+  if (typeof modifiedMs !== 'number') {
+    return { kind: 'no-stat', error: modifiedMs.error };
   }
+  return readFile(path, 'utf8').then(
+    (text): Look => ({ kind: 'read', modifiedMs, text }),
+    (error: unknown): Look => ({ kind: 'no-read', modifiedMs, error }),
+  );
+};
 
-  const path = join(folder(), CONTROL_OPERATION_FILE);
-  const marker = readMarker(path);
+// undefined: no marker; UNREADABLE: whether there is one cannot be told (the
+// folder cannot be looked at), so it is ignored, with a warning
+const markerOf = (
+  path: string,
+  look: Look,
+): Marker | typeof UNREADABLE | undefined => {
+  if (look.kind === 'no-stat') {
+    if (isMissing(look.error)) {
+      return readable(undefined);
+    }
+    warnUnreadable(path, look.error, 'ignored');
+    return UNREADABLE;
+  }
+  if (look.kind === 'read') {
+    return readable(parseMarker(look.text, look.modifiedMs));
+  }
+  if (isMissing(look.error)) {
+    return readable(undefined);
+  }
+  // It is there: Control rewrites it at every heartbeat, so its modification time says whether it is held
+  warnUnreadable(path, look.error, 'judged by its modification time');
+  return { operation: UNNAMED_OPERATION, heartbeatAt: look.modifiedMs };
+};
 
+const judge = (
+  path: string,
+  marker: Marker | typeof UNREADABLE | undefined,
+  now: () => number,
+  env: Readonly<NodeJS.ProcessEnv>,
+): RunningAction | undefined => {
   if (marker === UNREADABLE) {
     return undefined;
   }
@@ -197,6 +227,19 @@ export const readControlOperation: ReadControlOperation = ({
     return undefined;
   }
 
+  if (
+    marker.startedAt !== undefined &&
+    now() - marker.startedAt > maxHoldMs(env)
+  ) {
+    logChange(`too long ${since}`, () =>
+      getLogger().warn(
+        { path, operation: marker.operation, since },
+        '[control-operation] Gluesync Control has held this install for longer than CONTROL_OPERATION_MAX_HOLD_SECONDS: its marker is ignored, and services are recreated again',
+      ),
+    );
+    return undefined;
+  }
+
   logChange(`held ${since}`, () =>
     getLogger().info(
       { operation: marker.operation, since },
@@ -205,6 +248,44 @@ export const readControlOperation: ReadControlOperation = ({
   );
 
   return { action: `${ACTION_PREFIX}${marker.operation}`, ids: [], since };
+};
+
+/**
+ * What Gluesync Control is doing to this install, as a running action of the
+ * container-action gate (`gluesync-control-<operation>`), or undefined when it
+ * does nothing, its marker is stale or held for too long, or
+ * CONTROL_OPERATION_WAIT=false.
+ * Synchronous, for the two checks that must not yield before they act: the
+ * gate's entry (checked and taken in one go, so that no action starts in
+ * between) and the guard right before a write of the compose file or .env.
+ * Everything that only waits uses readControlOperationAsync.
+ */
+export const readControlOperation: ReadControlOperation = ({
+  folder = getKitFolderSync,
+  now = Date.now,
+  env = process.env,
+} = {}) => {
+  if (isOff(env)) {
+    return undefined;
+  }
+  const path = join(folder(), CONTROL_OPERATION_FILE);
+  return judge(path, markerOf(path, lookSync(path)), now, env);
+};
+
+/** readControlOperation without blocking on the file: for the loops that wait for Control. */
+export const readControlOperationAsync: ReadControlOperationAsync = async ({
+  folder,
+  now = Date.now,
+  env = process.env,
+} = {}) => {
+  if (isOff(env)) {
+    return undefined;
+  }
+  const path = join(
+    folder ? folder() : await getKitFolder(),
+    CONTROL_OPERATION_FILE,
+  );
+  return judge(path, markerOf(path, await lookAsync(path)), now, env);
 };
 
 /**
@@ -271,12 +352,12 @@ const pollPause = (): Promise<void> =>
  * gone or stale). For startup work that runs outside the action gate.
  */
 export const waitWhileControlOperation = async ({
-  read = () => readControlOperation(),
+  read = () => readControlOperationAsync(),
   onWait,
   pause = pollPause,
 }: WaitWhileControlOperationOptions = {}): Promise<void> => {
   const look = async (waited: boolean): Promise<void> => {
-    const running = read();
+    const running = await read();
 
     if (!running) {
       return;

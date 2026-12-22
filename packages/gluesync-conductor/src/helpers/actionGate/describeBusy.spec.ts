@@ -14,7 +14,7 @@ describe('describeBusy', () => {
         ids: [],
         since: SINCE,
       }),
-      `Gluesync Control is running an update on this server (started at ${SINCE}); try again when it has finished`,
+      `Gluesync Control is running an update on this server (started at ${SINCE}); try again when it has finished (if Gluesync Control no longer runs, remove .gluesync-control-operation.json from the install folder)`,
     );
   });
 

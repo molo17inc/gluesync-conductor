@@ -735,7 +735,7 @@
     ],
     "fallback": {
       "title": "Gluesync Control is changing this installation",
-      "summary": "Gluesync Control is running an update on this server (started at 2026-12-21T10:00:00.000Z); try again when it has finished. Nothing was changed.",
+      "summary": "Gluesync Control is running an update on this server (started at 2026-12-21T10:00:00.000Z); try again when it has finished (if Gluesync Control no longer runs, remove .gluesync-control-operation.json from the install folder). Nothing was changed.",
       "steps": [
         "Wait a few minutes and try again."
       ]

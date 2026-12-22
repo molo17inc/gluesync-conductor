@@ -12,8 +12,12 @@ export type ReadControlOperation = (
   options?: ReadControlOperationOptions,
 ) => RunningAction | undefined;
 
+export type ReadControlOperationAsync = (
+  options?: ReadControlOperationOptions,
+) => Promise<RunningAction | undefined>;
+
 export type WaitWhileControlOperationOptions = Readonly<{
-  read?: () => RunningAction | undefined;
+  read?: () => RunningAction | undefined | Promise<RunningAction | undefined>;
   // Said once, the first time the marker is found
   onWait?: (running: RunningAction) => void;
   // Pause between two looks at the marker

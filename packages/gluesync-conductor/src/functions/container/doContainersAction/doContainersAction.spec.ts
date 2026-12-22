@@ -636,7 +636,7 @@ describe('doContainersAction action gate', () => {
       success: false,
       error: 'Another container action is in progress',
       details:
-        'Gluesync Control is running an update on this server (started at 2026-12-21T10:00:00.000Z); try again when it has finished',
+        'Gluesync Control is running an update on this server (started at 2026-12-21T10:00:00.000Z); try again when it has finished (if Gluesync Control no longer runs, remove .gluesync-control-operation.json from the install folder)',
     });
     assert.equal(calls.get('stop'), 0);
     assert.equal(loaded.isRunning(), true);
