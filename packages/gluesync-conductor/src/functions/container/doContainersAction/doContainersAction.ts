@@ -27,7 +27,6 @@ import {
   fullRestartRunningSince,
 } from '../../../helpers/restartAllServices/fullRestartInProgress';
 import reconcileRunningImages from '../../../helpers/composeFile/reconcileRunningImages/reconcileRunningImages';
-import { STARTUP_HEAL_ACTION } from '../../../helpers/startupHeals/runStartupHeals';
 import pinRunningImages from '../../../helpers/pinRunningImages/pinRunningImages';
 import { PinnedImage } from '../../../helpers/pinRunningImages/pinRunningImages.model';
 import migrationWithUpdate from './migrationWithUpdate/migrationWithUpdate';
@@ -55,10 +54,8 @@ import buildLocalErrorReply from '../../../diagnosis/buildLocalErrorReply';
 import buildOutboundErrorReply from '../../../diagnosis/buildOutboundErrorReply';
 import createActionGate from '../../../helpers/actionGate/actionGate';
 import enterWhenFree from '../../../helpers/actionGate/enterWhenFree';
-import {
-  ActionOutcome,
-  RunningAction,
-} from '../../../helpers/actionGate/actionGate.model';
+import describeBusy from '../../../helpers/actionGate/describeBusy';
+import { ActionOutcome } from '../../../helpers/actionGate/actionGate.model';
 import { RawComposeFile } from '../../../models/composeFile.model';
 import {
   ReleaseChannelChoice,
@@ -106,11 +103,7 @@ import {
   PruneOutcome,
 } from '../../../helpers/pruneStackImages/pruneStackImages.model';
 import ownComposeProject from '../../../helpers/ownComposeProject/ownComposeProject';
-import {
-  describeControlOperation,
-  isControlOperation,
-  readControlOperation,
-} from '../../../helpers/controlOperation/controlOperation';
+import { readControlOperation } from '../../../helpers/controlOperation/controlOperation';
 
 const isWindows = process.env.IS_WINDOWS?.toLowerCase() === 'true' || false;
 const helperImageWindows = process.env.HELPER_IMAGE_BASE || '';
@@ -1329,15 +1322,6 @@ const perform = async (req: Readonly<Request>): Promise<Outcome> => {
   }
 };
 
-const busyDetails = (running: RunningAction): string => {
-  if (running.action === STARTUP_HEAL_ACTION) {
-    return `Conductor is finishing its startup checks (started at ${running.since}); try again shortly`;
-  }
-  return isControlOperation(running)
-    ? describeControlOperation(running)
-    : `"${running.action}" started at ${running.since}; try again when it has finished`;
-};
-
 const handler: DoContainersActionHandler = async (req, reply) => {
   const entry = gate.enter(
     { action: req.body.action, ids: req.body.ids || [] },
@@ -1355,7 +1339,7 @@ const handler: DoContainersActionHandler = async (req, reply) => {
     reply.send({
       success: false,
       error: 'Another container action is in progress',
-      details: busyDetails(running),
+      details: describeBusy(running),
     });
     return;
   }

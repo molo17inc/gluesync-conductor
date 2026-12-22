@@ -54,12 +54,17 @@ const findMountedFolder = async (): Promise<string | undefined> =>
  * the compose file. Files that belong next to the compose file (and survive the recreation
  * of the Conductor) are kept here.
  */
-export const getKitFolder = async (): Promise<string> => {
+const kitFolderOf = (isRootFolder: (path: string) => boolean): string => {
   const [rootFolder] = mountedFolders();
 
-  return (await isDirectory(rootFolder))
-    ? rootFolder
-    : dirname(composeFilePath());
+  return isRootFolder(rootFolder) ? rootFolder : dirname(composeFilePath());
+};
+
+export const getKitFolder = async (): Promise<string> => {
+  const [rootFolder] = mountedFolders();
+  const rootIsFolder = await isDirectory(rootFolder);
+
+  return kitFolderOf(() => rootIsFolder);
 };
 
 const isDirectorySync = (path: string): boolean => {
@@ -71,11 +76,7 @@ const isDirectorySync = (path: string): boolean => {
 };
 
 /** getKitFolder without awaiting: for a check made on every entry to the action gate. */
-export const getKitFolderSync = (): string => {
-  const [rootFolder] = mountedFolders();
-
-  return isDirectorySync(rootFolder) ? rootFolder : dirname(composeFilePath());
-};
+export const getKitFolderSync = (): string => kitFolderOf(isDirectorySync);
 
 /**
  * Where the last-good copy lives. In the root-folder mount it is on the host

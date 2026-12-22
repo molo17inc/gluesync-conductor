@@ -12,6 +12,7 @@ import {
 } from '../../../testing/composeSandbox';
 import loadWithStubs from '../../../testing/loadWithStubs';
 import { ComposeFileCorruptError } from './composeFile.errors';
+import { ControlOperationRunningError } from '../../controlOperation/controlOperation.errors';
 import type { EnsureValidCompose } from './ensureValidCompose.model';
 
 const here = (p: string): string => path.resolve(__dirname, p);
@@ -140,8 +141,10 @@ describe('ensureValidCompose while Gluesync Control holds the install', () => {
     await assert.rejects(
       ensureValidCompose(sandbox.compose),
       (error: unknown) => {
-        assert.ok(error instanceof ComposeFileCorruptError);
-        assert.match(error.problem, /Gluesync Control is running an update/);
+        // a reply that says wait and retry, not that the file is corrupt
+        assert.ok(error instanceof ControlOperationRunningError);
+        assert.equal(error.operation, 'update');
+        assert.match(error.message, /Gluesync Control is running an update/);
         return true;
       },
     );

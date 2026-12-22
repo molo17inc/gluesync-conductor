@@ -13,6 +13,7 @@ import {
   ReadEnvFile,
   WriteEnvFile,
 } from './envFile.model';
+import { assertNoControlOperation } from '../controlOperation/controlOperation';
 
 const CONDUCTOR_SERVICE = process.env.CONDUCTOR_NAME || 'gluesync-conductor';
 const LEGACY_UPDATE_KEY = 'GS_LEGACY_TLS';
@@ -101,6 +102,8 @@ const readEnvFile: ReadEnvFile = async () => {
 };
 
 const writeEnvFile: WriteEnvFile = async lines => {
+  // Gluesync Control puts .env back too when it rolls back
+  assertNoControlOperation('.env');
   const content = lines.join('\n');
   const normalized = content.endsWith('\n') ? content : `${content}\n`;
 

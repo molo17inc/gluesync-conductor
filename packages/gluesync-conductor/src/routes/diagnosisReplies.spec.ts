@@ -6,6 +6,7 @@ import fastify, { type FastifyPluginAsync } from 'fastify';
 import buildLocalErrorReply from '../diagnosis/buildLocalErrorReply';
 import { ComposeFileCorruptError } from '../helpers/composeFile/ensureValidCompose/composeFile.errors';
 import { DiskFullError } from '../helpers/file/safeWriteFile/safeWriteFile.errors';
+import { ControlOperationRunningError } from '../helpers/controlOperation/controlOperation.errors';
 import loadWithStubs from '../testing/loadWithStubs';
 
 type Subject = Readonly<{ default: FastifyPluginAsync }>;
@@ -61,6 +62,11 @@ const call = async (
 
 const full = new DiskFullError('/srv/docker-compose.yml', 100, 5);
 const corrupt = new ComposeFileCorruptError('/srv/docker-compose.yml', 'x');
+const held = new ControlOperationRunningError(
+  'docker-compose.yml',
+  'update',
+  '2026-12-21T10:00:00.000Z',
+);
 
 const cases = [
   {
@@ -144,6 +150,14 @@ describe('error replies keep their diagnosis through the response schemas', () =
 
       assert.equal(res.statusCode, 500);
       assert.equal(res.json().diagnosis.code, 'COMPOSE_FILE_CORRUPT');
+    });
+
+    it(`${name}: 503 with CONTROL_OPERATION_RUNNING`, async () => {
+      const res = await call(file, handlers, request, held);
+
+      assert.equal(res.statusCode, 503);
+      assert.equal(res.json().diagnosis.code, 'CONTROL_OPERATION_RUNNING');
+      assert.match(res.json().details, /Gluesync Control/);
     });
   });
 });

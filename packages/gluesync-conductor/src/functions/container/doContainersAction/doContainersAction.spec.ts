@@ -66,9 +66,9 @@ type Options = {
   availableBytes?: number;
   // Compose unless told otherwise; `null` is "Docker not answering"
   orchestrator?: unknown;
-  // What the Chronos scrape heal returns, one per call
   // What the Gluesync Control marker in the install folder says is running
   controlOperation?: { action: string; ids: string[]; since: string };
+  // What the Chronos scrape heal returns, one per call
   chronosScrape?: Array<{
     action: string;
     reason: string;

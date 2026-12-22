@@ -6,8 +6,11 @@ import { getKitFolderSync } from '../composeFile/composeBackup/composeBackup';
 import { getLogger } from '../../utils/logger';
 import {
   ReadControlOperation,
+  ReadControlOperationOptions,
   WaitWhileControlOperationOptions,
 } from './controlOperation.model';
+import { ControlOperationRunningError } from './controlOperation.errors';
+import describeOperation from './controlOperation.text';
 
 // Gluesync Control (the `gluesync` command and the Windows Control window)
 // updates, restores and rolls back the stack on its own: it stops Core Hub,
@@ -29,7 +32,11 @@ const DEFAULT_STALE_SECONDS = 120;
 
 const POLL_MS = 2000;
 
-const lastSeen = new Map<'state', string>([['state', 'none']]);
+// state: the last state logged; unreadable: whether the marker could not be read at the last look
+const lastSeen = new Map<'state' | 'unreadable', string>([
+  ['state', 'none'],
+  ['unreadable', 'no'],
+]);
 
 const staleMs = (env: Readonly<NodeJS.ProcessEnv>): number => {
   const seconds = Number(env.CONTROL_OPERATION_STALE_SECONDS?.trim() ?? '');
@@ -74,26 +81,62 @@ const parseMarker = (text: string, modifiedMs: number): Marker => {
   }
 };
 
-const readMarker = (path: string): Marker | undefined => {
-  try {
-    const modifiedMs = statSync(path).mtimeMs;
-    return parseMarker(readFileSync(path, 'utf8'), modifiedMs);
-  } catch (error) {
-    if ((error as { code?: unknown } | null)?.code !== 'ENOENT') {
-      getLogger().warn(
-        { path, error },
-        '[control-operation] the Gluesync Control marker cannot be read: ignored',
-      );
-    }
-    return undefined;
-  }
-};
-
 // One line when the state changes, not one per look at the gate
 const logChange = (state: string, log: () => void): void => {
   if (lastSeen.get('state') !== state) {
     lastSeen.set('state', state);
     log();
+  }
+};
+
+const isMissing = (error: unknown): boolean =>
+  (error as { code?: unknown } | null)?.code === 'ENOENT';
+
+const UNREADABLE = 'unreadable';
+
+// Once until the marker can be read again, not at every look at the gate
+const warnUnreadable = (path: string, error: unknown, judged: string): void => {
+  if (lastSeen.get('unreadable') !== 'yes') {
+    lastSeen.set('unreadable', 'yes');
+    getLogger().warn(
+      { path, error },
+      `[control-operation] the Gluesync Control marker cannot be read: ${judged}`,
+    );
+  }
+};
+
+const readable = <T>(value: T): T => {
+  lastSeen.set('unreadable', 'no');
+  return value;
+};
+
+// undefined: no marker; UNREADABLE: whether there is one cannot be told
+const readMarker = (path: string): Marker | typeof UNREADABLE | undefined => {
+  const modifiedMs = (() => {
+    try {
+      return statSync(path).mtimeMs;
+    } catch (error) {
+      if (isMissing(error)) {
+        return readable(undefined);
+      }
+      warnUnreadable(path, error, 'ignored');
+      return UNREADABLE;
+    }
+  })();
+
+  if (modifiedMs === undefined || modifiedMs === UNREADABLE) {
+    return modifiedMs;
+  }
+
+  try {
+    return readable(parseMarker(readFileSync(path, 'utf8'), modifiedMs));
+  } catch (error) {
+    if (isMissing(error)) {
+      return readable(undefined);
+    }
+    // It is there: Control rewrites it at every heartbeat, so its modification time says whether it is held
+    warnUnreadable(path, error, 'judged by its modification time');
+    return { operation: UNNAMED_OPERATION, heartbeatAt: modifiedMs };
   }
 };
 
@@ -115,12 +158,20 @@ export const readControlOperation: ReadControlOperation = ({
   const path = join(folder(), CONTROL_OPERATION_FILE);
   const marker = readMarker(path);
 
+  if (marker === UNREADABLE) {
+    return undefined;
+  }
+
   if (!marker) {
-    logChange('none', () =>
-      getLogger().info(
-        '[control-operation] Gluesync Control has finished: services are recreated again',
-      ),
-    );
+    // said only after a hold: not at the first look, nor after a marker that could not be read
+    const wasHeld = lastSeen.get('state')?.startsWith('held') ?? false;
+    logChange('none', () => {
+      if (wasHeld) {
+        getLogger().info(
+          '[control-operation] Gluesync Control has finished: services are recreated again',
+        );
+      }
+    });
     return undefined;
   }
 
@@ -152,18 +203,32 @@ export const readControlOperation: ReadControlOperation = ({
   return { action: `${ACTION_PREFIX}${marker.operation}`, ids: [], since };
 };
 
+/**
+ * Throws ControlOperationRunningError while Gluesync Control holds the
+ * install: for every write of a file Control writes too (the compose file,
+ * .env), whether or not the caller went through the action gate.
+ */
+export const assertNoControlOperation = (
+  file: string,
+  options?: ReadControlOperationOptions,
+): void => {
+  const running = readControlOperation(options);
+  if (running) {
+    throw new ControlOperationRunningError(
+      file,
+      running.action.slice(ACTION_PREFIX.length),
+      running.since,
+    );
+  }
+};
+
 /** True when the running action is Gluesync Control's, not one of the Conductor's. */
 export const isControlOperation = (running: RunningAction): boolean =>
   running.action.startsWith(ACTION_PREFIX);
 
-const article = (operation: string): string =>
-  /^[aeiou]/.test(operation) ? 'an' : 'a';
-
 /** For a refusal: what Gluesync Control runs and since when. */
-export const describeControlOperation = (running: RunningAction): string => {
-  const operation = running.action.slice(ACTION_PREFIX.length);
-  return `Gluesync Control is running ${article(operation)} ${operation} on this server (started at ${running.since}); try again when it has finished`;
-};
+export const describeControlOperation = (running: RunningAction): string =>
+  describeOperation(running.action.slice(ACTION_PREFIX.length), running.since);
 
 const pollPause = (): Promise<void> =>
   new Promise(resolve => {

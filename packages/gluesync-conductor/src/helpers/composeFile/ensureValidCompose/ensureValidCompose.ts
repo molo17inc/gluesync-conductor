@@ -8,10 +8,7 @@ import {
 import inspectCompose from '../inspectCompose/inspectCompose';
 import { ComposeFileCorruptError } from './composeFile.errors';
 import { EnsureValidCompose } from './ensureValidCompose.model';
-import {
-  describeControlOperation,
-  readControlOperation,
-} from '../../controlOperation/controlOperation';
+import { assertNoControlOperation } from '../../controlOperation/controlOperation';
 
 const readIfExists = async (path: string): Promise<string | undefined> => {
   try {
@@ -29,14 +26,9 @@ const restoreFromLastGood = async (
   problem: string,
 ): Promise<Record<string, any>> => {
   // Control writes the file in place: what looks broken may be its write half
-  // done, and the last-good copy would put the old images back over its own
-  const control = readControlOperation();
-  if (control) {
-    throw new ComposeFileCorruptError(
-      path,
-      `${problem}; not restored: ${describeControlOperation(control)}`,
-    );
-  }
+  // done, and the last-good copy would put the old images back over its own.
+  // The caller is told to wait and retry, not that the file is corrupt.
+  assertNoControlOperation('docker-compose.yml');
   const lastGood = await readLastGood();
   const restored = lastGood === null ? null : inspectCompose(lastGood).value;
   if (lastGood === null || !restored || !isMainComposeFile(path)) {

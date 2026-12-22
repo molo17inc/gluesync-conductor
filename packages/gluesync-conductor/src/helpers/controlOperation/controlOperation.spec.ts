@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
   CONTROL_OPERATION_FILE,
+  assertNoControlOperation,
   describeControlOperation,
   isControlOperation,
   readControlOperation,
   waitWhileControlOperation,
 } from './controlOperation';
+import { ControlOperationRunningError } from './controlOperation.errors';
 import { RunningAction } from '../actionGate/actionGate.model';
+import loadWithStubs from '../../testing/loadWithStubs';
 
 const NOW = Date.parse('2026-12-21T10:00:00.000Z');
 
@@ -131,6 +134,111 @@ describe('readControlOperation', () => {
     const dir = marker({ operation: 'update', heartbeatAt: ago(-30) });
 
     assert.ok(read(dir));
+  });
+});
+
+describe('readControlOperation with a marker it cannot read', () => {
+  // A fresh copy of the module (its log state is per module) with a logger that records
+  const load = () => {
+    const lines: Array<Readonly<{ level: string; message: string }>> = [];
+    const record =
+      (level: string) =>
+      (...args: ReadonlyArray<unknown>): void => {
+        lines.push({ level, message: String(args[args.length - 1]) });
+      };
+    const subject = loadWithStubs<{
+      readControlOperation: typeof readControlOperation;
+    }>(resolve(__dirname, './controlOperation'), {
+      [resolve(__dirname, '../../utils/logger')]: {
+        getLogger: () => ({ info: record('info'), warn: record('warn') }),
+      },
+    });
+    return { subject, lines };
+  };
+
+  it('judges a marker it can see but not read by its modification time, and warns once', () => {
+    const { subject, lines } = load();
+    const dir = folder();
+    const file = join(dir, CONTROL_OPERATION_FILE);
+    mkdirSync(file);
+    utimesSync(file, new Date(NOW - 5000), new Date(NOW - 5000));
+    const look = () =>
+      subject.readControlOperation({
+        folder: () => dir,
+        now: () => NOW,
+        env: {},
+      });
+
+    assert.equal(look()?.action, 'gluesync-control-operation');
+    assert.equal(look()?.action, 'gluesync-control-operation');
+    assert.equal(
+      lines.filter(line => line.message.includes('cannot be read')).length,
+      1,
+    );
+
+    utimesSync(file, new Date(NOW - 600_000), new Date(NOW - 600_000));
+    assert.equal(look(), undefined);
+  });
+
+  it('does not say that Control has finished when it cannot look for the marker, and warns once', () => {
+    const { subject, lines } = load();
+    const notAFolder = join(folder(), 'a-file');
+    writeFileSync(notAFolder, '');
+    const look = () =>
+      subject.readControlOperation({
+        folder: () => notAFolder,
+        now: () => NOW,
+        env: {},
+      });
+
+    assert.equal(look(), undefined);
+    assert.equal(look(), undefined);
+    assert.equal(look(), undefined);
+    assert.deepEqual(
+      lines.map(line => line.level),
+      ['warn'],
+      JSON.stringify(lines),
+    );
+    assert.match(lines[0]?.message ?? '', /cannot be read/);
+  });
+});
+
+describe('assertNoControlOperation', () => {
+  it('throws ControlOperationRunningError naming the operation while Control holds the install', () => {
+    const dir = marker({
+      operation: 'restore',
+      startedAt: ago(30),
+      heartbeatAt: ago(5),
+    });
+
+    assert.throws(
+      () =>
+        assertNoControlOperation('docker-compose.yml', {
+          folder: () => dir,
+          now: () => NOW,
+          env: {},
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof ControlOperationRunningError);
+        assert.equal(error.operation, 'restore');
+        assert.equal(error.since, ago(30));
+        assert.match(
+          error.message,
+          /docker-compose\.yml was not written: Gluesync Control is running a restore/,
+        );
+        return true;
+      },
+    );
+  });
+
+  it('lets the write go on when nothing is held', () => {
+    assert.doesNotThrow(() =>
+      assertNoControlOperation('docker-compose.yml', {
+        folder,
+        now: () => NOW,
+        env: {},
+      }),
+    );
   });
 });
 

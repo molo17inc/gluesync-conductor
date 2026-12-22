@@ -451,12 +451,24 @@ removes it at the end. While that file is there:
 - a Conductor that starts meanwhile, as Control's own `compose up` makes it
   do, waits before its startup checks (the compose guard, the Swarm
   self-image reconcile, the Conductor heal and its self-restart);
+- the compose file and `.env` are not written, whatever asks for it (a
+  container action already running, the legacy-update switch, the release
+  channels, a service change): the request fails with 503 and the
+  `CONTROL_OPERATION_RUNNING` diagnosis, to retry once Control has finished;
 - a compose file that looks broken is not restored from its last-good copy:
   Control may be in the middle of writing it.
 
+The marker only stops what starts, or writes, after Control wrote it: a
+container action that was already running goes on until its next write of
+the compose file, which fails as above. Control's own documentation says the
+same from its side: do not start an update from the UI and from Control at
+once.
+
 A marker whose heartbeat is older than `CONTROL_OPERATION_STALE_SECONDS`
 belongs to a Control that was killed or a host that rebooted: it is logged as
-stale and ignored. Conductor never writes or removes the file.
+stale and ignored. A marker that is there but cannot be read is judged by its
+modification time, which Control's heartbeat keeps recent. Conductor never
+writes or removes the file.
 
 | Variable | Default | Effect |
 |---|---|---|
