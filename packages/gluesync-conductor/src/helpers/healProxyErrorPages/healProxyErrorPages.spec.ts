@@ -473,7 +473,7 @@ describe('healProxyErrorPages', () => {
     assert.ok(recorder.logs.some(l => l.startsWith('error')));
   });
 
-  it('leaves the compose file to Gluesync Control when it took the install during the failed recreate, and recreates nothing again', async () => {
+  it('leaves the compose file to Gluesync Control when it took the install during the failed recreate, keeps the traefik.yml it wrote, and recreates nothing again', async () => {
     setUp(CAPABLE);
     const controls = `${readFileSync(sandbox.compose, 'utf8')}# written by Gluesync Control\n`;
     recorder.failFirstRecreate = true;
@@ -483,8 +483,15 @@ describe('healProxyErrorPages', () => {
       const outcome = await subject.default({ reason: 'startup' });
 
       assert.equal(outcome.action, 'skip');
-      // traefik.yml is the heal's own file: back as before, to match the compose file Control starts from
-      assert.equal(readFileSync(traefik, 'utf8'), KIT_TRAEFIK);
+      assert.ok(
+        outcome.action === 'skip' &&
+          !/files restored/.test(outcome.reason) &&
+          /Gluesync Control/.test(outcome.reason),
+        JSON.stringify(outcome),
+      );
+      // the pair stays as the heal wrote it: a traefik.yml put back under a compose file that still
+      // carries the heal's labels would answer 404 on every route
+      assert.notEqual(readFileSync(traefik, 'utf8'), KIT_TRAEFIK);
       assert.equal(readFileSync(sandbox.compose, 'utf8'), controls);
       assert.equal(recorder.recreateAttempts, 1);
       assert.ok(

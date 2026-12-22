@@ -21,6 +21,7 @@ import {
   courierKitComposeText,
 } from '../../testing/courierInboundFixtures';
 import loadWithStubs from '../../testing/loadWithStubs';
+import { CONTROL_OPERATION_FILE } from '../controlOperation/controlOperation';
 import realSafeWriteFile from '../file/safeWriteFile/safeWriteFile';
 import type { HealCourierInbound } from './healCourierInbound.model';
 
@@ -37,6 +38,8 @@ type Recorder = {
   failRecreate: boolean;
   /** The Core Hub recreate fails (every attempt). */
   failCoreHubRecreate: boolean;
+  /** At the failed proxy recreate, Gluesync Control holds the install and has written this compose file */
+  controlCompose?: string;
   failComposeWrite: boolean;
   recreateAttempts: number;
   /** Labels of the running container of each service; none: not running. */
@@ -93,6 +96,17 @@ const proxyHeals = (recorder: Recorder): unknown =>
           (recorder.failRecreate && id === 'reverse-proxy') ||
           (recorder.failCoreHubRecreate && id === 'gluesync-core-hub')
         ) {
+          const compose = process.env.DKR_COMPOSE_FILE;
+          if (recorder.controlCompose !== undefined && compose) {
+            writeFileSync(
+              path.join(path.dirname(compose), CONTROL_OPERATION_FILE),
+              JSON.stringify({
+                operation: 'update',
+                heartbeatAt: new Date().toISOString(),
+              }),
+            );
+            writeFileSync(compose, recorder.controlCompose);
+          }
           throw new Error('compose exploded');
         }
         recorder.commands.push([command, id, file, ...extra]);
@@ -816,6 +830,31 @@ describe('healCourierInbound', () => {
       assert.ok(
         !recorder.logs.some(l => l.includes('recreating gluesync-core-hub')),
       );
+    });
+
+    it('is not recreated, and the heal stops, when Gluesync Control took the install during the failed proxy recreate', async () => {
+      setUp();
+      recorder.containers[CORE_HUB] = OLD_CONTAINER;
+      recorder.failRecreate = true;
+      recorder.controlCompose = `${readFileSync(sandbox.compose, 'utf8')}# written by Gluesync Control\n`;
+
+      try {
+        const outcome = await subject.default({ reason: 'startup' });
+
+        assert.equal(outcome.action, 'skip');
+        assert.match(outcome.reason ?? '', /Gluesync Control/);
+        assert.equal(outcome.coreHub, undefined);
+        // the failed proxy recreate only: nothing again, Core Hub untouched
+        assert.equal(recorder.recreateAttempts, 1);
+        // the pair stays as the heal wrote it
+        assert.equal(readFileSync(traefik, 'utf8'), COURIER_TRAEFIK);
+        assert.equal(
+          readFileSync(sandbox.compose, 'utf8'),
+          recorder.controlCompose,
+        );
+      } finally {
+        rmSync(path.join(sandbox.dir, CONTROL_OPERATION_FILE), { force: true });
+      }
     });
 
     it('is not recreated when the compose file cannot be written', async () => {

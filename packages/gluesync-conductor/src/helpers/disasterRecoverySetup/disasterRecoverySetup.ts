@@ -259,7 +259,9 @@ const backupFiles = async (envFile: string): Promise<Backup> => {
 // The compose file byte for byte from the backup (writeComposeFile merges into the parsed
 // document and may still reformat), the env file as it was or not there; the last-good copy follows
 const restoreFiles = async (envFile: string, backup: Backup): Promise<void> => {
-  // The env file first: it is the Conductor's own, the compose file is Control's while it holds the install
+  // Before anything is put back: the compose file is Control's while it holds the install, and the env
+  // file put back alone would not match a compose file that may still carry the change (Chronos waits in silence)
+  assertNoControlOperation(basename(composeFilePath()));
   if (backup.hadEnvFile) {
     await safeWriteFile(envFile, await readFile(backup.envFile));
     await privately(envFile);
@@ -267,7 +269,6 @@ const restoreFiles = async (envFile: string, backup: Backup): Promise<void> => {
     await rm(envFile, { force: true });
   }
 
-  assertNoControlOperation(basename(composeFilePath()));
   await safeWriteFile(composeFilePath(), await readFile(backup.compose));
   await refreshLastGoodFrom(composeFilePath());
 };

@@ -19,6 +19,7 @@ import {
   findProxyServiceName,
   resolveTraefikConfPath,
 } from '../healTraefikConf/healTraefikConf';
+import { LEFT_TO_CONTROL_OUTCOME } from '../controlOperation/controlOperation';
 import { getDecidedOrchestrator } from '../orchestrator/getOrchestrator/getOrchestrator';
 import { runCmd } from '../dockerode/createActions/createActions';
 import { requestConductorRestart } from '../conductorRestartAfterUpdate/conductorRestartAfterUpdate';
@@ -276,7 +277,7 @@ const run: HealCourierInbound = async ({ reason: trigger }) => {
       compose.services?.[proxy],
     );
 
-  const { backupDir, restored } = await commitProxyFiles({
+  const { backupDir, restored, leftToControl } = await commitProxyFiles({
     log: LOG,
     action: plan.action,
     reason: plan.reason,
@@ -287,6 +288,10 @@ const run: HealCourierInbound = async ({ reason: trigger }) => {
     next,
     recreate,
   });
+
+  if (leftToControl) {
+    return skipped(LEFT_TO_CONTROL_OUTCOME);
+  }
 
   if (restored) {
     return skipped('recreate failed, files restored');

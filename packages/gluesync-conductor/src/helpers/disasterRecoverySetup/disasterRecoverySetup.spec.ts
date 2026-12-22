@@ -549,7 +549,7 @@ describe('disasterRecoverySetup', () => {
       assert.equal((await inspect()).state.enabled, false);
     });
 
-    it('leaves the compose file to Gluesync Control when it took the install during the failed recreate: the env file is put back, nothing is recreated again, the error kept', async () => {
+    it('leaves the compose file to Gluesync Control when it took the install during the failed recreate: the env file is kept with it, nothing is recreated again, the error kept', async () => {
       const prepared = await prepareEnable();
       const controls = `${KIT}# written by Gluesync Control\n`;
       recorder.failRecreates = [2];
@@ -558,7 +558,8 @@ describe('disasterRecoverySetup', () => {
       await assert.rejects(prepared.recreate(), /compose exploded/);
 
       assert.equal(readCompose(), controls);
-      assert.ok(!existsSync(envPath()));
+      // an env file removed under a compose file that may still carry the wiring leaves Chronos waiting in silence
+      assert.ok(existsSync(envPath()));
       assert.deepEqual(recreated(), ['gluesync-chronos']);
       assert.ok(
         recorder.logs.some(l => l.includes('Gluesync Control is running')),

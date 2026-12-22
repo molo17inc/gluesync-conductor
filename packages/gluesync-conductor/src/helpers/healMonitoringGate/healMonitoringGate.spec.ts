@@ -182,6 +182,12 @@ describe('healMonitoringGate', () => {
     const outcome = await load(r)({ reason: 'startup' });
 
     assert.equal(outcome.action, 'skip');
+    assert.ok(
+      outcome.action === 'skip' &&
+        !/compose file restored/.test(outcome.reason) &&
+        /Gluesync Control/.test(outcome.reason),
+      JSON.stringify(outcome),
+    );
     assert.equal(readFileSync(composePath(r), 'utf8'), controls);
     assert.deepEqual(r.recreated, ['prometheus', 'grafana']);
     assert.ok(

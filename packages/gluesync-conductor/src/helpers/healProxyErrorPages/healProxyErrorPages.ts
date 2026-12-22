@@ -8,6 +8,7 @@ import { getDocker } from '../../utils/docker/getDocker';
 import { getLogger } from '../../utils/logger';
 import {
   assertNoControlOperation,
+  LEFT_TO_CONTROL_OUTCOME,
   leftToControl,
   restoreUnlessControlHolds,
 } from '../controlOperation/controlOperation';
@@ -141,13 +142,22 @@ const restoreFiles = async (
   after: ProxyHealFiles,
   backupDir: string,
 ): Promise<void> => {
+  const composeChanged = !isDeepStrictEqual(
+    after.composeJson,
+    before.composeJson,
+  );
+
+  // Before anything is put back: the compose file is Control's while it holds the install, and
+  // traefik.yml put back alone would not match a compose file that still carries the heal's labels
+  if (composeChanged) {
+    assertNoControlOperation(basename(composeFilePath()));
+  }
+
   if (after.traefikYamlText !== before.traefikYamlText) {
     await writeTraefik(traefikPath, before.traefikYamlText);
   }
 
-  if (!isDeepStrictEqual(after.composeJson, before.composeJson)) {
-    // traefik.yml above is the heal's own file; the compose file is Control's while it holds the install
-    assertNoControlOperation(basename(composeFilePath()));
+  if (composeChanged) {
     await safeWriteFile(
       composeFilePath(),
       await readFile(join(backupDir, 'docker-compose.yml')),
@@ -167,7 +177,7 @@ const rollBack = async (
   after: ProxyHealFiles,
   backupDir: string,
   error: unknown,
-): Promise<void> => {
+): Promise<'restored' | 'left-to-control'> => {
   const logger = getLogger();
 
   logger.error({ error }, `${log} recreating ${proxy} failed`);
@@ -176,7 +186,7 @@ const rollBack = async (
   );
   if (held) {
     logger.error({ backupDir, proxy }, `${log} ${leftToControl(held)}`);
-    return;
+    return 'left-to-control';
   }
   logger.error(
     { backupDir, proxy },
@@ -191,6 +201,7 @@ const rollBack = async (
       `${log} recreating ${proxy} with the restored files failed too; the files are as before the heal, a plain restart is safe`,
     );
   }
+  return 'restored';
 };
 
 /** Labels of the running container of a compose service; undefined when there is none or it cannot be read. */
@@ -281,6 +292,8 @@ export type CommitProxyFilesResult = Readonly<{
   backupDir: string;
   /** The recreate failed: the files were put back as they were (see rollBack). */
   restored: boolean;
+  /** The recreate failed while Gluesync Control held the install: nothing was put back (see rollBack). */
+  leftToControl: boolean;
 }>;
 
 /**
@@ -311,19 +324,31 @@ export const commitProxyFiles = async ({
 
   if (!recreate) {
     logger.info({ action }, `${log} ${action} done, files written`);
-    return { backupDir, restored: false };
+    return { backupDir, restored: false, leftToControl: false };
   }
 
   try {
     await recreateProxy(proxy);
   } catch (error) {
-    await rollBack(log, proxy, traefikPath, before, next, backupDir, error);
-    return { backupDir, restored: true };
+    const rolledBack = await rollBack(
+      log,
+      proxy,
+      traefikPath,
+      before,
+      next,
+      backupDir,
+      error,
+    );
+    return {
+      backupDir,
+      restored: rolledBack === 'restored',
+      leftToControl: rolledBack === 'left-to-control',
+    };
   }
 
   logger.info({ action, proxy }, `${log} ${action} done, ${proxy} recreated`);
 
-  return { backupDir, restored: false };
+  return { backupDir, restored: false, leftToControl: false };
 };
 
 const applyAndRecreate = async ({
@@ -341,7 +366,7 @@ const applyAndRecreate = async ({
   before: ProxyHealFiles;
   next: ProxyHealFiles;
 }>): Promise<HealProxyErrorPagesOutcome> => {
-  const { backupDir, restored } = await commitProxyFiles({
+  const { backupDir, restored, leftToControl } = await commitProxyFiles({
     log: LOG,
     action: plan.action,
     reason: plan.reason,
@@ -352,6 +377,10 @@ const applyAndRecreate = async ({
     next,
     recreate: true,
   });
+
+  if (leftToControl) {
+    return skipped(LEFT_TO_CONTROL_OUTCOME);
+  }
 
   return restored
     ? skipped('recreate failed, files restored')
