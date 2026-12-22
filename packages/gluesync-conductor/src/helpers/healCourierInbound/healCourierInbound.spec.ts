@@ -896,6 +896,35 @@ describe('healCourierInbound', () => {
       assert.equal(recorder.recreateAttempts, 2);
     });
 
+    it('does not try Core Hub again when Gluesync Control took the install during its failed recreate', async () => {
+      setUp(COURIER_TRAEFIK, [...COREHUB, ...COURIER_LABEL_LIST], WIRED_PORTS);
+      recorder.containers[CORE_HUB] = OLD_CONTAINER;
+      recorder.failCoreHubRecreate = true;
+      const controls = `${sandbox.read(sandbox.compose)}# written by Gluesync Control\n`;
+      recorder.controlCompose = controls;
+
+      try {
+        const outcome = await subject.default({ reason: 'startup' });
+
+        assert.equal(outcome.coreHub, 'failed');
+        // a second recreate would cut Core Hub again under Control's own up
+        assert.equal(recorder.recreateAttempts, 1);
+        assert.equal(sandbox.read(sandbox.compose), controls);
+        assert.ok(
+          recorder.logs.some(l =>
+            l.includes(
+              'recreating gluesync-core-hub failed while Gluesync Control works on this install',
+            ),
+          ),
+          recorder.logs.join('\n'),
+        );
+      } finally {
+        rmSync(path.join(sandbox.dir, CONTROL_OPERATION_FILE), {
+          force: true,
+        });
+      }
+    });
+
     it('recovers when only the first recreate attempt fails', async () => {
       setUp(COURIER_TRAEFIK, [...COREHUB, ...COURIER_LABEL_LIST], WIRED_PORTS);
       recorder.containers[CORE_HUB] = OLD_CONTAINER;

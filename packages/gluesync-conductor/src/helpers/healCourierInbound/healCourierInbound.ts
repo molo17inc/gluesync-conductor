@@ -19,7 +19,11 @@ import {
   findProxyServiceName,
   resolveTraefikConfPath,
 } from '../healTraefikConf/healTraefikConf';
-import { LEFT_TO_CONTROL_OUTCOME } from '../controlOperation/controlOperation';
+import {
+  LEFT_TO_CONTROL_OUTCOME,
+  describeControlOperation,
+  readControlOperationAsync,
+} from '../controlOperation/controlOperation';
 import { getDecidedOrchestrator } from '../orchestrator/getOrchestrator/getOrchestrator';
 import { runCmd } from '../dockerode/createActions/createActions';
 import { requestConductorRestart } from '../conductorRestartAfterUpdate/conductorRestartAfterUpdate';
@@ -115,14 +119,25 @@ const recreateCoreHub = async (
     }
   };
 
-  const done =
-    (await attempt(`recreating ${coreHub} failed`)) ||
-    (await attempt(
-      `recreating ${coreHub} failed again; start it with docker compose up -d ${coreHub}`,
-    ));
+  if (!(await attempt(`recreating ${coreHub} failed`))) {
+    // Not once more while Gluesync Control works on the install: a second recreate would cut Core
+    // Hub again under Control's own up, which starts it anyway
+    const held = await readControlOperationAsync();
+    if (held) {
+      logger.error(
+        { service: coreHub },
+        `${LOG} recreating ${coreHub} failed while Gluesync Control works on this install: it is not tried again (${describeControlOperation(held)})`,
+      );
+      return 'failed';
+    }
 
-  if (!done) {
-    return 'failed';
+    if (
+      !(await attempt(
+        `recreating ${coreHub} failed again; start it with docker compose up -d ${coreHub}`,
+      ))
+    ) {
+      return 'failed';
+    }
   }
 
   logger.info(

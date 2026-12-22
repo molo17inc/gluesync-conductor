@@ -8,7 +8,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { describe, it } from 'node:test';
+import { describe, it, mock } from 'node:test';
 
 import {
   CONTROL_OPERATION_FILE,
@@ -597,30 +597,46 @@ describe('waitWhileControlOperation', () => {
 });
 
 describe('watchControlOperation', () => {
-  const wait = (ms: number): Promise<void> =>
-    new Promise(done => {
-      setTimeout(done, ms);
-    });
+  // Lets the look a timer started run to its end: its read, its catch and the next timer
+  const settle = async (): Promise<void> => {
+    await new Promise(setImmediate);
+    await new Promise(setImmediate);
+  };
 
   it('looks at the marker in the background until stopped, and keeps looking after a failed look', async () => {
-    const looks = new Map([['count', 0]]);
-    const watch = watchControlOperation({
-      read: async () => {
-        const count = (looks.get('count') ?? 0) + 1;
-        looks.set('count', count);
-        if (count === 1) {
-          throw new Error('folder not mounted yet');
-        }
-      },
-      everyMs: 5,
-    });
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      const looks = new Map([['count', 0]]);
+      const watch = watchControlOperation({
+        read: async () => {
+          const count = (looks.get('count') ?? 0) + 1;
+          looks.set('count', count);
+          if (count === 1) {
+            throw new Error('folder not mounted yet');
+          }
+        },
+        everyMs: 5000,
+      });
 
-    await wait(80);
-    watch.stop();
-    const seen = looks.get('count') ?? 0;
-    assert.ok(seen >= 3, `only ${seen} looks`);
+      await settle();
+      assert.equal(looks.get('count'), 0);
 
-    await wait(40);
-    assert.ok((looks.get('count') ?? 0) <= seen + 1);
+      mock.timers.tick(5000);
+      await settle();
+      mock.timers.tick(5000);
+      await settle();
+      mock.timers.tick(5000);
+      await settle();
+      assert.equal(looks.get('count'), 3);
+
+      watch.stop();
+      mock.timers.tick(5000);
+      await settle();
+      mock.timers.tick(5000);
+      await settle();
+      assert.equal(looks.get('count'), 3);
+    } finally {
+      mock.timers.reset();
+    }
   });
 });

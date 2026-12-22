@@ -256,21 +256,35 @@ const backupFiles = async (envFile: string): Promise<Backup> => {
   return backup;
 };
 
-// The compose file byte for byte from the backup (writeComposeFile merges into the parsed
-// document and may still reformat), the env file as it was or not there; the last-good copy follows
-const restoreFiles = async (envFile: string, backup: Backup): Promise<void> => {
-  // Before anything is put back: the compose file is Control's while it holds the install, and the env
-  // file put back alone would not match a compose file that may still carry the change (Chronos waits in silence)
-  assertNoControlOperation(basename(composeFilePath()));
+// The env file as it was, or not there
+const restoreEnvFile = async (
+  envFile: string,
+  backup: Backup,
+): Promise<void> => {
   if (backup.hadEnvFile) {
     await safeWriteFile(envFile, await readFile(backup.envFile));
     await privately(envFile);
   } else {
     await rm(envFile, { force: true });
   }
+};
 
-  await safeWriteFile(composeFilePath(), await readFile(backup.compose));
+// The compose file byte for byte from the backup (writeComposeFile merges into the parsed
+// document and may still reformat); the last-good copy follows. The hold is checked again
+// right before the write: Control can start while the backup is read
+const restoreComposeFile = async (backup: Backup): Promise<void> => {
+  const text = await readFile(backup.compose);
+  assertNoControlOperation(basename(composeFilePath()));
+  await safeWriteFile(composeFilePath(), text);
   await refreshLastGoodFrom(composeFilePath());
+};
+
+const restoreFiles = async (envFile: string, backup: Backup): Promise<void> => {
+  // Before anything is put back: the compose file is Control's while it holds the install, and the env
+  // file put back alone would not match a compose file that may still carry the change (Chronos waits in silence)
+  assertNoControlOperation(basename(composeFilePath()));
+  await restoreEnvFile(envFile, backup);
+  await restoreComposeFile(backup);
 };
 
 // ----------------------------------------------------------------- the change
@@ -383,7 +397,18 @@ export const prepareDisasterRecoveryChange: PrepareDisasterRecoveryChange =
         { error },
         `${LOG} writing the files failed, restoring them`,
       );
-      await restoreFiles(envFile, backup);
+      // The env file goes back whatever Control does: the compose change did not land (an
+      // enable writes the compose file last), so no compose file names the new secrets
+      await restoreEnvFile(envFile, backup);
+      const held = await restoreUnlessControlHolds(() =>
+        restoreComposeFile(backup),
+      );
+      if (held) {
+        logger.error(
+          { backupDir: backup.dir },
+          `${LOG} the env file is put back, the compose file is left to Gluesync Control: ${held.message}`,
+        );
+      }
       throw error;
     }
 

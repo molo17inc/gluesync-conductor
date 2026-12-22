@@ -814,7 +814,7 @@ const featureChecks = ({ it, plan, conductorLogs }) => [
   ...(plan.logUpload ? logUploadChecks(it, conductorLogs).map(s => result('logs', s.id, s.ok, s.detail, s.severity)) : []),
   ...(plan.pipelines ? pipelineChecks(it).map(s => result('pipelines', s.id, s.ok, s.detail, s.severity)) : []),
   ...(plan.courierInbound ? courierChecks(it).map(s => result('courier', s.id, s.ok, s.detail, s.severity)) : []),
-  ...(plan.controlOperation ? controlOperationChecks(it).map(s => result('control', s.id, s.ok, s.detail)) : []),
+  ...(plan.controlOperation ? controlOperationChecks(it).map(s => result('control', s.id, s.ok, s.detail, s.severity)) : []),
   ...(plan.imagePrune ? imagePruneChecks(it).map(s => result('images', s.id, s.ok, s.detail, s.severity)) : []),
   ...(plan.cpuWithoutAvx2 ? cpuChecks(it, conductorLogs).map(s => result('cpu', s.id, s.ok, s.detail, s.severity)) : []),
 ];

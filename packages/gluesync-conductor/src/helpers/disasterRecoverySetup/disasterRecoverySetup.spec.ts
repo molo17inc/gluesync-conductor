@@ -621,6 +621,38 @@ describe('disasterRecoverySetup', () => {
       assert.deepEqual(recorder.commands, []);
     });
 
+    it('removes the env file it wrote when Gluesync Control refuses the compose write: no secret is left behind', async () => {
+      recorder.controlHeld = true;
+      recorder.failComposeWrite = new ControlOperationRunningError(
+        'docker-compose.yml',
+        'update',
+        '2026-12-21T10:00:00.000Z',
+      );
+      subject = load(recorder);
+
+      await assert.rejects(prepareEnable(), ControlOperationRunningError);
+
+      assert.equal(readCompose(), KIT);
+      assert.ok(!existsSync(envPath()));
+      assert.deepEqual(recorder.commands, []);
+    });
+
+    it('puts the previous env file back when Gluesync Control refuses the compose write', async () => {
+      writeFileSync(envPath(), 'GS_DR_LEFTOVER=1\n');
+      recorder.controlHeld = true;
+      recorder.failComposeWrite = new ControlOperationRunningError(
+        'docker-compose.yml',
+        'update',
+        '2026-12-21T10:00:00.000Z',
+      );
+      subject = load(recorder);
+
+      await assert.rejects(prepareEnable(), ControlOperationRunningError);
+
+      assert.equal(readFileSync(envPath(), 'utf8'), 'GS_DR_LEFTOVER=1\n');
+      assert.equal(readCompose(), KIT);
+    });
+
     it('refuses a compose file the setup cannot be applied to, before anything is written', async () => {
       writeFileSync(
         composePath(),

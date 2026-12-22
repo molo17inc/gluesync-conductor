@@ -112,18 +112,34 @@ describe('watchProxyStartEvents', () => {
   });
 
   it('waits while an asynchronous busy check says so', async () => {
-    const state = { busy: true };
+    // Waits for a condition, polling, up to a bound that only a broken watcher reaches
+    const until = async (
+      done: () => boolean,
+      bound = Date.now() + 10_000,
+    ): Promise<void> => {
+      if (done()) {
+        return;
+      }
+      assert.ok(Date.now() < bound, 'the condition was not met');
+      await wait(5);
+      await until(done, bound);
+    };
+    const state = { busy: true, asked: 0 };
     const { watcher, streams, heals } = setUp({
-      isBusy: async () => state.busy,
+      isBusy: async () => {
+        state.asked += 1;
+        return state.busy;
+      },
     });
-    await wait(10);
+    await until(() => streams.length === 1);
 
     streams[0].write(startEvent(Date.now()));
-    await wait(600);
+    // asked, found busy, asked again after the debounce: still no heal
+    await until(() => state.asked >= 2);
     assert.deepEqual(heals, []);
 
     state.busy = false;
-    await wait(400);
+    await until(() => heals.length === 1);
     assert.deepEqual(heals, ['event']);
     watcher.stop();
   });

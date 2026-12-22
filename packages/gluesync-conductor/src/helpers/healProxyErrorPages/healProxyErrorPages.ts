@@ -147,21 +147,20 @@ const restoreFiles = async (
     before.composeJson,
   );
 
-  // Before anything is put back: the compose file is Control's while it holds the install, and
-  // traefik.yml put back alone would not match a compose file that still carries the heal's labels
-  if (composeChanged) {
-    assertNoControlOperation(basename(composeFilePath()));
-  }
+  // Before anything is put back, whatever the heal changed: while Control holds the install the
+  // compose file is its own, traefik.yml put back alone would not match a compose file that still
+  // carries the heal's labels, and the recreate that follows would cut the proxy under Control's up
+  assertNoControlOperation(basename(composeFilePath()));
 
   if (after.traefikYamlText !== before.traefikYamlText) {
     await writeTraefik(traefikPath, before.traefikYamlText);
   }
 
   if (composeChanged) {
-    await safeWriteFile(
-      composeFilePath(),
-      await readFile(join(backupDir, 'docker-compose.yml')),
-    );
+    const text = await readFile(join(backupDir, 'docker-compose.yml'));
+    // Again right before the write: Control can start while traefik.yml and the backup are handled
+    assertNoControlOperation(basename(composeFilePath()));
+    await safeWriteFile(composeFilePath(), text);
     await refreshLastGoodFrom(composeFilePath());
   }
 };

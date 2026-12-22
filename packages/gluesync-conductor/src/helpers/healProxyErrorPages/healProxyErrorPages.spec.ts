@@ -503,6 +503,38 @@ describe('healProxyErrorPages', () => {
     }
   });
 
+  it('leaves a heal that changed only traefik.yml to Gluesync Control too: nothing put back, nothing recreated again', async () => {
+    const wired = Object.entries(targetLabels(false)).map(
+      ([key, value]) => `${key}=${value}`,
+    );
+    setUp(CAPABLE, KIT_TRAEFIK, wired);
+    const composeBefore = readFileSync(sandbox.compose, 'utf8');
+    const controls = `${composeBefore}# written by Gluesync Control\n`;
+    recorder.failFirstRecreate = true;
+    recorder.controlCompose = controls;
+
+    try {
+      const outcome = await subject.default({ reason: 'startup' });
+
+      const [stamp] = backups();
+      const dir = path.join(sandbox.dir, '.conductor', 'proxy-backup', stamp);
+      // the heal wrote traefik.yml only: its compose file is the one it found
+      assert.equal(
+        readFileSync(path.join(dir, 'docker-compose.yml'), 'utf8'),
+        composeBefore,
+      );
+      assert.equal(recorder.recreateAttempts, 1);
+      assert.notEqual(readFileSync(traefik, 'utf8'), KIT_TRAEFIK);
+      assert.equal(readFileSync(sandbox.compose, 'utf8'), controls);
+      assert.ok(
+        outcome.action === 'skip' && /Gluesync Control/.test(outcome.reason),
+        JSON.stringify(outcome),
+      );
+    } finally {
+      rmSync(path.join(sandbox.dir, CONTROL_OPERATION_FILE), { force: true });
+    }
+  });
+
   describe('before an update recreates the proxy (recreate: false)', () => {
     it('writes the wiring of the new image and recreates nothing; the heal after the recreate has nothing left to do', async () => {
       setUp(CAPABLE);
