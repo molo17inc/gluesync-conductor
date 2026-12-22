@@ -114,6 +114,50 @@ const waitFaultEnd = async (ctx, it) => {
   if (!ended.ok) it.notes.push('docker fault still active 60s after the round ended');
 };
 
+// Conductor's refusal while its startup checks (action `startup-heal`) hold the container-action
+// gate: 409, Retry-After, and details naming the startup checks (the plain busy refusal for another
+// action has Retry-After too, so the header alone is not enough). Every other 409 (the
+// DR guard, a drain timeout, a disk refusal, another action running) is not this one.
+const isStartupChecksBusy = r => r.status === 409 && !!r.headers?.['retry-after'] && /startup checks/.test(r.json?.details || '');
+
+// Waits until the Conductor's startup checks are over: its conductor-healer verdict (following a
+// reboot to heal if there is one). Returns whether they ended; if not, the round stays failed.
+const waitStartupChecks = async it => {
+  try {
+    await waitConductorStartup({ timeoutMs: 180000 });
+    say('  conductor startup checks over: clicking again');
+    return true;
+  } catch (e) {
+    it.notes.push(`an update was refused while the conductor finished its startup checks, and ${e.message}`);
+    return false;
+  }
+};
+
+// A round the conductor refused because it was briefly unavailable: a user waits and clicks again.
+// These retries do not count as update rounds (up to 12 of them). Returns whether to click again,
+// or undefined when the round was not such a refusal.
+const waitOutUnavailable = async (it, responses, state, entry) => {
+  if (state.retries >= 12) return undefined;
+  // CoreHub or the conductor not answering
+  if (responses.every(r => r.status === 503 || r.status === 0)) {
+    state.retries += 1;
+    state.waited = true;
+    await sleep(10000);
+    return true;
+  }
+  // A Conductor that just started (often the one this drive just self-updated) holds the
+  // container-action gate for its startup checks and refuses the update as busy: the driver
+  // waits for those checks to end (the conductor-healer verdict is logged right after they let
+  // go of the gate).
+  if (responses.some(r => r.status === 200) || !responses.some(isStartupChecksBusy)) return undefined;
+  state.retries += 1;
+  state.waited = true;
+  entry.startupChecksBusy = true;
+  if (await waitStartupChecks(it)) return true;
+  state.retryable = true;
+  return false;
+};
+
 // One "update all" click (sent `plan.concurrent` times in parallel). Returns whether
 // the user clicks again. `state` carries the retry and no-progress counters across rounds.
 const driveRound = async (ctx, it, target, plan, state, round) => {
@@ -162,14 +206,8 @@ const driveRound = async (ctx, it, target, plan, state, round) => {
     if (entry.refused) return false;
   }
 
-  // CoreHub or the conductor briefly unavailable: a user waits and clicks
-  // again. These retries do not count as update rounds (up to 12 of them).
-  if (responses.every(r => r.status === 503 || r.status === 0) && state.retries < 12) {
-    state.retries += 1;
-    state.waited = true;
-    await sleep(10000);
-    return true;
-  }
+  const waited = await waitOutUnavailable(it, responses, state, entry);
+  if (waited !== undefined) return waited;
   if (!responses.some(r => r.status === 200)) {
     state.retryable = true;
     return false;

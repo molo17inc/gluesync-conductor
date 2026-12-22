@@ -71,6 +71,10 @@ quality:
     - echo "Running type-check..."
     - yarn type-check
 
+    # ci/sandbox-job.sh against stub commands: a failed phase must fail the sandbox job
+    - echo "Checking the exit status of the sandbox job script..."
+    - sh ci/sandbox-job.test.sh
+
     - echo "Running unit tests with coverage..."
     - yarn workspace gluesync-conductor test:coverage
     # Sonar reads lcov paths from the repository root
