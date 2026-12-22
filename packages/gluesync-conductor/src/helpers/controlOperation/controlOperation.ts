@@ -10,7 +10,9 @@ import {
   WaitWhileControlOperationOptions,
 } from './controlOperation.model';
 import { ControlOperationRunningError } from './controlOperation.errors';
-import describeOperation from './controlOperation.text';
+import describeOperation, {
+  controlOperationRunning,
+} from './controlOperation.text';
 
 // Gluesync Control (the `gluesync` command and the Windows Control window)
 // updates, restores and rolls back the stack on its own: it stops Core Hub,
@@ -178,7 +180,9 @@ export const readControlOperation: ReadControlOperation = ({
   const heartbeatAge = now() - marker.heartbeatAt;
   const since = new Date(marker.startedAt ?? marker.heartbeatAt).toISOString();
 
-  if (heartbeatAge > staleMs(env)) {
+  // A heartbeat far in the future is from a clock that was wrong while Control
+  // ran (and was killed): left as recent, it would hold the install for hours
+  if (Math.abs(heartbeatAge) > staleMs(env)) {
     logChange(`stale ${since}`, () =>
       getLogger().warn(
         {
@@ -221,6 +225,33 @@ export const assertNoControlOperation = (
     );
   }
 };
+
+/**
+ * Runs `restore` (the roll back of a failed heal or change, which writes the
+ * compose file back) and returns the ControlOperationRunningError it was
+ * refused with when Gluesync Control took the install meanwhile, for the
+ * caller to log and stop: the compose file is Control's then, and recreating
+ * services again is what made its updates fail.
+ */
+export const restoreUnlessControlHolds = async (
+  restore: () => Promise<void>,
+): Promise<ControlOperationRunningError | undefined> => {
+  try {
+    await restore();
+    return undefined;
+  } catch (error) {
+    if (error instanceof ControlOperationRunningError) {
+      return error;
+    }
+    throw error;
+  }
+};
+
+/** For a log line: the compose file is left to Gluesync Control. */
+export const leftToControl = (
+  held: Readonly<ControlOperationRunningError>,
+): string =>
+  `the compose file is left as Gluesync Control writes it and nothing is recreated again: ${controlOperationRunning(held.operation, held.since)}`;
 
 /** True when the running action is Gluesync Control's, not one of the Conductor's. */
 export const isControlOperation = (running: RunningAction): boolean =>

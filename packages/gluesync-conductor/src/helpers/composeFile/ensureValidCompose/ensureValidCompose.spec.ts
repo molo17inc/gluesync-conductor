@@ -151,4 +151,22 @@ describe('ensureValidCompose while Gluesync Control holds the install', () => {
     assert.equal(sandbox.read(sandbox.compose), TRUNCATED);
     assert.equal(errors.length, 0);
   });
+
+  it("still reports another file that is corrupt as corrupt: only the compose file is Control's", async () => {
+    sandbox = makeComposeSandbox();
+    sandbox.setLastGood(COMPOSE);
+    sandbox.setCompose(COMPOSE);
+    const other = path.join(sandbox.dir, 'compose.generated.yml');
+    writeFileSync(other, TRUNCATED);
+    writeFileSync(
+      path.join(sandbox.dir, '.gluesync-control-operation.json'),
+      JSON.stringify({
+        operation: 'update',
+        heartbeatAt: new Date().toISOString(),
+      }),
+    );
+    const { ensureValidCompose } = load();
+
+    await assert.rejects(ensureValidCompose(other), ComposeFileCorruptError);
+  });
 });

@@ -135,6 +135,12 @@ describe('readControlOperation', () => {
 
     assert.ok(read(dir));
   });
+
+  it('ignores a heartbeat further ahead than the stale age (a clock that was wrong while Control ran)', () => {
+    const dir = marker({ operation: 'update', heartbeatAt: ago(-23 * 3600) });
+
+    assert.equal(read(dir), undefined);
+  });
 });
 
 describe('readControlOperation with a marker it cannot read', () => {
@@ -224,7 +230,7 @@ describe('assertNoControlOperation', () => {
         assert.equal(error.since, ago(30));
         assert.match(
           error.message,
-          /docker-compose\.yml was not written: Gluesync Control is running a restore/,
+          /docker-compose\.yml cannot be used now: Gluesync Control is running a restore/,
         );
         return true;
       },

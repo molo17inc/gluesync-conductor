@@ -1,8 +1,13 @@
 import { copyFile, mkdir, readFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import { getDocker } from '../../utils/docker/getDocker';
 import { getLogger } from '../../utils/logger';
+import {
+  assertNoControlOperation,
+  leftToControl,
+  restoreUnlessControlHolds,
+} from '../controlOperation/controlOperation';
 import {
   composeFilePath,
   getBackupDir,
@@ -55,6 +60,7 @@ const backupCompose = async (): Promise<string> => {
 // Byte for byte from the backup (writeComposeFile may reformat), then the
 // last-good copy follows
 const restoreCompose = async (backupDir: string): Promise<void> => {
+  assertNoControlOperation(basename(composeFilePath()));
   await safeWriteFile(
     composeFilePath(),
     await readFile(join(backupDir, 'docker-compose.yml')),
@@ -132,7 +138,11 @@ const rollBack = async (
 ): Promise<void> => {
   const logger = getLogger();
   logger.error({ error }, `${LOG} recreating ${services.join(', ')} failed`);
-  await restoreCompose(backupDir);
+  const held = await restoreUnlessControlHolds(() => restoreCompose(backupDir));
+  if (held) {
+    logger.error({ backupDir }, `${LOG} ${leftToControl(held)}`);
+    return;
+  }
   logger.error({ backupDir }, `${LOG} compose file restored from ${backupDir}`);
   try {
     await recreateAll(services);

@@ -77,15 +77,16 @@ const heldPhase = async (ctx, it, unwired) => {
   const prepared = {};
   const id = await stopConductor();
   ctx.sampler?.pause();
-  try {
-    writeMarker(startedAt, now());
-    prepared.ok = await applyKit(it, unwired.compose, unwired.traefik);
-    Object.assign(prepared, await observe());
-  } finally {
-    ctx.sampler?.resume();
-  }
+  writeMarker(startedAt, now());
+  // Beating from the start, as Control does: a slow applyKit must not leave the conductor a stale marker
   const heartbeat = setInterval(() => writeMarker(startedAt, now()), HEARTBEAT_MS);
   try {
+    try {
+      prepared.ok = await applyKit(it, unwired.compose, unwired.traefik);
+      Object.assign(prepared, await observe());
+    } finally {
+      ctx.sampler?.resume();
+    }
     const { since, sinceSec } = await startConductor(ctx, id);
     const waiting = await waitFor('startup waits for Control', () => conductorLine(ctx, since, WAITING), { timeoutMs: 120000, intervalMs: 2000 });
     // An absence: the startup must not finish while the marker is there, for longer than it takes without one

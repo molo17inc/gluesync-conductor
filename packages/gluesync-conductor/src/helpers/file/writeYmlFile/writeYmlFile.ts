@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { basename } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   Document,
@@ -206,7 +207,7 @@ const writeYmlFile: WriteYmlFile = async (json, filename) => {
   const path = getRootPath({ filename });
   // Gluesync Control writes the compose file too while it updates, restores or rolls back
   if (isMainComposeFile(path)) {
-    assertNoControlOperation('docker-compose.yml');
+    assertNoControlOperation(basename(path));
   }
   const existing = await readExisting(path);
 

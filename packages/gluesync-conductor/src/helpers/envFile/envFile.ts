@@ -1,3 +1,4 @@
+import { basename } from 'node:path';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 
@@ -102,12 +103,13 @@ const readEnvFile: ReadEnvFile = async () => {
 };
 
 const writeEnvFile: WriteEnvFile = async lines => {
+  const path = await getEnvFilePath();
   // Gluesync Control puts .env back too when it rolls back
-  assertNoControlOperation('.env');
+  assertNoControlOperation(basename(path));
   const content = lines.join('\n');
   const normalized = content.endsWith('\n') ? content : `${content}\n`;
 
-  await safeWriteFile(await getEnvFilePath(), normalized, {
+  await safeWriteFile(path, normalized, {
     allowEmpty: true,
   });
 };

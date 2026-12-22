@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { basename } from 'node:path';
 import safeWriteFile from '../../file/safeWriteFile/safeWriteFile';
 import { getLogger } from '../../../utils/logger';
 import {
@@ -28,7 +29,10 @@ const restoreFromLastGood = async (
   // Control writes the file in place: what looks broken may be its write half
   // done, and the last-good copy would put the old images back over its own.
   // The caller is told to wait and retry, not that the file is corrupt.
-  assertNoControlOperation('docker-compose.yml');
+  // Only the main compose file is Control's: any other is reported as corrupt.
+  if (isMainComposeFile(path)) {
+    assertNoControlOperation(basename(path));
+  }
   const lastGood = await readLastGood();
   const restored = lastGood === null ? null : inspectCompose(lastGood).value;
   if (lastGood === null || !restored || !isMainComposeFile(path)) {

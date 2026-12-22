@@ -1,11 +1,16 @@
 import { upAll } from 'docker-compose';
 import { copyFile, mkdir, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { LabelPrefix } from '../../models/composeFile.model';
 import { getDocker } from '../../utils/docker/getDocker';
 import { getLogger } from '../../utils/logger';
+import {
+  assertNoControlOperation,
+  leftToControl,
+  restoreUnlessControlHolds,
+} from '../controlOperation/controlOperation';
 import {
   composeFilePath,
   getBackupDir,
@@ -141,6 +146,8 @@ const restoreFiles = async (
   }
 
   if (!isDeepStrictEqual(after.composeJson, before.composeJson)) {
+    // traefik.yml above is the heal's own file; the compose file is Control's while it holds the install
+    assertNoControlOperation(basename(composeFilePath()));
     await safeWriteFile(
       composeFilePath(),
       await readFile(join(backupDir, 'docker-compose.yml')),
@@ -164,7 +171,13 @@ const rollBack = async (
   const logger = getLogger();
 
   logger.error({ error }, `${log} recreating ${proxy} failed`);
-  await restoreFiles(traefikPath, before, after, backupDir);
+  const held = await restoreUnlessControlHolds(() =>
+    restoreFiles(traefikPath, before, after, backupDir),
+  );
+  if (held) {
+    logger.error({ backupDir, proxy }, `${log} ${leftToControl(held)}`);
+    return;
+  }
   logger.error(
     { backupDir, proxy },
     `${log} recreate failed, files restored from ${backupDir}`,

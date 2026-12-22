@@ -49,17 +49,17 @@ const findMountedFolder = async (): Promise<string | undefined> =>
     )
   ).find(folder => folder !== undefined);
 
-/**
- * The folder of the kit as the Conductor sees it: the root-folder mount, else the folder of
- * the compose file. Files that belong next to the compose file (and survive the recreation
- * of the Conductor) are kept here.
- */
 const kitFolderOf = (isRootFolder: (path: string) => boolean): string => {
   const [rootFolder] = mountedFolders();
 
   return isRootFolder(rootFolder) ? rootFolder : dirname(composeFilePath());
 };
 
+/**
+ * The folder of the kit as the Conductor sees it: the root-folder mount, else the folder of
+ * the compose file. Files that belong next to the compose file (and survive the recreation
+ * of the Conductor) are kept here.
+ */
 export const getKitFolder = async (): Promise<string> => {
   const [rootFolder] = mountedFolders();
   const rootIsFolder = await isDirectory(rootFolder);

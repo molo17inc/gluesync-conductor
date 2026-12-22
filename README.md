@@ -453,20 +453,32 @@ removes it at the end. While that file is there:
   self-image reconcile, the Conductor heal and its self-restart);
 - the compose file and `.env` are not written, whatever asks for it (a
   container action already running, the legacy-update switch, the release
-  channels, a service change): the request fails with 503 and the
-  `CONTROL_OPERATION_RUNNING` diagnosis, to retry once Control has finished;
+  channels, a service change, the disaster-recovery setup): the request
+  fails with 503 and the `CONTROL_OPERATION_RUNNING` diagnosis, to retry
+  once Control has finished;
+- a heal or a disaster-recovery change whose recreate fails while Control
+  holds the install does not put its backup of the compose file back and
+  recreates nothing again: the compose file is Control's then (the heal's
+  own files, such as `traefik.yml` and `gluesync-dr.env`, are still put
+  back);
 - a compose file that looks broken is not restored from its last-good copy:
   Control may be in the middle of writing it.
 
 The marker only stops what starts, or writes, after Control wrote it: a
-container action that was already running goes on until its next write of
-the compose file, which fails as above. Control's own documentation says the
-same from its side: do not start an update from the UI and from Control at
-once.
+container action that was already running goes on, its writes of the compose
+file fail as above, and what it does after a failed write (an update rolls
+its services back with `compose up`) can still recreate services. Control's
+own documentation says the same from its side: do not start an update from
+the UI and from Control at once.
+
+On Docker Swarm the file Control and the Conductor write is the kit's stack
+file (`DKR_COMPOSE_FILE`), in the same folder as the marker: everything above
+applies to it.
 
 A marker whose heartbeat is older than `CONTROL_OPERATION_STALE_SECONDS`
 belongs to a Control that was killed or a host that rebooted: it is logged as
-stale and ignored. A marker that is there but cannot be read is judged by its
+stale and ignored, and so is one whose heartbeat is that far in the future (a
+clock that was wrong while Control ran). A marker that is there but cannot be read is judged by its
 modification time, which Control's heartbeat keeps recent. Conductor never
 writes or removes the file.
 

@@ -23,6 +23,7 @@ import {
 } from '../../testing/proxyErrorPagesFixtures';
 import realSafeWriteFile from '../file/safeWriteFile/safeWriteFile';
 import { targetLabels } from './errorPagesWiring';
+import { CONTROL_OPERATION_FILE } from '../controlOperation/controlOperation';
 import type { HealProxyErrorPages } from './healProxyErrorPages.model';
 
 const here = (p: string): string => path.resolve(__dirname, p);
@@ -44,6 +45,8 @@ type Recorder = {
   /** Only the first recreate fails (the one after the writes). */
   failFirstRecreate: boolean;
   failComposeWrite: boolean;
+  /** At the failed recreate, Gluesync Control holds the install and has written this compose file */
+  controlCompose: string | undefined;
   /** Running reverse-proxy containers Docker lists: none, or one with these labels; 'error' makes the call throw. */
   container: Record<string, string> | 'error' | undefined;
   recreateAttempts: number;
@@ -64,6 +67,17 @@ const load = (recorder: Recorder): Subject =>
           recorder.failRecreate ||
           (recorder.failFirstRecreate && recorder.recreateAttempts === 1)
         ) {
+          const compose = process.env.DKR_COMPOSE_FILE;
+          if (recorder.controlCompose !== undefined && compose) {
+            writeFileSync(
+              path.join(path.dirname(compose), CONTROL_OPERATION_FILE),
+              JSON.stringify({
+                operation: 'update',
+                heartbeatAt: new Date().toISOString(),
+              }),
+            );
+            writeFileSync(compose, recorder.controlCompose);
+          }
           throw new Error('compose exploded');
         }
         recorder.commands.push([command, id, file, ...extra]);
@@ -163,6 +177,7 @@ describe('healProxyErrorPages', () => {
       failRecreate: false,
       failFirstRecreate: false,
       failComposeWrite: false,
+      controlCompose: undefined,
       container: undefined,
       recreateAttempts: 0,
     };
@@ -456,6 +471,29 @@ describe('healProxyErrorPages', () => {
     assert.equal(readFileSync(traefik, 'utf8'), KIT_TRAEFIK);
     assert.ok(readFileSync(sandbox.compose).equals(composeBefore));
     assert.ok(recorder.logs.some(l => l.startsWith('error')));
+  });
+
+  it('leaves the compose file to Gluesync Control when it took the install during the failed recreate, and recreates nothing again', async () => {
+    setUp(CAPABLE);
+    const controls = `${readFileSync(sandbox.compose, 'utf8')}# written by Gluesync Control\n`;
+    recorder.failFirstRecreate = true;
+    recorder.controlCompose = controls;
+
+    try {
+      const outcome = await subject.default({ reason: 'startup' });
+
+      assert.equal(outcome.action, 'skip');
+      // traefik.yml is the heal's own file: back as before, to match the compose file Control starts from
+      assert.equal(readFileSync(traefik, 'utf8'), KIT_TRAEFIK);
+      assert.equal(readFileSync(sandbox.compose, 'utf8'), controls);
+      assert.equal(recorder.recreateAttempts, 1);
+      assert.ok(
+        recorder.logs.some(l => l.includes('Gluesync Control is running')),
+        recorder.logs.join('\n'),
+      );
+    } finally {
+      rmSync(path.join(sandbox.dir, CONTROL_OPERATION_FILE), { force: true });
+    }
   });
 
   describe('before an update recreates the proxy (recreate: false)', () => {

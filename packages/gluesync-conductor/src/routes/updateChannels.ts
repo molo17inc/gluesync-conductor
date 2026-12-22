@@ -6,6 +6,7 @@ import {
 } from '../functions/updateChannels/updateChannels';
 import { releaseChannelTypes } from '../models/conductor.model';
 import { requireConfig, requireControl } from '../security';
+import { CONTROL_OPERATION_REPLY_SCHEMA } from '../diagnosis/diagnosisReplySchema';
 
 const ERROR_REPLY = {
   type: 'object',
@@ -138,6 +139,7 @@ const updateChannelsRoutes: FastifyPluginCallback = (fastify, _opts, done) => {
         400: ERROR_REPLY,
         403: ERROR_REPLY,
         500: ERROR_REPLY,
+        503: CONTROL_OPERATION_REPLY_SCHEMA,
       },
     },
     preHandler: [requireConfig()],

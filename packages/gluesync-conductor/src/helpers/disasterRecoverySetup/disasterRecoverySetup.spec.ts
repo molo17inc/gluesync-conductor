@@ -14,6 +14,8 @@ import path from 'node:path';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 
 import loadWithStubs from '../../testing/loadWithStubs';
+import { ControlOperationRunningError } from '../controlOperation/controlOperation.errors';
+import * as controlOperation from '../controlOperation/controlOperation';
 import { DiskFullError } from '../file/safeWriteFile/safeWriteFile.errors';
 import type { DisasterRecoveryTargets } from '../disasterRecoveryCompose/disasterRecoveryCompose.model';
 import type {
@@ -83,6 +85,9 @@ type Recorder = {
   ownership: string[];
   failComposeWrite: unknown;
   attempts: number;
+  /** Gluesync Control takes the install (and writes this compose file) at the first failed recreate */
+  controlCompose?: string;
+  controlHeld?: boolean;
 };
 
 type Subject = Readonly<{
@@ -106,6 +111,13 @@ const load = (recorder: Recorder): Subject =>
       ) => {
         recorder.attempts += 1;
         if (recorder.failRecreates.includes(recorder.attempts)) {
+          if (recorder.controlCompose !== undefined) {
+            recorder.controlHeld = true;
+            writeFileSync(
+              path.join(process.env.PROJECT_CWD ?? '', file),
+              recorder.controlCompose,
+            );
+          }
           throw new Error('compose exploded');
         }
         recorder.commands.push([command, id, file, ...extra]);
@@ -115,6 +127,18 @@ const load = (recorder: Recorder): Subject =>
     [here('../orchestrator/getOrchestrator/getOrchestrator')]: {
       getDecidedOrchestrator: async () =>
         recorder.mode ? { mode: recorder.mode } : undefined,
+    },
+    [here('../controlOperation/controlOperation')]: {
+      ...controlOperation,
+      assertNoControlOperation: (file: string) => {
+        if (recorder.controlHeld) {
+          throw new ControlOperationRunningError(
+            file,
+            'update',
+            '2026-12-21T10:00:00.000Z',
+          );
+        }
+      },
     },
     [here('../../utils/docker/getDocker')]: {
       getDocker: () => ({ docker: true }),
@@ -523,6 +547,23 @@ describe('disasterRecoverySetup', () => {
         ),
       );
       assert.equal((await inspect()).state.enabled, false);
+    });
+
+    it('leaves the compose file to Gluesync Control when it took the install during the failed recreate: the env file is put back, nothing is recreated again, the error kept', async () => {
+      const prepared = await prepareEnable();
+      const controls = `${KIT}# written by Gluesync Control\n`;
+      recorder.failRecreates = [2];
+      recorder.controlCompose = controls;
+
+      await assert.rejects(prepared.recreate(), /compose exploded/);
+
+      assert.equal(readCompose(), controls);
+      assert.ok(!existsSync(envPath()));
+      assert.deepEqual(recreated(), ['gluesync-chronos']);
+      assert.ok(
+        recorder.logs.some(l => l.includes('Gluesync Control is running')),
+        recorder.logs.join('\n'),
+      );
     });
 
     it('rolls back when Core Hub does not stay up after the recreate', async () => {

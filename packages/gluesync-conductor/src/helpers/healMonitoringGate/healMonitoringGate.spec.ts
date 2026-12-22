@@ -8,6 +8,8 @@ import YAML from 'yaml';
 
 import loadWithStubs from '../../testing/loadWithStubs';
 import type { HealMonitoringGate } from './healMonitoringGate.model';
+import { ControlOperationRunningError } from '../controlOperation/controlOperation.errors';
+import * as controlOperation from '../controlOperation/controlOperation';
 
 const here = (p: string): string => path.resolve(__dirname, p);
 
@@ -17,6 +19,9 @@ type Recorder = {
   recreated: string[];
   failRecreate: string | undefined;
   logs: string[];
+  /** Gluesync Control takes the install (and writes this compose file) at the failed recreate */
+  controlCompose?: string;
+  controlHeld?: boolean;
 };
 
 const PRE_GATE = {
@@ -73,12 +78,28 @@ const load = (r: Recorder): HealMonitoringGate =>
       default: async (json: unknown) =>
         writeFileSync(composePath(r), YAML.stringify(json)),
     },
+    [here('../controlOperation/controlOperation')]: {
+      ...controlOperation,
+      assertNoControlOperation: (file: string) => {
+        if (r.controlHeld) {
+          throw new ControlOperationRunningError(
+            file,
+            'update',
+            '2026-12-21T10:00:00.000Z',
+          );
+        }
+      },
+    },
     [here('../healProxyErrorPages/healProxyErrorPages')]: {
       oneAtATime: <T>(task: () => Promise<T>, onError: (e: unknown) => T) =>
         task().catch(onError),
       recreateService: async (service: string) => {
         r.recreated.push(service);
         if (r.failRecreate === service) {
+          if (r.controlCompose !== undefined) {
+            r.controlHeld = true;
+            writeFileSync(composePath(r), r.controlCompose);
+          }
           throw new Error('compose exploded');
         }
       },
@@ -150,6 +171,23 @@ describe('healMonitoringGate', () => {
       'grafana',
     ]);
     assert.ok(r.logs.some(l => l.includes('compose file restored')));
+  });
+
+  it('leaves the compose file to Gluesync Control when it took the install during the failed recreate, and recreates nothing again', async () => {
+    const controls =
+      'services:\n  gluesync-core-hub:\n    image: molo17/gluesync-core-hub:2.3.3.2\n';
+    r.failRecreate = 'grafana';
+    r.controlCompose = controls;
+
+    const outcome = await load(r)({ reason: 'startup' });
+
+    assert.equal(outcome.action, 'skip');
+    assert.equal(readFileSync(composePath(r), 'utf8'), controls);
+    assert.deepEqual(r.recreated, ['prometheus', 'grafana']);
+    assert.ok(
+      r.logs.some(l => l.includes('Gluesync Control is running')),
+      r.logs.join('\n'),
+    );
   });
 
   it('leaves Docker Swarm stacks alone and says what to do', async () => {

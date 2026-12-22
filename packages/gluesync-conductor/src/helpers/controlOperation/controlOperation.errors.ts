@@ -13,7 +13,7 @@ export class ControlOperationRunningError extends Error {
   readonly since: string;
 
   constructor(file: string, operation: string, since: string) {
-    super(`${file} was not written: ${describeOperation(operation, since)}`);
+    super(`${file} cannot be used now: ${describeOperation(operation, since)}`);
     this.name = 'ControlOperationRunningError';
     this.file = file;
     this.operation = operation;

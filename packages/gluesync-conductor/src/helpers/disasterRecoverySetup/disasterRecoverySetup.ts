@@ -1,9 +1,14 @@
 import { upAll } from 'docker-compose';
 import { chmod, copyFile, mkdir, readFile, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 import { getDocker } from '../../utils/docker/getDocker';
 import { getLogger } from '../../utils/logger';
+import {
+  assertNoControlOperation,
+  leftToControl,
+  restoreUnlessControlHolds,
+} from '../controlOperation/controlOperation';
 import {
   composeFilePath,
   getBackupDir,
@@ -254,15 +259,17 @@ const backupFiles = async (envFile: string): Promise<Backup> => {
 // The compose file byte for byte from the backup (writeComposeFile merges into the parsed
 // document and may still reformat), the env file as it was or not there; the last-good copy follows
 const restoreFiles = async (envFile: string, backup: Backup): Promise<void> => {
-  await safeWriteFile(composeFilePath(), await readFile(backup.compose));
-  await refreshLastGoodFrom(composeFilePath());
-
+  // The env file first: it is the Conductor's own, the compose file is Control's while it holds the install
   if (backup.hadEnvFile) {
     await safeWriteFile(envFile, await readFile(backup.envFile));
     await privately(envFile);
   } else {
     await rm(envFile, { force: true });
   }
+
+  assertNoControlOperation(basename(composeFilePath()));
+  await safeWriteFile(composeFilePath(), await readFile(backup.compose));
+  await refreshLastGoodFrom(composeFilePath());
 };
 
 // ----------------------------------------------------------------- the change
@@ -297,7 +304,13 @@ const rollBack = async (
   const logger = getLogger();
 
   logger.error({ error }, `${LOG} recreating the services failed`);
-  await restoreFiles(envFile, backup);
+  const held = await restoreUnlessControlHolds(() =>
+    restoreFiles(envFile, backup),
+  );
+  if (held) {
+    logger.error({ backupDir: backup.dir }, `${LOG} ${leftToControl(held)}`);
+    return;
+  }
   logger.error(
     { backupDir: backup.dir },
     `${LOG} files restored from ${backup.dir}, recreating the services once more`,
