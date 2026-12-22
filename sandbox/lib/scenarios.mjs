@@ -831,8 +831,8 @@ export const PROFILES = [
     name: 'control-operation-hold',
     description:
       'After the update, Gluesync Control is made to hold the install: its marker (.gluesync-control-operation.json, with a heartbeat) is written in the kit folder, the kit is put back without the Courier wiring and the conductor is restarted. While the marker is there the conductor must log that it waits, finish no startup, recreate nothing, leave the compose file and traefik.yml byte for byte, and refuse an action with 409 naming Gluesync Control. Once the marker goes the Courier heal must run and recreate the proxy and Core Hub once each. A marker whose heartbeat is ten minutes old must be ignored. The kit is left wired.',
-    // Core Hub starts: put back without labels, the heal's recreate, the wired kit put back
-    plan: () => ({ expect: 'updated', controlOperation: true, extraCoreHubStarts: 3 }),
+    // Core Hub starts: put back without labels, and the heal's recreate. The wired kit put back is what the heal wrote, so its up recreates nothing
+    plan: () => ({ expect: 'updated', controlOperation: true, extraCoreHubStarts: 2 }),
     after: controlOperationHold,
   },
   {
