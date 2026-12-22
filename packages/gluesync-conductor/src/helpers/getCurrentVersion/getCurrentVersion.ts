@@ -1,7 +1,8 @@
 import parseImage from '../parseImage/parseImage';
 import { canonicalImageName } from '../containerRuntime/canonicalImage';
 import { LabelPrefix } from '../../models/composeFile.model';
-import isTransientDockerConnError from '../dockerode/isTransientDockerConnError/isTransientDockerConnError';
+import answerWithin from '../dockerode/dockerAnswer/dockerAnswer';
+import isDockerNotAnswering from '../dockerode/isDockerNotAnswering/isDockerNotAnswering';
 import { getLogger } from '../../utils/logger';
 import getOrchestrator from '../orchestrator/getOrchestrator/getOrchestrator';
 import getService from '../swarm/getService/getService';
@@ -9,11 +10,18 @@ import { GetCurrentVersion } from './getCurrentVersion.model';
 
 const logger = getLogger();
 
+/**
+ * The full tag a service runs, or the one of the compose file when Docker does
+ * not tell. `abortSignal` limits the wait for Docker and is for requests that
+ * only show the version: an update decides on it, and must not take the tag of
+ * the compose file, which can be older, for a Docker that is only slow.
+ */
 const getCurrentVersion: GetCurrentVersion = async (
   docker,
   composeJson,
   serviceId,
   dockerReady,
+  abortSignal,
 ) => {
   const fallback = (): string | null => {
     const svc = composeJson.services?.[serviceId];
@@ -45,6 +53,9 @@ const getCurrentVersion: GetCurrentVersion = async (
     }
   };
 
+  // Closes the connection too when the time is over
+  const limit = abortSignal ? { abortSignal } : {};
+
   const attempt = async (): Promise<string | null> => {
     const orchestrator = await getOrchestrator(docker);
 
@@ -57,6 +68,7 @@ const getCurrentVersion: GetCurrentVersion = async (
       filters: {
         label: [`${LabelPrefix.COMPOSE}.service=${serviceId}`],
       },
+      ...limit,
     });
 
     if (!containers || containers.length === 0) {
@@ -71,7 +83,7 @@ const getCurrentVersion: GetCurrentVersion = async (
       return fallback();
     }
 
-    const inspect = await docker.getContainer(running.Id).inspect();
+    const inspect = await docker.getContainer(running.Id).inspect(limit);
     const runningImage = canonicalImageName(inspect.Config.Image);
 
     const { tag } = parseImage(runningImage);
@@ -79,9 +91,9 @@ const getCurrentVersion: GetCurrentVersion = async (
   };
 
   try {
-    return await attempt();
+    return await (abortSignal ? answerWithin(attempt, abortSignal) : attempt());
   } catch (error) {
-    if (isTransientDockerConnError(error)) {
+    if (isDockerNotAnswering(error)) {
       logger.warn(
         { service: serviceId },
         '[getCurrentVersion] docker unreachable — falling back to compose.yml',

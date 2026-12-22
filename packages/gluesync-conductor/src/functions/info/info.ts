@@ -1,10 +1,13 @@
 import { RouteHandlerMethod } from 'fastify';
+import buildDiagnosis from '../../diagnosis/buildDiagnosis';
+import isDockerNotAnswering from '../../helpers/dockerode/isDockerNotAnswering/isDockerNotAnswering';
 import { getContainerEngine } from '../../helpers/containerRuntime/containerEngine';
+import { dockerInfo } from '../../helpers/dockerode/dockerAnswer/dockerAnswer';
 import { getManagedEnvironment } from '../../helpers/containerRuntime/managedEnvironment';
 
 const handler: RouteHandlerMethod = async (req, reply) => {
   try {
-    const info = await req.server.docker.info();
+    const info = await dockerInfo(req.server.docker);
     // Additive: which engine this is (Docker or Podman) and whether it is rootless
     const containerEngine = await getContainerEngine(req.server.docker);
 
@@ -29,6 +32,9 @@ const handler: RouteHandlerMethod = async (req, reply) => {
       success: false,
       error: 'Docker daemon unavailable',
       details: error instanceof Error ? error.message : String(error),
+      ...(isDockerNotAnswering(error) && {
+        diagnosis: buildDiagnosis({ code: 'DOCKER_NOT_READY' }),
+      }),
     });
   }
 };

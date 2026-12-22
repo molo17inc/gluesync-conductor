@@ -477,6 +477,8 @@ const apiChecks = x => {
   const slow = it.api
     // Reads only: updates, restarts, setups and log collections take as long as they take
     .filter(a => a.method === 'GET' && !a.label.startsWith('session:'))
+    // Asked while Docker never answers: they wait out the conductor's own limits, checked by the profile
+    .filter(a => !a.label.startsWith('docker-hangs:'))
     .filter(a => a.ms > 10000)
     .map(a => `${a.label} ${a.ms}ms`);
   out.push(result('errors', 'errors.read-latency', slow.length === 0, slow.length ? slow.join('; ') : 'reads under 10s', 'warn'));
@@ -488,23 +490,29 @@ const apiChecks = x => {
 
 // ---------------------------------------------------------------- resilience
 
-// docker-down-at-start: started without Docker inside Fastify's plugin timeout, said so, and was
+// docker-down-at-start, docker-hangs-at-start: started without Docker inside Fastify's plugin timeout, said so, and was
 // not restarted by Docker (resilience.conductor-no-crash counts the restarts).
 const NOT_READY_AT_START = 'Docker daemon not ready at startup';
 const dockerDownAtStartCheck = (it, conductorLogs) => {
   const d = it.dockerDownAtStart;
   if (!d?.restarted) return result('resilience', 'resilience.starts-without-docker', false, 'the profile did not restart the conductor');
   const problems = [];
-  if (d.healthWhileDownMs === null) problems.push('the conductor did not answer /health while the Docker API refused connections');
+  if (d.healthWhileDownMs === null) problems.push('the conductor did not answer /health while the Docker API was out');
   if (!d.notReadyLogged && !conductorLogs.some(l => l.line.includes(NOT_READY_AT_START))) {
     problems.push(`the restarted conductor never logged "${NOT_READY_AT_START}"`);
+  }
+  if (d.mode === 'hang') {
+    if (!d.answers?.length) problems.push('no request was sent while Docker hung');
+    (d.answers || [])
+      .filter(a => !a.ok)
+      .forEach(a => problems.push(`${a.request} got HTTP ${a.status} ${a.error || ''} after ${a.ms}ms while Docker hung`));
   }
   if (d.pluginTimedOut) problems.push("a plugin outlived Fastify's plugin timeout (AVV_ERR_PLUGIN_EXEC_TIMEOUT)");
   return result(
     'resilience',
     'resilience.starts-without-docker',
     problems.length === 0,
-    problems.length ? problems.join('; ') : `answered /health ${d.healthWhileDownMs}ms after its restart, the Docker API still refusing`,
+    problems.length ? problems.join('; ') : `answered /health ${d.healthWhileDownMs}ms after its restart, the Docker API still out (${d.mode})${(d.answers || []).map(a => `; ${a.request} ${a.status} in ${a.ms}ms`).join('')}`,
   );
 };
 

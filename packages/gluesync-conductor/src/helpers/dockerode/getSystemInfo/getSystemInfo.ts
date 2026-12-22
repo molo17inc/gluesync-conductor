@@ -1,15 +1,14 @@
+import { dockerInfo } from '../dockerAnswer/dockerAnswer';
 import { GetSystemInfo } from './getSystemInfo.model';
 
-const getSystemInfo: GetSystemInfo = async (docker, log) => {
-  const dockerInfo = (await docker.info()) || {};
+const getSystemInfo: GetSystemInfo = async (docker, log, abortSignal) => {
+  const info = (await dockerInfo(docker, abortSignal)) || {};
 
-  log.debug(
-    `System info - CPUs: ${dockerInfo.ncpu}, Memory: ${dockerInfo.memTotal} bytes`,
-  );
+  log.debug(`System info - CPUs: ${info.NCPU}, Memory: ${info.MemTotal} bytes`);
 
   return {
-    ncpu: dockerInfo.NCPU ?? undefined,
-    memTotal: dockerInfo.MemTotal ?? undefined,
+    ncpu: info.NCPU ?? undefined,
+    memTotal: info.MemTotal ?? undefined,
   };
 };
 

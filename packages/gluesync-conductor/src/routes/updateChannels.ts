@@ -116,7 +116,7 @@ const updateChannelsRoutes: FastifyPluginCallback = (fastify, _opts, done) => {
       tags: ['update-channels'],
       summary: 'Save per-component release channels (dev mode only)',
       description:
-        'Replaces the per-component channels with `overrides` ({ "gluesync-chronos": "beta" }); a service left out, or set to null or "default", follows the deployment\'s channel. Core Hub\'s channel also moves the agents. Saved in the compose file (x-gluesync-release-channels), no container is touched. 403 while Core Hub\'s dev mode is off.',
+        'Replaces the per-component channels with `overrides` ({ "gluesync-chronos": "beta" }); a service left out, or set to null or "default", follows the deployment\'s channel. Core Hub\'s channel also moves the agents. Saved in the compose file (x-gluesync-release-channels), no container is touched. 403 while Core Hub\'s dev mode is off, 503 DOCKER_NOT_READY while Docker does not answer.',
       body: {
         type: 'object',
         required: ['overrides'],
@@ -138,6 +138,7 @@ const updateChannelsRoutes: FastifyPluginCallback = (fastify, _opts, done) => {
         400: ERROR_REPLY,
         403: ERROR_REPLY,
         500: ERROR_REPLY,
+        503: ERROR_REPLY,
       },
     },
     preHandler: [requireConfig()],

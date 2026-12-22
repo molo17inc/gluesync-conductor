@@ -880,7 +880,7 @@ const startBackoffice = () => {
 const startDockerProxy = () => {
   const upstreamPath = process.env.DOCKER_UPSTREAM || '/var/run/docker.sock';
   const listenPath = process.env.DOCKER_PROXY_SOCKET || '/sockproxy/docker.sock';
-  // mode: pass | delay | refuse | reset
+  // mode: pass | delay | refuse | reset | hang (accepts and never answers, not even once it is over)
   const chaos = { mode: 'pass', delayMs: 0, until: 0 };
   const current = () => (chaos.until && Date.now() > chaos.until ? 'pass' : chaos.mode);
 
@@ -893,6 +893,11 @@ const startDockerProxy = () => {
     const mode = current();
     if (mode === 'refuse') {
       client.destroy();
+      return;
+    }
+    if (mode === 'hang') {
+      client.on('error', () => client.destroy());
+      client.resume();
       return;
     }
     const connect = () => {

@@ -56,6 +56,7 @@ import {
   runAsContainerActionWhenFree,
 } from './functions/container/doContainersAction/doContainersAction';
 import awaitDecidedOrchestrator from './helpers/orchestrator/awaitDecidedOrchestrator/awaitDecidedOrchestrator';
+import awaitLateOrchestrator from './helpers/orchestrator/awaitLateOrchestrator/awaitLateOrchestrator';
 import reconcileSelfImage from './helpers/swarm/reconcileSelfImage/reconcileSelfImage';
 import { restoreSelfUpdateConfig } from './helpers/swarm/restoreUpdateConfig/restoreUpdateConfig';
 import migrateRoutes from './routes/migrate';
@@ -378,6 +379,20 @@ const resumePipelinesAtStartup = (orchestrator: DecidedOrchestrator): void => {
   watcher.start();
 };
 
+// Docker did not answer in the time startup waits for it. What an interrupted
+// update left paused must not wait for the next start: not awaited, no deadline
+const resumePipelinesOnceDecided = (
+  docker: Readonly<Docker>,
+  logger: Readonly<ReturnType<typeof getLogger>>,
+): void => {
+  awaitLateOrchestrator(docker).then(resumePipelinesAtStartup, error => {
+    logger.warn(
+      { error: error instanceof Error ? error.message : String(error) },
+      '[pipeline-maintenance] could not look for paused pipelines at startup',
+    );
+  });
+};
+
 // What runs once the server listens: adoption and healing depend on the mode
 const runPostListenStartup = async (
   docker: Readonly<Docker>,
@@ -409,6 +424,11 @@ const runPostListenStartup = async (
 
   await prepareForOrchestrator(docker, orchestrator, basePathFinal, logger);
   resumePipelinesAtStartup(orchestrator);
+
+  if (!orchestrator) {
+    resumePipelinesOnceDecided(docker, logger);
+  }
+
   await syncCollectLogsAtStartup(logger);
 
   if (orchestrator?.mode === 'compose' && basePathFinal) {

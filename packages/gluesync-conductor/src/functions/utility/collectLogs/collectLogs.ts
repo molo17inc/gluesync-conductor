@@ -123,7 +123,19 @@ type CommandOptions = Readonly<{
   cwd?: string;
   input?: string;
   useShell?: boolean;
+  // Stops the command when it takes longer (default: no limit)
+  timeoutMs?: number;
 }>;
+
+/**
+ * How long a docker command of the report may take. The CLI has no limit of
+ * its own, and logs are collected exactly when Docker may be hanging: what it
+ * does not answer is noted, and the rest is still collected.
+ */
+export const DOCKER_COMMAND_TIMEOUT_MS = 30_000;
+
+// `docker logs` says nothing while it skips the old part of a large log
+export const DOCKER_LOGS_SILENCE_MS = 120_000;
 
 type FileCollectionOptions = Readonly<{
   excludeDir?: string;
@@ -297,9 +309,29 @@ const runCommandCapture = async (
       : Promise.resolve('');
 
     const initialState: StreamState = { stdout: '', stderr: '' };
+    const output = Promise.all([stdoutPromise, stderrPromise]);
+    // A stopped command breaks its streams before anybody reads this
+    output.catch(() => undefined);
+
+    // Resolves by itself: a process the command started can hold its output
+    // open, and `close` would not come
+    const timer =
+      options.timeoutMs === undefined
+        ? undefined
+        : setTimeout(() => {
+            resolve({
+              exitCode: 1,
+              stdout: '',
+              stderr: `no answer within ${(options.timeoutMs ?? 0) / 1000} s: stopped`,
+            });
+            child.kill('SIGKILL');
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+          }, options.timeoutMs);
 
     const settle = (exitCode: number, fallbackStderr: string): void => {
-      Promise.all([stdoutPromise, stderrPromise]).then(
+      clearTimeout(timer);
+      output.then(
         ([stdout, stderr]) => {
           const afterStdout = appendEvent(initialState, {
             type: 'stdout',
@@ -786,7 +818,9 @@ const writeDockerReport = async (
 
   const sections = await Promise.all(
     commands.map(async entry => {
-      const result = await runCommandCapture(entry.cmd, entry.args);
+      const result = await runCommandCapture(entry.cmd, entry.args, {
+        timeoutMs: DOCKER_COMMAND_TIMEOUT_MS,
+      });
       const body = `${result.stdout}${result.stderr}`.trim();
       const title = `### ${entry.cmd} ${entry.args.join(' ')}`.trim();
 
@@ -887,6 +921,16 @@ const streamDockerLogsToFile = async (
   child.stdout?.pipe(writer, { end: false });
   child.stderr?.pipe(writer, { end: false });
 
+  // No limit on the whole: a long log takes its time. One on the silence
+  const silence = setTimeout(() => {
+    writer.write(
+      `\n[collect-logs] no output for ${DOCKER_LOGS_SILENCE_MS / 1000} s: stopped\n`,
+    );
+    child.kill('SIGKILL');
+  }, DOCKER_LOGS_SILENCE_MS);
+  child.stdout?.on('data', () => silence.refresh());
+  child.stderr?.on('data', () => silence.refresh());
+
   const exitCode = await new Promise<number>(resolve => {
     child.on('error', error => {
       writer.write(
@@ -900,6 +944,7 @@ const streamDockerLogsToFile = async (
     });
   });
 
+  clearTimeout(silence);
   writer.end(`\n[collect-logs] docker logs exit code: ${exitCode}\n`);
   await finished(writer);
 
@@ -925,14 +970,18 @@ const exportDockerContainerLogs = async (
     return [];
   }
 
-  const containersResult = await runCommandCapture('docker', [
-    'ps',
-    '-a',
-    '--format',
-    '{{json .}}',
-  ]);
+  const containersResult = await runCommandCapture(
+    'docker',
+    ['ps', '-a', '--format', '{{json .}}'],
+    { timeoutMs: DOCKER_COMMAND_TIMEOUT_MS },
+  );
 
   if (containersResult.exitCode !== 0) {
+    logger?.warn(
+      { reason: containersResult.stderr },
+      '[collect-logs] could not list the containers: their logs are left out',
+    );
+
     return [];
   }
 
@@ -2623,6 +2672,7 @@ export const collectLogsInternals = {
   resolveCollectLogsRequest,
   formatSize,
   writeDockerReport,
+  streamDockerLogsToFile,
   describeDockerCollection,
 };
 

@@ -5,4 +5,5 @@ export type GetCurrentVersion = (
   composeJson: Readonly<any>,
   serviceId: string,
   dockerReady: boolean,
+  abortSignal?: Readonly<AbortSignal>,
 ) => Promise<string | null>;

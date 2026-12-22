@@ -9,6 +9,7 @@ import fakeSwarmDocker, {
   buildService,
 } from '../../../testing/fakeSwarmDocker';
 import { labStack, labStackWithoutTypes } from '../../../testing/labStack';
+import { shortenAbortTimeouts } from '../../../testing/hangingDocker';
 import loadWithStubs from '../../../testing/loadWithStubs';
 import { ImageNotPublishedError } from '../../../helpers/agentInfo/agentInfo.errors';
 import parseComposeFile from '../../../helpers/composeFile/parseComposeFile/parseComposeFile';
@@ -394,5 +395,34 @@ describe('GET /services/:id/version in swarm mode', () => {
       // The stack file says 3.1.0: the published 3.2.0 is offered
       assert.equal(res.json().data.latestVersionGA, '3.2.0');
     });
+  });
+
+  it('waits once for a Docker that hangs on the container list', async t => {
+    process.env.CONDUCTOR_ORCHESTRATOR = 'compose';
+    resetOrchestratorCache();
+    shortenAbortTimeouts(t);
+    const lists: unknown[] = [];
+    const app = fastify();
+    app.decorate('docker', {
+      listContainers: (options: unknown) => {
+        lists.push(options);
+        return new Promise(() => {
+          /* never */
+        });
+      },
+      getContainer: () => ({}),
+    } as never);
+    app.get('/services/:id/version/:releaseChannel?', handler);
+    await app.ready();
+    t.after(() => app.close());
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/services/gluesync-core-hub/version/ga',
+    });
+
+    assert.equal(res.statusCode, 200);
+    // Core Hub itself: the sweep of the other services does not ask again
+    assert.equal(lists.length, 1);
   });
 });

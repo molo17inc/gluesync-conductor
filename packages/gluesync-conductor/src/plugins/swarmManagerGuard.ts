@@ -1,9 +1,16 @@
+import type Docker from 'dockerode';
 import type { FastifyInstance } from 'fastify';
 import fp from 'fastify-plugin';
-import getOrchestrator, {
+import {
+  ORCHESTRATOR_WAIT_MS,
+  detectedOrchestrator,
   isSwarmRefusedOnPodman,
 } from '../helpers/orchestrator/getOrchestrator/getOrchestrator';
+import waitAtMost from '../helpers/waitAtMost/waitAtMost';
+import buildModeUnknownReply from '../helpers/orchestrator/buildModeUnknownReply/buildModeUnknownReply';
 import buildDiagnosis from '../diagnosis/buildDiagnosis';
+import { BASE_PATH_RETRY_AFTER_SECONDS } from './basePathGuard';
+import READ_ONLY_METHODS from './readOnlyMethods';
 
 // Answered without the Swarm API, so they work on a worker too
 const ALWAYS_ALLOWED: ReadonlyArray<string> = [
@@ -21,10 +28,35 @@ const isAlwaysAllowed = (url: string): boolean => {
   );
 };
 
+// Changes nothing in the installation, and is what support needs when Docker
+// does not work
+const COLLECT_LOGS = '/collect-logs';
+
+const changesServices = (method: string, url: string): boolean =>
+  !READ_ONLY_METHODS.has(method) && url.split('?')[0] !== COLLECT_LOGS;
+
+const verdictOf = async (
+  docker: Readonly<Docker>,
+): Promise<'unsupported' | 'worker' | 'pass'> => {
+  if (await isSwarmRefusedOnPodman(docker)) {
+    return 'unsupported';
+  }
+
+  const orchestrator = await detectedOrchestrator(docker);
+
+  return orchestrator?.mode === 'swarm' && !orchestrator.isManager
+    ? 'worker'
+    : 'pass';
+};
+
 /**
  * Services, tasks and service logs only answer on a swarm manager. A Conductor
  * that landed on a worker says so instead of failing in every route. Swarm
- * asked for on Podman, which has none, is refused the same way.
+ * asked for on Podman, which has none, is refused the same way. A Docker that
+ * does not answer holds a request here for one wait only. A read then goes on:
+ * what needs Docker refuses it, what does not still works. A request that
+ * changes something is refused, since this may still turn out to be a worker
+ * and nothing after this guard asks.
  */
 const swarmManagerGuardPlugin = (
   fastify: Readonly<FastifyInstance>,
@@ -36,7 +68,20 @@ const swarmManagerGuardPlugin = (
       return;
     }
 
-    if (await isSwarmRefusedOnPodman(fastify.docker)) {
+    const verdict = await waitAtMost(
+      verdictOf(fastify.docker),
+      ORCHESTRATOR_WAIT_MS,
+    );
+
+    if (!verdict && changesServices(req.method, req.url)) {
+      await reply
+        .code(503)
+        .header('Retry-After', BASE_PATH_RETRY_AFTER_SECONDS)
+        .send(buildModeUnknownReply());
+      return;
+    }
+
+    if (verdict === 'unsupported') {
       await reply.code(501).send({
         success: false,
         error: 'Docker Swarm is not available on Podman',
@@ -47,9 +92,7 @@ const swarmManagerGuardPlugin = (
       return;
     }
 
-    const orchestrator = await getOrchestrator(fastify.docker);
-
-    if (orchestrator.mode === 'swarm' && !orchestrator.isManager) {
+    if (verdict === 'worker') {
       await reply.code(503).send({
         success: false,
         error: 'Conductor is not running on a swarm manager',

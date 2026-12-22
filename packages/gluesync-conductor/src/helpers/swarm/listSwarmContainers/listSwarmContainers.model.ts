@@ -7,4 +7,5 @@ export type ListSwarmContainers = (
   docker: Readonly<Docker>,
   namespace: string,
   composeJson: Readonly<Partial<ComposeFile>>,
+  abortSignal?: Readonly<AbortSignal>,
 ) => Promise<ReadonlyArray<ListContainerItem>>;

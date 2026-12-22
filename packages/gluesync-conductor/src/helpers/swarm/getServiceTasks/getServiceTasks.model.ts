@@ -8,6 +8,8 @@ export type GetServiceTasksOptions = Readonly<{
   includeStopped?: boolean;
   // Look node hostnames up (default true); one `listNodes` call
   resolveNodes?: boolean;
+  // Closes the request when it fires
+  abortSignal?: AbortSignal;
 }>;
 
 // Newest first
