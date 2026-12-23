@@ -35,6 +35,8 @@ export type FakeSwarmOptions = Readonly<{
   digests?: Readonly<Record<string, string>>;
   // Rejects `distribution()` of every image with this error
   distributionError?: Error;
+  // What `getTask(id).logs()` answers
+  taskLog?: string;
 }>;
 
 // What the helpers asked of the fake, for the specs to look at
@@ -161,6 +163,7 @@ const fakeSwarmDocker = ({
   selfInspectFails = false,
   digests = {},
   distributionError,
+  taskLog = '',
 }: FakeSwarmOptions = {}) => {
   const calls: SwarmCalls = {
     listServices: [],
@@ -233,6 +236,7 @@ const fakeSwarmDocker = ({
         return { Id: id, Config: { Image: selfImage, Labels: {} } };
       },
     }),
+    getTask: () => ({ logs: async () => Buffer.from(taskLog) }),
     getImage: (name: string) => ({
       distribution: async () => {
         calls.distributions.push(name);

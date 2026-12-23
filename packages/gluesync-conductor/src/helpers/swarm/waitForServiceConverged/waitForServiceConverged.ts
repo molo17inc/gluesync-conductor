@@ -1,8 +1,14 @@
 import type Docker from 'dockerode';
 
 import { getLogger } from '../../../utils/logger';
-import { createAnswerMemory } from '../../coreHubAnswer/coreHubAnswer';
-import { AnswerMemory } from '../../coreHubAnswer/coreHubAnswer.model';
+import {
+  createAnswerMemory,
+  hadOpenedDatabase,
+} from '../../coreHubAnswer/coreHubAnswer';
+import {
+  AnswerMemory,
+  LogSource,
+} from '../../coreHubAnswer/coreHubAnswer.model';
 import describeFailure from '../../describeFailure/describeFailure';
 import isTransientDockerConnError from '../../dockerode/isTransientDockerConnError/isTransientDockerConnError';
 import waitForDockerOutage from '../../dockerode/waitForDockerOutage/waitForDockerOutage';
@@ -162,15 +168,21 @@ const ENDED_TASK_STATES: ReadonlySet<string> = new Set([
   'complete',
 ]);
 
+// databaseOpen: the log of the ended task says that Core Hub had opened its
+// database, though it never answered
+type Crash = Readonly<{ reason: string; databaseOpen: boolean }>;
+
 type CrashWatch = (
   verdict: Verdict,
   observation: Observation,
-) => Promise<string | undefined>;
+) => Promise<Crash | undefined>;
 
 // Swarm replaces a crashed task with a new one, which converges again: only the
 // tasks that converged first tell that the version does not stay up. Resolves to
 // why one of them ended, if one did. A task that Swarm moved to another node is
-// `shutdown`, not a crash.
+// `shutdown`, not a crash. Tasks end as `failed` too when the Docker daemon
+// restarts: once Docker did not answer, the tasks that converge next are
+// followed instead.
 const createCrashWatch = (
   docker: Readonly<Docker>,
   fullName: string,
@@ -179,6 +191,8 @@ const createCrashWatch = (
 
   return async (verdict, observation) => {
     if (observation.kind === 'error') {
+      first.delete('tasks');
+
       return undefined;
     }
 
@@ -207,7 +221,15 @@ const createCrashWatch = (
         watched.includes(task.taskId) && ENDED_TASK_STATES.has(task.state),
     );
 
-    return ended ? `${fullName} is not staying up after the update` : undefined;
+    return ended
+      ? {
+          reason: `${fullName} is not staying up after the update`,
+          databaseOpen: await hadOpenedDatabase(
+            // dockerode's types leave out the log of a task
+            docker.getTask(ended.taskId) as unknown as LogSource,
+          ),
+        }
+      : undefined;
   };
 };
 
@@ -232,8 +254,9 @@ const converged = (heard: AnswerMemory): ConvergeResult => {
  *
  * With a `probe` (Core Hub) staying converged is not enough: a database
  * migration that fails takes Core Hub down only later. The wait goes on until
- * Core Hub answers, and a task that ends meanwhile is a failure (`served` when
- * Core Hub had answered before). Converged without an answer when the time is up
+ * Core Hub answers, and for one more window after that. A task that ends
+ * meanwhile is a failure (`served` when Core Hub had answered before, or its log
+ * says that its database was open). Converged without an answer when the time is up
  * is not a failure: `answer` is then `silent`.
  */
 const waitForServiceConverged: WaitForServiceConverged = async (
@@ -296,10 +319,13 @@ const waitForServiceConverged: WaitForServiceConverged = async (
     }
   };
 
-  const fail = async (reason: string): Promise<ConvergeResult> => ({
+  const fail = async (
+    reason: string,
+    databaseOpen = heard.answer() === 'serving',
+  ): Promise<ConvergeResult> => ({
     ok: false,
     reason: `${reason}${await latestFailure(docker, fullName)}`,
-    ...(heard.answer() === 'serving' && { served: true }),
+    ...(databaseOpen && { served: true }),
   });
 
   // Swarm gave up. Once it rolls back, the service is no longer on the version
@@ -318,15 +344,17 @@ const waitForServiceConverged: WaitForServiceConverged = async (
       : result;
   };
 
-  // Core Hub only. Resolves to why it failed, if it did.
+  // Core Hub only. `crash`: why it failed, if it did; `answered`: it said
+  // something new, so the window starts over.
   const listen = async (
     verdict: Verdict,
     observation: Observation,
-  ): Promise<string | undefined> => {
+  ): Promise<Readonly<{ crash?: Crash; answered: boolean }>> => {
     if (!probe) {
-      return undefined;
+      return { answered: false };
     }
 
+    const before = heard.answer();
     const crash = await crashOf(verdict, observation);
 
     // A service stopped at zero replicas has nothing to ask
@@ -339,7 +367,7 @@ const waitForServiceConverged: WaitForServiceConverged = async (
       await heard.ask(probe);
     }
 
-    return crash;
+    return { crash, answered: heard.answer() !== before };
   };
 
   // stableSince: converged since then; pulledMs: time spent pulling so far,
@@ -368,13 +396,17 @@ const waitForServiceConverged: WaitForServiceConverged = async (
       return failedUpdate(verdict.reason, observation);
     }
 
-    const crash = await listen(verdict, observation);
+    const { crash, answered } = await listen(verdict, observation);
 
     if (crash) {
-      return fail(crash);
+      return fail(
+        crash.reason,
+        crash.databaseOpen || heard.answer() === 'serving',
+      );
     }
 
-    const since = verdict.kind === 'converged' ? (stableSince ?? at) : null;
+    const stillSince = answered ? null : stableSince;
+    const since = verdict.kind === 'converged' ? (stillSince ?? at) : null;
     const pulled =
       pulledMs +
       (verdict.kind === 'pending' && verdict.pulling ? at - lastAt : 0);

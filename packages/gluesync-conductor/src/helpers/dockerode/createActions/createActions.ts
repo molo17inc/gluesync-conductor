@@ -23,6 +23,7 @@ import { enableUpdateMode } from '../../../plugins/apiBlockerAsUpdating';
 import restartWindowsDependentServices from '../restartWindowsDependentServices/restartWindowsDependentServices';
 import { retryCmd } from '../retryHelper/retryHelper';
 import verifyServiceStable from '../../verifyServiceStable/verifyServiceStable';
+import { CoreHubKeptError } from '../../coreHubAnswer/coreHubAnswer.errors';
 import createCoreHubProbe, {
   SILENT_CORE_HUB_NOTE,
 } from '../../coreHubAnswer/coreHubAnswer';
@@ -274,17 +275,28 @@ const composeActions = ({
 
       // "up" succeeds even when the new image crashes right away: only report
       // success once the container has stayed up, and Core Hub once it answers.
+      const restartDependents = (): Promise<string> =>
+        restartWindowsDependentServices(
+          docker,
+          runCmd,
+          filename,
+          id,
+          CHRONOS_SERVICE,
+          CONDUCTOR_SERVICE,
+        );
       const probe = await createCoreHubProbe(id);
-      const { answer } = await verifyServiceStable(docker, id, { probe });
+      const { answer } = await verifyServiceStable(docker, id, {
+        probe,
+      }).catch(async (error: unknown) => {
+        // It stays on the new container: Chronos has to reach that one once it
+        // is back
+        if (windowsCoreHub && error instanceof CoreHubKeptError) {
+          await restartDependents();
+        }
+        throw error;
+      });
       const done = windowsCoreHub
-        ? await restartWindowsDependentServices(
-            docker,
-            runCmd,
-            filename,
-            id,
-            CHRONOS_SERVICE,
-            CONDUCTOR_SERVICE,
-          )
+        ? await restartDependents()
         : `Agent ${id} updated and restarted.`;
 
       return answer === 'silent' ? `${done}${SILENT_CORE_HUB_NOTE}` : done;

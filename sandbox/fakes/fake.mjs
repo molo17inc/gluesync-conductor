@@ -41,6 +41,19 @@ if (CRASHES) {
   setTimeout(() => process.exit(3), afterMs);
 }
 
+// A release that answers and then crashes, the first time it runs only (FAKE_CRASH_ONCE_AFTER_MS): the
+// marker sits next to the state file, which survives the container.
+const crashOnce = () => {
+  const afterMs = Number(process.env.FAKE_CRASH_ONCE_AFTER_MS || 0);
+  const marker = `/opt/gluesync/data/fake-crashed-once-${VERSION}`;
+  if (!afterMs || fs.existsSync(marker)) return;
+  setTimeout(() => {
+    fs.writeFileSync(marker, '');
+    log('error', 'crashing once on purpose, after answering', { afterMs });
+    process.exit(3);
+  }, afterMs);
+};
+
 const readJson = (file, fallback) => {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -482,6 +495,7 @@ const startCoreHub = async () => {
   server.listen(1717, () => {
     log('info', 'fake corehub listening', { port: 1717 });
     markReady();
+    crashOnce();
   });
 };
 

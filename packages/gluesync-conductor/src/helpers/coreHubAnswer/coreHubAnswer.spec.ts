@@ -214,6 +214,42 @@ describe('coreHubAnswer', () => {
     });
   });
 
+  describe('hadOpenedDatabase', () => {
+    it('knows a Core Hub that could not open its port by its log', async () => {
+      const { hadOpenedDatabase } = load();
+      const asked: unknown[] = [];
+      assert.equal(
+        await hadOpenedDatabase({
+          logs: async options => {
+            asked.push(options);
+            return Buffer.from(
+              'ERROR The Gluesync web server could not start on port 1717: CoreHub is exiting\njava.io.IOException',
+            );
+          },
+        }),
+        true,
+      );
+      assert.deepEqual(asked, [{ stdout: true, stderr: true, tail: 1000 }]);
+      assert.equal(
+        await hadOpenedDatabase({ logs: async () => 'migration failed' }),
+        false,
+      );
+    });
+
+    it('says no when the log cannot be read', async () => {
+      const { hadOpenedDatabase, warnings } = load();
+      assert.equal(
+        await hadOpenedDatabase({
+          logs: async () => {
+            throw new Error('logging driver does not support reading');
+          },
+        }),
+        false,
+      );
+      assert.equal(warnings.length, 1);
+    });
+  });
+
   describe('createAnswerMemory', () => {
     it('keeps serving for good, and a standby over a later silence', async () => {
       const memory = load().createAnswerMemory();

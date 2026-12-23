@@ -179,9 +179,10 @@ const runUpdate = async ({
   // service of the update set is checked to be running. On Swarm the update
   // action has already used Swarm's own rollback: what is left is the outage
   // case, and the final check of every service.
-  // A Core Hub that failed after it had answered stays on the new version, in
-  // the compose file too: its database is migrated, the previous version could
-  // not open it. It is known to be failing: no final check for it.
+  // A Core Hub that failed with its database open stays on the new version, in
+  // the compose file too: the previous version cannot open a migrated one. It
+  // was up, so Docker's restart policy starts it again, also after an outage of
+  // Docker: no final check for it.
   const kept = orderedIds.filter((_, index) => isKept(results[index]));
   const rollbacks = orderedIds
     .filter((_, index) => results[index].status === 'rejected')

@@ -3,6 +3,7 @@ import { getLogger } from '../../utils/logger';
 import {
   containerAddresses,
   createAnswerMemory,
+  hadOpenedDatabase,
 } from '../coreHubAnswer/coreHubAnswer';
 import { CoreHubKeptError } from '../coreHubAnswer/coreHubAnswer.errors';
 import describeFailure from '../describeFailure/describeFailure';
@@ -27,6 +28,7 @@ const envMs = (name: string, fallbackSeconds: number): number => {
 };
 
 type Observation = Readonly<{
+  containerId: string;
   state: string;
   restartCount: number;
   health: string | null;
@@ -69,10 +71,12 @@ const failureOf = (
  *
  * With a `probe` (Core Hub, which has no healthcheck) staying up is not enough:
  * a database migration that fails takes Core Hub down only after the window. The
- * check goes on until Core Hub answers, watching for a crash meanwhile:
- * - a crash before any answer is a failure like the others, to roll back;
- * - a failure after it answered throws CoreHubKeptError: the database is
- *   migrated, the previous version could not open it;
+ * check goes on until Core Hub answers, and for one more window after that,
+ * watching for a crash meanwhile:
+ * - a crash before any answer is a failure like the others, to roll back,
+ *   unless its log says that its database was already open;
+ * - with the database open, by an answer or by the log, a failure throws
+ *   CoreHubKeptError: the previous version cannot open a migrated database;
  * - still running without an answer when the time is up is not a failure, a
  *   migration may take longer than that: it resolves with `silent`.
  */
@@ -103,6 +107,7 @@ const verifyServiceStable: VerifyServiceStable = async (
     }
     const inspect = await docker.getContainer(container.Id).inspect();
     return {
+      containerId: container.Id,
       state: inspect.State.Restarting ? 'restarting' : inspect.State.Status,
       restartCount: inspect.RestartCount,
       health: inspect.State.Health?.Status ?? null,
@@ -132,11 +137,19 @@ const verifyServiceStable: VerifyServiceStable = async (
   };
 
   const heard = createAnswerMemory();
-  const listen = async (o: Observation): Promise<void> => {
+  // Resolves to true when Core Hub said something new: the window starts over
+  const listen = async (o: Observation): Promise<boolean> => {
+    const before = heard.answer();
     if (probe && o.state === 'running') {
       await heard.ask(() => probe(o.addresses));
     }
+    return heard.answer() !== before;
   };
+
+  const failed = async (o: Observation, reason: string): Promise<Error> =>
+    probe && (await hadOpenedDatabase(docker.getContainer(o.containerId)))
+      ? new CoreHubKeptError(reason)
+      : new Error(reason);
 
   const outcome = (): VerifyOutcome => {
     const answer = heard.answer();
@@ -156,13 +169,14 @@ const verifyServiceStable: VerifyServiceStable = async (
     const base = baseline ?? o.restartCount;
     const failure = failureOf(serviceId, o, base);
     if (failure) {
-      throw new Error(failure);
+      throw await failed(o, failure);
     }
-    await listen(o);
+    const answered = await listen(o);
 
     const healthyEnough =
       o.state === 'running' && (!o.health || o.health === 'healthy');
-    const since = healthyEnough ? (stableSince ?? Date.now()) : null;
+    const stillSince = answered ? null : stableSince;
+    const since = healthyEnough ? (stillSince ?? Date.now()) : null;
     const waitingForAnswer = heard.answer() === 'silent';
     if (since !== null && Date.now() - since >= windowMs && !waitingForAnswer) {
       logger.info(
@@ -190,7 +204,7 @@ const verifyServiceStable: VerifyServiceStable = async (
   try {
     return await poll(null, null);
   } catch (error) {
-    if (heard.answer() === 'serving') {
+    if (heard.answer() === 'serving' && !(error instanceof CoreHubKeptError)) {
       throw new CoreHubKeptError(describeFailure(error));
     }
     throw error;

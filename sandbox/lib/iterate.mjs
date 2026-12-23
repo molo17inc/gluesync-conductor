@@ -332,6 +332,7 @@ const runIteration = async (ctx, i, profile, k) => {
       crash: plan.crashImages || [],
       crashAfterMs: plan.crashAfterMs,
       startDelayMs: plan.startDelayMs,
+      crashOnceMs: plan.crashOnceMs,
     });
     const catalogVersions = { ...target, ...plan.catalog };
     await backofficeAdmin('/__sandbox/catalog', catalogFor(catalogVersions));

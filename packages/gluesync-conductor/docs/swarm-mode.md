@@ -151,13 +151,16 @@ within `UPDATE_VERIFY_MAX_WAIT_SECONDS` (default 180). `rollback_completed`,
 `rollback_paused` or `paused` count as failure.
 
 Core Hub also has to answer (README, "Updates: when an updated service counts as
-good"): once it is converged the Conductor asks it by service name, until it
-answers or `UPDATE_VERIFY_MAX_WAIT_SECONDS` is over. Swarm replaces a crashed
+good"): once it is converged the Conductor asks it by service name until it
+answers, and then it has to stay converged for `UPDATE_VERIFY_SECONDS` more, all
+within `UPDATE_VERIFY_MAX_WAIT_SECONDS`. Swarm replaces a crashed
 task with a new one that converges again, so meanwhile the Conductor follows the
 tasks that converged first: one that ends (`failed`, `rejected`, `complete`; not
-`shutdown`, a task moved to another node) fails the update. Without an answer
-before, the service is rolled back. After an answer it is not, because the
-database is migrated. That rule is the Conductor's: a task that fails inside
+`shutdown`, a task moved to another node) fails the update. A restart of the
+Docker daemon ends tasks as `failed` too, so after one the Conductor follows the
+tasks that converge next. Without an answer before, the service is rolled back.
+After an answer, or when the log of the ended task says that only its port could
+not be opened, it is not, because its database is open on the new version. That rule is the Conductor's: a task that fails inside
 Swarm's own monitor window (`UpdateConfig.Monitor`) is rolled back by Swarm by
 itself, whether Core Hub had answered or not.
 `UPDATE_VERIFY_CORE_HUB_ANSWER=false` turns the question off.

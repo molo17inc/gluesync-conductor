@@ -19,6 +19,7 @@ import {
   AnswerMemory,
   CoreHubAnswer,
   CreateCoreHubProbe,
+  LogSource,
   ReachableContainer,
 } from './coreHubAnswer.model';
 
@@ -157,6 +158,37 @@ export const createAnswerMemory = (): AnswerMemory => {
     },
     answer: () => heard.get('answer'),
   };
+};
+
+// The one exit Core Hub takes between opening its database and answering: its
+// port or its certificate cannot be used. Every version since 2.2.11 logs it.
+const PORT_NOT_OPENED = 'The Gluesync web server could not start on port';
+// The stack trace follows the line, and nothing after it
+const LOG_TAIL = 1000;
+
+/**
+ * Whether a Core Hub that crashed without an answer had opened its database all
+ * the same, by its log. A log that cannot be read says no.
+ */
+export const hadOpenedDatabase = async (
+  source: LogSource,
+): Promise<boolean> => {
+  try {
+    const log = await source.logs({
+      stdout: true,
+      stderr: true,
+      tail: LOG_TAIL,
+    });
+
+    return String(log).includes(PORT_NOT_OPENED);
+  } catch (error) {
+    getLogger().warn(
+      { error: describeFailure(error) },
+      `${LOG} could not read the log of the crashed Core Hub`,
+    );
+
+    return false;
+  }
 };
 
 /** What the reply of an update adds for a Core Hub that is up but `silent`. */
