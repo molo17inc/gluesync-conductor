@@ -162,6 +162,10 @@ not, because its database is open on the new version. That rule is the
 Conductor's: a task that fails inside Swarm's own monitor window
 (`UpdateConfig.Monitor`) is rolled back by Swarm by itself, whether Core Hub had
 answered or not.
+
+Core Hub cannot be asked while a healthcheck you added keeps its task in
+`starting`: the service is not converged then, and one that still is not when
+`UPDATE_VERIFY_MAX_WAIT_SECONDS` are over is rolled back like any other.
 `UPDATE_VERIFY_CORE_HUB_ANSWER=false` turns the question off.
 
 Swarm pulls the new image while the task starts (compose pulls before `up`), so

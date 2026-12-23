@@ -1,7 +1,10 @@
 import type Docker from 'dockerode';
 
 import { readComposeFile } from '../../composeFile/readComposeFile/readComposeFile';
+import type { NewCoreHub } from '../../coreHubRecovered/coreHubRecovered.model';
+import { hasCoreHubRecovered } from '../../coreHubRecovered/coreHubRecovered';
 import describeFailure from '../../describeFailure/describeFailure';
+import { getLogger } from '../../../utils/logger';
 import type { RestoreStrategy } from '../../rollbackServiceImages/rollbackServiceImages.model';
 import fingerprintSwarmServices from '../fingerprintSwarmServices/fingerprintSwarmServices';
 import getService from '../getService/getService';
@@ -83,6 +86,34 @@ const inspectService = async (
       };
 };
 
+// The service on the version of the update: undefined once Swarm, or the update
+// itself, has put it back. Its name reaches the tasks that run, so it is only
+// asked when all of them are new.
+const findNewService = async (
+  docker: Readonly<Docker>,
+  fullName: string,
+  id: string,
+  previousImage: string,
+): Promise<NewCoreHub | undefined> => {
+  const { image } = await getService(docker, fullName);
+  const previous = comparable(previousImage);
+
+  if (!previous || image === previous) {
+    return undefined;
+  }
+
+  const running = (
+    await getServiceTasks(docker, fullName, { resolveNodes: false })
+  ).filter(task => task.state === 'running');
+
+  return {
+    addresses:
+      running.length > 0 && running.every(task => task.image === image)
+        ? [id]
+        : [],
+  };
+};
+
 const swarmRestore: SwarmRestore = namespace => {
   const fullName = (id: string): string => `${namespace}_${id}`;
 
@@ -157,6 +188,26 @@ const swarmRestore: SwarmRestore = namespace => {
   return {
     fingerprint: (docker, ids) =>
       fingerprintSwarmServices(docker, namespace, ids),
+    hasRecovered: (docker, id, previousImage) =>
+      hasCoreHubRecovered(id, () =>
+        findNewService(docker, fullName(id), id, previousImage),
+      ),
+    // The service's own update settings, as after a good rollout. Without them
+    // the next stack deploy only rolls it out once more.
+    settleKept: async (docker, id) => {
+      try {
+        await retryOnDockerOutage(
+          docker,
+          `restore update settings of ${id}`,
+          () => restoreUpdateConfig(docker, fullName(id)),
+        );
+      } catch (error) {
+        getLogger().warn(
+          { service: id, error: describeFailure(error) },
+          '[swarm] could not restore the update settings of the service',
+        );
+      }
+    },
     bringUp: async (docker, id) => {
       try {
         return await putOnStackImage(docker, id);

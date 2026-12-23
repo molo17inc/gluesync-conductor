@@ -60,7 +60,7 @@ const readSettings = async (serviceId: string): Promise<Settings> => {
   }
 };
 
-// Any answer counts, a redirect or a 401 too: a Core Hub before 2.3.1 has no
+// Any answer counts, a redirect or a 401 too: an older Core Hub has no
 // /health. Only a 5xx does not.
 const serves = async (url: string): Promise<true> => {
   await axios.get(url, {
