@@ -11,6 +11,8 @@ const here = (p: string): string => path.resolve(__dirname, p);
 type Setup = Readonly<{
   upFails?: ReadonlySet<string>;
   writeError?: Error;
+  // How many writes of the compose file work before writeError
+  writesBefore?: number;
   dockerDownError?: Error;
   // What the next look at a service finds, per service; the last one repeats.
   observations?: Readonly<Record<string, ReadonlyArray<ServiceObservation>>>;
@@ -34,6 +36,7 @@ const stopped: ServiceObservation = {
 const load = ({
   upFails = new Set<string>(),
   writeError,
+  writesBefore = 0,
   dockerDownError,
   observations = {},
   now = {},
@@ -60,7 +63,7 @@ const load = ({
       },
       [here('../composeFile/writeComposeFile/writeComposeFile')]: {
         default: async (compose: typeof files.current) => {
-          if (writeError) {
+          if (writeError && written.length >= writesBefore) {
             throw writeError;
           }
           written.push(compose);
@@ -252,6 +255,27 @@ describe('rollbackServiceImages', () => {
       grafana: { image: 'grafana:new' },
       chronos: { image: 'chronos:0' },
     });
+  });
+
+  it('does not bring the previous version up when it cannot write that Core Hub stays', async () => {
+    const { rollback, events } = load({
+      now: { grafana: 'g2', chronos: 'c1' },
+      recovered: new Set(['grafana']),
+      writeError: Object.assign(new Error('write ENOSPC'), { code: 'ENOSPC' }),
+      writesBefore: 1,
+      observations: {
+        grafana: [up('grafana:new')],
+        chronos: [up('chronos:1')],
+      },
+    });
+    const [outcome] = await rollback(
+      [{ id: 'grafana', image: 'grafana:old' }],
+      restore(),
+    );
+    assert.deepEqual(ups(events), []);
+    assert.equal(outcome.kept, true);
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.error ?? '', /compose file .*grafana:new/);
   });
 
   it('starts a service whose container runs another image than the compose file', async () => {
