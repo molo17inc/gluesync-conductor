@@ -172,6 +172,14 @@ const ENDED_TASK_STATES: ReadonlySet<string> = new Set([
 // database, though it never answered
 type Crash = Readonly<{ reason: string; databaseOpen: boolean }>;
 
+// How a container ends when its Docker daemon stops (SIGTERM, 143) or is found
+// dead by the next one (255). Swarm calls that a failed task too. Core Hub ends
+// with 1 on its own, 137 when it is killed for its memory.
+const ENDED_BY_DAEMON = /non-zero exit \((143|255)\)/;
+
+const hasCrashed = (task: SwarmTask): boolean =>
+  ENDED_TASK_STATES.has(task.state) && !ENDED_BY_DAEMON.test(task.err ?? '');
+
 type CrashWatch = (
   verdict: Verdict,
   observation: Observation,
@@ -179,10 +187,9 @@ type CrashWatch = (
 
 // Swarm replaces a crashed task with a new one, which converges again: only the
 // tasks that converged first tell that the version does not stay up. Resolves to
-// why one of them ended, if one did. A task that Swarm moved to another node is
-// `shutdown`, not a crash. Tasks end as `failed` too when the Docker daemon
-// restarts: once Docker did not answer, the tasks that converge next are
-// followed instead.
+// why one of them ended, if one did. Tasks that ended without a crash (moved to
+// another node, ended by a Docker daemon that stopped, or gone while Docker did
+// not answer) are replaced by the ones that converge next.
 const createCrashWatch = (
   docker: Readonly<Docker>,
   fullName: string,
@@ -197,39 +204,39 @@ const createCrashWatch = (
     }
 
     const current = observation.tasks.map(task => task.taskId);
-    const watched = first.get('tasks');
+    const watched = first.get('tasks') ?? [];
 
-    if (!watched) {
-      if (verdict.kind === 'converged') {
-        first.set('tasks', current);
-      }
-
-      return undefined;
-    }
-
-    if (watched.every(id => current.includes(id))) {
+    if (watched.length > 0 && watched.every(id => current.includes(id))) {
       return undefined;
     }
 
     // Docker not answering this one is left to the next look
-    const all = await getServiceTasks(docker, fullName, {
-      includeStopped: true,
-      resolveNodes: false,
-    }).catch(() => []);
-    const ended = all.find(
-      task =>
-        watched.includes(task.taskId) && ENDED_TASK_STATES.has(task.state),
+    const all =
+      watched.length === 0
+        ? []
+        : await getServiceTasks(docker, fullName, {
+            includeStopped: true,
+            resolveNodes: false,
+          }).catch(() => undefined);
+    const crashed = all?.find(
+      task => watched.includes(task.taskId) && hasCrashed(task),
     );
 
-    return ended
-      ? {
-          reason: `${fullName} is not staying up after the update`,
-          databaseOpen: await hadOpenedDatabase(
-            // dockerode's types leave out the log of a task
-            docker.getTask(ended.taskId) as unknown as LogSource,
-          ),
-        }
-      : undefined;
+    if (crashed) {
+      return {
+        reason: `${fullName} is not staying up after the update`,
+        databaseOpen: await hadOpenedDatabase(
+          // dockerode's types leave out the log of a task
+          docker.getTask(crashed.taskId) as unknown as LogSource,
+        ),
+      };
+    }
+
+    if (all && verdict.kind === 'converged') {
+      first.set('tasks', current);
+    }
+
+    return undefined;
   };
 };
 
@@ -434,7 +441,7 @@ const waitForServiceConverged: WaitForServiceConverged = async (
     if (timedOut && probe && verdict.kind === 'converged') {
       logger.warn(
         { service: fullName, waitedMs: at - started, answer: heard.answer() },
-        '[swarm] the time is up with the service running but not ready: not rolled back, it may only be slow',
+        '[swarm] the time is up with the service still running: not rolled back',
       );
 
       return converged(heard);

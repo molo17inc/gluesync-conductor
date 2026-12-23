@@ -323,14 +323,14 @@ Every service has to stay up for `UPDATE_VERIFY_SECONDS`, and be healthy when it
 
 | What Core Hub does | Outcome |
 |---|---|
-| Answers, and stays up for `UPDATE_VERIFY_SECONDS` after that | `OK` |
-| Restarts or exits before it ever answered | `ERROR`, rolled back to the previous image. A migration that fails leaves the database as it was |
+| Answers, and stays up for `UPDATE_VERIFY_SECONDS` after that, or until `UPDATE_VERIFY_MAX_WAIT_SECONDS` are over | `OK` |
+| Restarts or exits before it ever answered | `ERROR`, rolled back to the previous image, for a migration that failed: the previous version can still open the database. The rollback waits for the other services of the update, so the Conductor asks once more right before it (not on Swarm, which does not wait): a Core Hub that came up meanwhile is not rolled back |
 | Restarts or exits before it answered, and its log says `The Gluesync web server could not start on port …` | `ERROR`, **not** rolled back: it had already opened its database, as in the next row |
-| Answers, then restarts or exits before the check is over | `ERROR`, **not** rolled back: it has opened its database, and the previous version cannot open a migrated one. The compose or stack file keeps the new image |
+| Answers, then restarts or exits before the check is over | `ERROR`, **not** rolled back: it has opened its database, and the previous version cannot open a migrated one. The compose or stack file keeps the new image, also when the two versions happen to have the same database: the Conductor cannot tell. Look at its log, then update to a version that works |
 | Still runs after `UPDATE_VERIFY_MAX_WAIT_SECONDS` without an answer | `OK`, and the message says that it has not answered yet: a long migration is not a failure |
 | Still has a healthcheck (one you added) on `starting` after `UPDATE_VERIFY_MAX_WAIT_SECONDS` | As above: `OK`, with the message only when it has not answered |
 
-A Core Hub that crashes for the first time after the check is over is not noticed by the update.
+A Core Hub that crashes for the first time after the check is over is not noticed by the update. One that is killed after its migration but before it answers looks like one whose migration failed, and is rolled back.
 
 | Variable | Default | Meaning |
 |---|---|---|

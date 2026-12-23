@@ -25,9 +25,9 @@ const agent = new https.Agent({ rejectUnauthorized: false }); // NOSONAR
 const controlPort = (): string =>
   process.env.GS_DR_CONTROL_PORT?.trim() || String(CONTROL_PORT);
 
-const roleAt = async (url: string): Promise<string> => {
+const roleAt = async (url: string, timeout: number): Promise<string> => {
   const reply = await axios.get<{ role?: string }>(url, {
-    timeout: PROBE_TIMEOUT_MS,
+    timeout,
     httpsAgent: agent,
     proxy: false,
   });
@@ -42,12 +42,14 @@ const roleAt = async (url: string): Promise<string> => {
  */
 export const readDisasterRecoveryRoleAt = async (
   address: string,
+  // Of each of the two requests
+  timeoutMs = PROBE_TIMEOUT_MS,
 ): Promise<string> => {
   const host = `${address}:${controlPort()}`;
   try {
-    return await roleAt(`https://${host}/health`);
+    return await roleAt(`https://${host}/health`, timeoutMs);
   } catch {
-    return roleAt(`http://${host}/health`);
+    return roleAt(`http://${host}/health`, timeoutMs);
   }
 };
 
