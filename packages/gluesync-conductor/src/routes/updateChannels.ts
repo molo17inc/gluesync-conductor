@@ -106,7 +106,12 @@ const updateChannelsRoutes: FastifyPluginCallback = (fastify, _opts, done) => {
           },
         },
       },
-      response: { 200: VIEW_REPLY, 500: ERROR_REPLY, 502: ERROR_REPLY },
+      response: {
+        200: VIEW_REPLY,
+        500: ERROR_REPLY,
+        502: ERROR_REPLY,
+        503: CONTROL_OPERATION_REPLY_SCHEMA,
+      },
     },
     preHandler: [requireControl()],
     handler: getUpdateChannels,

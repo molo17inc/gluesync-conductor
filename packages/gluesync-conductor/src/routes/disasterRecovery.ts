@@ -8,6 +8,7 @@ import setupFirstSite from '../functions/disasterRecovery/setupFirstSite/setupFi
 import { requireConfig } from '../security';
 import {
   DIAGNOSIS_REPLY_PROPERTY,
+  CONTROL_OPERATION_REPLY_SCHEMA,
   DISK_FULL_REPLY_SCHEMA,
 } from '../diagnosis/diagnosisReplySchema';
 
@@ -128,6 +129,7 @@ const disasterRecoveryRoutes: FastifyPluginCallback = (
         }),
         403: REFUSED_STATES[403],
         500: errorReply('The compose file could not be read.'),
+        503: CONTROL_OPERATION_REPLY_SCHEMA,
       },
     },
     preHandler: [requireConfig()],

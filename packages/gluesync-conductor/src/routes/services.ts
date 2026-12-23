@@ -363,6 +363,7 @@ const serviceRoutes = async (fastify: Readonly<FastifyInstance>) => {
           required: ['success', 'error'],
           additionalProperties: false,
         },
+        503: CONTROL_OPERATION_REPLY_SCHEMA,
         500: {
           type: 'object',
           properties: {
@@ -426,6 +427,7 @@ const serviceRoutes = async (fastify: Readonly<FastifyInstance>) => {
           required: ['success', 'error'],
           additionalProperties: false,
         },
+        503: CONTROL_OPERATION_REPLY_SCHEMA,
         500: {
           type: 'object',
           properties: {
@@ -539,7 +541,7 @@ const serviceRoutes = async (fastify: Readonly<FastifyInstance>) => {
         503: {
           type: 'object',
           description:
-            'The MOLO17 update service is down, or Conductor itself is not ready (updating, Docker starting). `diagnosis.owner` tells which.',
+            'The MOLO17 update service is down, or Conductor itself is not ready (updating, Docker starting), or Gluesync Control is updating, restoring or rolling back the stack and the compose file could not be read (`diagnosis.code` CONTROL_OPERATION_RUNNING: try again when it has finished). `diagnosis.owner` tells which.',
           properties: {
             success: { type: 'boolean', const: false },
             error: { type: 'string' },

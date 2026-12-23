@@ -11,6 +11,7 @@ import normalizeReleaseChannel from '../helpers/normalizeReleaseChannel/normaliz
 import { requireContainerAction } from '../security';
 import {
   DIAGNOSIS_REPLY_PROPERTY,
+  CONTROL_OPERATION_REPLY_SCHEMA,
   DISK_FULL_REPLY_SCHEMA,
 } from '../diagnosis/diagnosisReplySchema';
 
@@ -353,6 +354,7 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
             },
           },
         },
+        503: CONTROL_OPERATION_REPLY_SCHEMA,
       },
     },
     handler: listContainers,
