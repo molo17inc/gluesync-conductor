@@ -31,6 +31,7 @@ export const callConductor = async (ctx, label, method, p, { token, cookie, body
     ms: res.ms,
     error: res.error,
     contentType: res.headers?.['content-type'],
+    ...(res.headers?.['retry-after'] ? { retryAfter: res.headers['retry-after'] } : {}),
     json: res.json,
     text: res.json === undefined ? res.text?.slice(0, 1000) : undefined,
   };
@@ -277,8 +278,11 @@ export const waitConductor = async ({ notId, tag, timeoutMs = 240000 } = {}) =>
 // the new container is waited for the same way.
 const healerVerdict = /\[conductor-healer\] (nothing to heal|reboot needed to heal)/;
 
+// Only this start of the container: a Docker restart keeps the id and the logs, and the verdict of
+// the run before the restart must not pass for this one (`compose-blanked` stops and starts it).
 const conductorLogs = async id => {
-  const r = await docker(['logs', id], { timeoutMs: 15000 });
+  const started = (await docker(['inspect', '-f', '{{.State.StartedAt}}', id], { timeoutMs: 15000 })).out.trim();
+  const r = await docker(['logs', ...(started ? ['--since', started] : []), id], { timeoutMs: 15000 });
   return `${r.out}\n${r.err}`;
 };
 

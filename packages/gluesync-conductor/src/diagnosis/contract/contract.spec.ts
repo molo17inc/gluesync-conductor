@@ -203,6 +203,7 @@ describe('diagnosis catalog', () => {
 
     assert.deepEqual(with503, [
       'CONDUCTOR_UPDATING',
+      'CONTROL_OPERATION_RUNNING',
       'COREHUB_UNAVAILABLE',
       'DOCKER_NOT_READY',
       'OTA_SERVICE_DOWN',

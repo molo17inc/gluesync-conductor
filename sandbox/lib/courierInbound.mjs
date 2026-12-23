@@ -40,8 +40,8 @@ const ENTRY_POINT_BLOCK =
 const PORT_LINE = /^ +- "?8090:8090"?\n/m;
 const COURIER_LABEL_LINE = /^ +- "?traefik\.http\.(routers|services)\.courier\..*\n/gm;
 
-const composeFile = () => path.join(env.kitDir, 'docker-compose.yml');
-const traefikFile = () => path.join(env.kitDir, 'proxy', 'traefik.yml');
+export const composeFile = () => path.join(env.kitDir, 'docker-compose.yml');
+export const traefikFile = () => path.join(env.kitDir, 'proxy', 'traefik.yml');
 const certsFile = () => path.join(env.kitDir, 'proxy', 'certs.yml');
 const read = file => fs.readFileSync(file, 'utf8');
 const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -86,11 +86,11 @@ const labelMap = labels =>
     ? Object.fromEntries(labels.map(String).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]))
     : { ...labels };
 
-const hasCourierLabels = labels => Object.entries(COURIER_LABELS).every(([k, v]) => String(labels?.[k]) === v);
+export const hasCourierLabels = labels => Object.entries(COURIER_LABELS).every(([k, v]) => String(labels?.[k]) === v);
 
 const publishes8090 = service => (service.ports || []).some(p => String(typeof p === 'object' ? `${p.published}:${p.target}` : p) === '8090:8090');
 
-const running = async service => (await containers()).find(c => c.service === service && c.state === 'running');
+export const running = async service => (await containers()).find(c => c.service === service && c.state === 'running');
 
 const inspect = async id => {
   const r = await docker(['inspect', id]);
@@ -98,7 +98,7 @@ const inspect = async id => {
 };
 
 // Containers of a kit service created since `sinceSec` (Docker events, so a recreate between two polls is counted too)
-const createdSince = async (service, sinceSec) => {
+export const createdSince = async (service, sinceSec) => {
   const r = await docker([
     'events',
     '--since',
@@ -119,14 +119,14 @@ const createdSince = async (service, sinceSec) => {
   return r.out.split('\n').filter(Boolean);
 };
 
-const nowSec = () => (Date.now() / 1000).toFixed(3);
+export const nowSec = () => (Date.now() / 1000).toFixed(3);
 
-const conductorLine = async (ctx, since, pattern) => {
+export const conductorLine = async (ctx, since, pattern) => {
   await ctx.collector.sync();
   return ctx.collector.since('gluesync-conductor', since).find(l => pattern.test(l.line));
 };
 
-const STARTUP_DONE = /\[conductor-healer\] (nothing to heal|reboot needed to heal)/;
+export const STARTUP_DONE = /\[conductor-healer\] (nothing to heal|reboot needed to heal)/;
 
 // Stops the conductor, lets `change` edit the kit and its containers, starts the conductor again and waits
 // until its startup (the heals included) is done. Returns the moment the conductor started, as an ISO
@@ -151,7 +151,7 @@ const aroundConductor = async (ctx, it, change) => {
 };
 
 // Puts the files as given and recreates the proxy and Core Hub from them (the conductor is stopped)
-const applyKit = async (it, compose, traefik) => {
+export const applyKit = async (it, compose, traefik) => {
   fs.writeFileSync(composeFile(), compose);
   fs.writeFileSync(traefikFile(), traefik);
   const up = await kitCompose(['up', '-d', '--no-deps', PROXY, CORE_HUB], { timeoutMs: 180000 });
@@ -160,7 +160,7 @@ const applyKit = async (it, compose, traefik) => {
 };
 
 // The wiring as it is right now: in the files, and on the running containers
-const observe = async () => {
+export const observe = async () => {
   const text = read(composeFile());
   const hub = await running(CORE_HUB);
   const proxy = await running(PROXY);
@@ -238,7 +238,7 @@ const recordAdded = (it, base, added, events) => {
 
 const ADD_DONE = /\[courier-inbound\] add done, reverse-proxy recreated/;
 const HUB_BEFORE = /\[courier-inbound\] recreating gluesync-core-hub to apply the courier route labels/;
-const HUB_AFTER = /\[courier-inbound\] gluesync-core-hub recreated, the courier route labels are applied/;
+export const HUB_AFTER = /\[courier-inbound\] gluesync-core-hub recreated, the courier route labels are applied/;
 const WIRED = /\[courier-inbound\] nothing to change: wiring already in place/;
 const OPTED_OUT = /\[courier-inbound\] nothing to change: com\.molo17\.conductor\.courier-inbound=false/;
 
@@ -303,7 +303,7 @@ const optOutPhase = async (ctx, it, unwired) => {
 
 // The kit back as the conductor wired it, with the running containers to match: the next profiles start
 // from a wired install and no heal of theirs recreates anything
-const restoreWired = async (ctx, it, wired) => {
+export const restoreWired = async (ctx, it, wired) => {
   await aroundConductor(ctx, it, async () => {
     fs.writeFileSync(composeFile(), wired.compose);
     fs.writeFileSync(traefikFile(), wired.traefik);
@@ -312,10 +312,15 @@ const restoreWired = async (ctx, it, wired) => {
   });
 };
 
+// The kit as it is now, and the same kit without the courier wiring
+export const unwiredKit = () => {
+  const start = { compose: read(composeFile()), traefik: read(traefikFile()) };
+  return { start, unwired: { compose: unwiredCompose(start.compose), traefik: start.traefik.replace(ENTRY_POINT_BLOCK, '') } };
+};
+
 export const courierInbound = async (ctx, it) => {
   it.courier ||= { steps: [] };
-  const start = { compose: read(composeFile()), traefik: read(traefikFile()) };
-  const unwired = { compose: unwiredCompose(start.compose), traefik: start.traefik.replace(ENTRY_POINT_BLOCK, '') };
+  const { start, unwired } = unwiredKit();
   if (unwired.compose === start.compose && unwired.traefik === start.traefik) {
     it.notes.push('the kit had no courier wiring when the profile started (no conductor start had wired it)');
   }

@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { basename } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   Document,
@@ -18,6 +19,7 @@ import ensureValidCompose from '../../composeFile/ensureValidCompose/ensureValid
 import inspectCompose from '../../composeFile/inspectCompose/inspectCompose';
 import safeWriteFile from '../safeWriteFile/safeWriteFile';
 import { UnsafeWriteError } from '../safeWriteFile/safeWriteFile.errors';
+import { assertNoControlOperation } from '../../controlOperation/controlOperation';
 
 const NUMBER_TAGS: ReadonlySet<string> = new Set([
   'tag:yaml.org,2002:int',
@@ -203,6 +205,10 @@ const assertReadsBackAs =
  */
 const writeYmlFile: WriteYmlFile = async (json, filename) => {
   const path = getRootPath({ filename });
+  // Gluesync Control writes the compose file too while it updates, restores or rolls back
+  if (isMainComposeFile(path)) {
+    assertNoControlOperation(basename(path));
+  }
   const existing = await readExisting(path);
 
   const validate = assertReadsBackAs(path, json);
