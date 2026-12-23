@@ -21,6 +21,7 @@ import {
   courierKitComposeText,
 } from '../../testing/courierInboundFixtures';
 import loadWithStubs from '../../testing/loadWithStubs';
+import { CONTROL_OPERATION_FILE } from '../controlOperation/controlOperation';
 import realSafeWriteFile from '../file/safeWriteFile/safeWriteFile';
 import type { HealCourierInbound } from './healCourierInbound.model';
 
@@ -37,6 +38,8 @@ type Recorder = {
   failRecreate: boolean;
   /** The Core Hub recreate fails (every attempt). */
   failCoreHubRecreate: boolean;
+  /** At the failed proxy recreate, Gluesync Control holds the install and has written this compose file */
+  controlCompose?: string;
   failComposeWrite: boolean;
   recreateAttempts: number;
   /** Labels of the running container of each service; none: not running. */
@@ -93,6 +96,17 @@ const proxyHeals = (recorder: Recorder): unknown =>
           (recorder.failRecreate && id === 'reverse-proxy') ||
           (recorder.failCoreHubRecreate && id === 'gluesync-core-hub')
         ) {
+          const compose = process.env.DKR_COMPOSE_FILE;
+          if (recorder.controlCompose !== undefined && compose) {
+            writeFileSync(
+              path.join(path.dirname(compose), CONTROL_OPERATION_FILE),
+              JSON.stringify({
+                operation: 'update',
+                heartbeatAt: new Date().toISOString(),
+              }),
+            );
+            writeFileSync(compose, recorder.controlCompose);
+          }
           throw new Error('compose exploded');
         }
         recorder.commands.push([command, id, file, ...extra]);
@@ -818,6 +832,52 @@ describe('healCourierInbound', () => {
       );
     });
 
+    it('is not recreated, and the heal stops, when Gluesync Control took the install during the failed proxy recreate', async () => {
+      setUp();
+      recorder.containers[CORE_HUB] = OLD_CONTAINER;
+      recorder.failRecreate = true;
+      recorder.controlCompose = `${readFileSync(sandbox.compose, 'utf8')}# written by Gluesync Control\n`;
+
+      try {
+        const outcome = await subject.default({ reason: 'startup' });
+
+        assert.equal(outcome.action, 'skip');
+        assert.match(outcome.reason ?? '', /Gluesync Control/);
+        assert.equal(outcome.coreHub, undefined);
+        // the failed proxy recreate only: nothing again, Core Hub untouched
+        assert.equal(recorder.recreateAttempts, 1);
+        // Control's compose file does not publish the port: traefik.yml goes back with it
+        assert.equal(readFileSync(traefik, 'utf8'), PRE_COURIER_TRAEFIK);
+        assert.equal(
+          readFileSync(sandbox.compose, 'utf8'),
+          recorder.controlCompose,
+        );
+      } finally {
+        rmSync(path.join(sandbox.dir, CONTROL_OPERATION_FILE), { force: true });
+      }
+    });
+
+    it('keeps the courier entry point in traefik.yml when the compose file of Gluesync Control carries the port and the labels', async () => {
+      setUp(
+        PRE_COURIER_TRAEFIK,
+        [...COREHUB, ...COURIER_LABEL_LIST],
+        WIRED_PORTS,
+      );
+      const wired = sandbox.read(sandbox.compose);
+      setUp();
+      recorder.failRecreate = true;
+      recorder.controlCompose = `${wired}# written by Gluesync Control\n`;
+
+      try {
+        const outcome = await subject.default({ reason: 'startup' });
+
+        assert.equal(outcome.action, 'skip');
+        assert.equal(readFileSync(traefik, 'utf8'), COURIER_TRAEFIK);
+      } finally {
+        rmSync(path.join(sandbox.dir, CONTROL_OPERATION_FILE), { force: true });
+      }
+    });
+
     it('is not recreated when the compose file cannot be written', async () => {
       setUp();
       recorder.containers[CORE_HUB] = OLD_CONTAINER;
@@ -855,6 +915,35 @@ describe('healCourierInbound', () => {
         'cooldown',
       );
       assert.equal(recorder.recreateAttempts, 2);
+    });
+
+    it('does not try Core Hub again when Gluesync Control took the install during its failed recreate', async () => {
+      setUp(COURIER_TRAEFIK, [...COREHUB, ...COURIER_LABEL_LIST], WIRED_PORTS);
+      recorder.containers[CORE_HUB] = OLD_CONTAINER;
+      recorder.failCoreHubRecreate = true;
+      const controls = `${sandbox.read(sandbox.compose)}# written by Gluesync Control\n`;
+      recorder.controlCompose = controls;
+
+      try {
+        const outcome = await subject.default({ reason: 'startup' });
+
+        assert.equal(outcome.coreHub, 'failed');
+        // a second recreate would cut Core Hub again under Control's own up
+        assert.equal(recorder.recreateAttempts, 1);
+        assert.equal(sandbox.read(sandbox.compose), controls);
+        assert.ok(
+          recorder.logs.some(l =>
+            l.includes(
+              'recreating gluesync-core-hub failed while Gluesync Control works on this install',
+            ),
+          ),
+          recorder.logs.join('\n'),
+        );
+      } finally {
+        rmSync(path.join(sandbox.dir, CONTROL_OPERATION_FILE), {
+          force: true,
+        });
+      }
     });
 
     it('recovers when only the first recreate attempt fails', async () => {

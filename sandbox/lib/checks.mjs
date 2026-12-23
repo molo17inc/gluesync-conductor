@@ -9,6 +9,7 @@ import { drChecks } from './disasterRecovery.mjs';
 import { logUploadChecks } from './logUpload.mjs';
 import { pipelineChecks } from './pipelineMaintenance.mjs';
 import { courierChecks } from './courierInbound.mjs';
+import { controlOperationChecks } from './controlOperation.mjs';
 import { imagePruneChecks } from './imagePrune.mjs';
 import { cpuChecks } from './cpuWithoutAvx2.mjs';
 
@@ -813,6 +814,7 @@ const featureChecks = ({ it, plan, conductorLogs }) => [
   ...(plan.logUpload ? logUploadChecks(it, conductorLogs).map(s => result('logs', s.id, s.ok, s.detail, s.severity)) : []),
   ...(plan.pipelines ? pipelineChecks(it).map(s => result('pipelines', s.id, s.ok, s.detail, s.severity)) : []),
   ...(plan.courierInbound ? courierChecks(it).map(s => result('courier', s.id, s.ok, s.detail, s.severity)) : []),
+  ...(plan.controlOperation ? controlOperationChecks(it).map(s => result('control', s.id, s.ok, s.detail, s.severity)) : []),
   ...(plan.imagePrune ? imagePruneChecks(it).map(s => result('images', s.id, s.ok, s.detail, s.severity)) : []),
   ...(plan.cpuWithoutAvx2 ? cpuChecks(it, conductorLogs).map(s => result('cpu', s.id, s.ok, s.detail, s.severity)) : []),
 ];

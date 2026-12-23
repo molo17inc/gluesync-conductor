@@ -16,7 +16,7 @@ export type ProxyEventWatcherOptions = Readonly<{
   docker: Readonly<Pick<Docker, 'getEvents'>>;
   proxyServiceName: string;
   /** True while something else (an update) works on the compose file: wait. */
-  isBusy?: () => boolean;
+  isBusy?: () => boolean | Promise<boolean>;
   heal?: HealProxyErrorPages;
   debounceMs?: number;
   reconnectMs?: number;
@@ -98,7 +98,13 @@ const watchProxyStartEvents = (
       return;
     }
 
-    if (isBusy() || healing()) {
+    const busy = await isBusy();
+
+    if (cell.get('stopped')) {
+      return;
+    }
+
+    if (busy || healing()) {
       arm(() => {
         tick().catch(() => undefined);
       });

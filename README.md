@@ -433,6 +433,101 @@ deleted, Gluesync's or not.
 |---|---|---|
 | `UPDATE_IMAGE_PRUNE` | `stack` | `stack`: the clean-up above. `all`: every unused image on the host, as before this change. `off`: no clean-up. Any other value is read as `stack`, with a warning in the log |
 
+## Updates, restores and rollbacks made by Gluesync Control
+
+Gluesync Control (the `gluesync` command on Linux, `gluesync.exe` / `gluesync.com`
+on Windows) updates, restores and rolls back the stack on its own: it stops
+Core Hub, rewrites the compose file and runs `compose up`. While it does, it
+keeps `.gluesync-control-operation.json` in the install folder (the folder
+Conductor mounts as `root-folder`), refreshes its `heartbeatAt` every 15 s and
+removes it at the end. While that file is there:
+
+- every container action is refused with 409 and `Retry-After`, the details
+  naming the operation and how to release it (`Gluesync Control is running an
+  update on this server (started at …); try again when it has finished (if
+  Gluesync Control no longer runs, remove .gluesync-control-operation.json
+  from the install folder)`);
+- the work that waits for the container-action lock (the startup heals, the
+  proxy error pages heal after a proxy start, the Chronos scrape heal, the
+  resume of paused pipelines) waits for Control too;
+- a Conductor that starts meanwhile, as Control's own `compose up` makes it
+  do, waits before its startup checks (the compose guard, the Swarm
+  self-image reconcile, the Conductor heal and its self-restart);
+- the compose file and `.env` are not written, whatever asks for it (a
+  container action already running, the legacy-update switch, the release
+  channels, a service change, the disaster-recovery setup): the request
+  fails with 503 and the `CONTROL_OPERATION_RUNNING` diagnosis, to retry
+  once Control has finished;
+- a heal or a disaster-recovery change whose recreate fails while Control
+  holds the install does not put the compose file back and recreates nothing
+  again: the compose file is Control's then. The other file of the change
+  (`traefik.yml`, which the proxy heals edit and Control's rollback puts back
+  too, or `gluesync-dr.env`) is matched to the compose file found on disk: it
+  stays as the change wrote it while that compose file carries the change
+  (its labels and ports, or the disaster-recovery wiring), and goes back to
+  what it was when it does not. A `traefik.yml` that is no longer the one the
+  heal wrote is Control's, and is left alone; a compose file that cannot be
+  read leaves the other file as it is;
+- `traefik.yml` is not written by a heal that finds the marker right before
+  the write;
+- a compose file that looks broken is not restored from its last-good copy:
+  Control may be in the middle of writing it.
+
+The marker only stops what starts, or writes, after Control wrote it: a
+container action that was already running goes on, its writes of the compose
+file fail as above, and what it does after a failed write (an update rolls
+its services back with `compose up`) can still recreate services. Control's
+own documentation says the same from its side: do not start an update from
+the UI and from Control at once.
+
+On Docker Swarm the file Control and the Conductor write is the kit's stack
+file (`DKR_COMPOSE_FILE`), in the same folder as the marker: everything above
+applies to it.
+
+A marker whose heartbeat has stopped for `CONTROL_OPERATION_STALE_SECONDS`
+belongs to a Control that was killed or a host that rebooted: it is logged as
+stale and ignored. Control writes `heartbeatAt` with the host's clock, which
+the clock of a WSL2 or Docker Desktop VM can drift away from after a sleep, so
+the Conductor judges by its own clock once it has seen the heartbeat move: the
+marker is held while the heartbeat moved forward within the stale age, however
+far apart the two clocks are. Until it has seen a beat, only the clocks can
+tell: a heartbeat older than the stale age, or that far in the future (a clock
+that was wrong while Control ran), is stale. So that a beat has been seen by
+the time something asks, the Conductor looks at the marker every 5 s in the
+background, and at startup it watches a marker that the clocks call stale for
+20 s (longer than the 15 s between two heartbeats) before its startup checks
+go on.
+
+A marker held for longer than `CONTROL_OPERATION_MAX_HOLD_SECONDS` since its
+`startedAt` is ignored too, with a warning in the log: a Control that hangs
+while its heartbeat still runs would otherwise hold the install for good. The
+default is a day, since the data copy of a rollback or restore of a very large
+Core Hub can take hours. A marker caught half written has no `startedAt`, so
+the limit does not apply to that read; it still goes stale once Control stops
+writing. To release a hold earlier, check that no `gluesync` command or
+Control window is still working on this server, then remove
+`.gluesync-control-operation.json` from the install folder.
+
+A marker that is there but cannot be read is judged by its modification time,
+which Control's heartbeat keeps recent. When the install folder itself cannot
+be looked at (an error other than "not found" on the marker's path, such as a
+permission denied), whether there is a marker cannot be told: it is taken as
+absent, so the Conductor does not wait, and the log warns once until the
+folder can be read again. Conductor never writes or removes the file.
+
+The loops that wait for Control, the background look and the check whether a
+container action is running (which the proxy error pages heal asks after a
+proxy start) read the marker without blocking. The entry to the
+container-action lock and the guard before a write of the compose file or
+`.env` read it synchronously, so that no action can start between the check
+and the write.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `CONTROL_OPERATION_WAIT` | `true` | `false`: the marker is ignored, as before this change |
+| `CONTROL_OPERATION_STALE_SECONDS` | `120` | how long the heartbeat may stand still before the marker is ignored; any value that is not a positive number is read as `120` |
+| `CONTROL_OPERATION_MAX_HOLD_SECONDS` | `86400` | how long after its `startedAt` a marker is still waited for, whatever its heartbeat (a day: the data copy of a very large Core Hub can take hours); any value that is not a positive number is read as `86400` |
+
 ## Docker Labels
 
 Gluesync Conductor uses Docker labels to identify and track containers. The following labels are used:

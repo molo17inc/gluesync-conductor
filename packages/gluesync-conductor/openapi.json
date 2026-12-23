@@ -228,6 +228,42 @@
               }
             }
           },
+          "503": {
+            "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "diagnosis": {
+                      "type": "object",
+                      "description": "Diagnosis contract v1 (see contracts/diagnosis.v1.schema.json): why the request failed and what to do.",
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
           "507": {
             "description": "There is not enough free disk space on the host. Nothing was changed. `diagnosis.code` is DISK_FULL.",
             "content": {
@@ -603,6 +639,42 @@
               }
             }
           },
+          "503": {
+            "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "diagnosis": {
+                      "type": "object",
+                      "description": "Diagnosis contract v1 (see contracts/diagnosis.v1.schema.json): why the request failed and what to do.",
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
           "507": {
             "description": "There is not enough free disk space on the host. Nothing was changed. `diagnosis.code` is DISK_FULL.",
             "content": {
@@ -913,6 +985,42 @@
               }
             }
           },
+          "503": {
+            "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "diagnosis": {
+                      "type": "object",
+                      "description": "Diagnosis contract v1 (see contracts/diagnosis.v1.schema.json): why the request failed and what to do.",
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
           "507": {
             "description": "There is not enough free disk space on the host. Nothing was changed. `diagnosis.code` is DISK_FULL.",
             "content": {
@@ -1069,6 +1177,42 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "diagnosis": {
+                      "type": "object",
+                      "description": "Diagnosis contract v1 (see contracts/diagnosis.v1.schema.json): why the request failed and what to do.",
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "additionalProperties": true
+                }
+              }
+            }
           }
         }
       }
@@ -1198,6 +1342,42 @@
                     "error"
                   ],
                   "additionalProperties": false
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "diagnosis": {
+                      "type": "object",
+                      "description": "Diagnosis contract v1 (see contracts/diagnosis.v1.schema.json): why the request failed and what to do.",
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "additionalProperties": true
                 }
               }
             }
@@ -1392,12 +1572,12 @@
             }
           },
           "503": {
-            "description": "The MOLO17 update service is down, or Conductor itself is not ready (updating, Docker starting). `diagnosis.owner` tells which.",
+            "description": "The MOLO17 update service is down, or Conductor itself is not ready (updating, Docker starting), or Gluesync Control is updating, restoring or rolling back the stack and the compose file could not be read (`diagnosis.code` CONTROL_OPERATION_RUNNING: try again when it has finished). `diagnosis.owner` tells which.",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "description": "The MOLO17 update service is down, or Conductor itself is not ready (updating, Docker starting). `diagnosis.owner` tells which.",
+                  "description": "The MOLO17 update service is down, or Conductor itself is not ready (updating, Docker starting), or Gluesync Control is updating, restoring or rolling back the stack and the compose file could not be read (`diagnosis.code` CONTROL_OPERATION_RUNNING: try again when it has finished). `diagnosis.owner` tells which.",
                   "properties": {
                     "success": {
                       "type": "boolean",
@@ -1796,6 +1976,42 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "diagnosis": {
+                      "type": "object",
+                      "description": "Diagnosis contract v1 (see contracts/diagnosis.v1.schema.json): why the request failed and what to do.",
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "additionalProperties": true
+                }
+              }
+            }
           }
         }
       },
@@ -1968,11 +2184,11 @@
             }
           },
           "503": {
-            "description": "The conductor is updating itself (only restart is accepted until it is back), or the MOLO17 update service is down. `diagnosis.owner` tells which.",
+            "description": "An update including Core Hub, refused because Core Hub did not answer within UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS: no pipeline paused, no image changed (UPDATE_PIPELINE_MAINTENANCE=false updates a Core Hub that is down). Or: the conductor is updating itself (only restart is accepted until it is back), or the MOLO17 update service is down, or Gluesync Control is updating, restoring or rolling back the stack and a write of the compose file was refused for it (`diagnosis.code` CONTROL_OPERATION_RUNNING: nothing more is written, try again when it has finished). `diagnosis.owner` tells which.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The conductor is updating itself (only restart is accepted until it is back), or the MOLO17 update service is down. `diagnosis.owner` tells which.",
+                  "description": "An update including Core Hub, refused because Core Hub did not answer within UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS: no pipeline paused, no image changed (UPDATE_PIPELINE_MAINTENANCE=false updates a Core Hub that is down). Or: the conductor is updating itself (only restart is accepted until it is back), or the MOLO17 update service is down, or Gluesync Control is updating, restoring or rolling back the stack and a write of the compose file was refused for it (`diagnosis.code` CONTROL_OPERATION_RUNNING: nothing more is written, try again when it has finished). `diagnosis.owner` tells which.",
                   "type": "object",
                   "properties": {
                     "success": {
@@ -2479,6 +2695,42 @@
               }
             }
           },
+          "503": {
+            "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "diagnosis": {
+                      "type": "object",
+                      "description": "Diagnosis contract v1 (see contracts/diagnosis.v1.schema.json): why the request failed and what to do.",
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
           "507": {
             "description": "There is not enough free disk space on the host. Nothing was changed. `diagnosis.code` is DISK_FULL.",
             "content": {
@@ -2772,6 +3024,42 @@
               }
             }
           },
+          "503": {
+            "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "diagnosis": {
+                      "type": "object",
+                      "description": "Diagnosis contract v1 (see contracts/diagnosis.v1.schema.json): why the request failed and what to do.",
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
           "507": {
             "description": "There is not enough free disk space on the host. Nothing was changed. `diagnosis.code` is DISK_FULL.",
             "content": {
@@ -2966,6 +3254,42 @@
                       "additionalProperties": true
                     }
                   }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Gluesync Control is updating, restoring or rolling back the stack on this server, so the compose file and .env are left to it. Nothing was changed: try again when it has finished. `diagnosis.code` is CONTROL_OPERATION_RUNNING.",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "diagnosis": {
+                      "type": "object",
+                      "description": "Diagnosis contract v1 (see contracts/diagnosis.v1.schema.json): why the request failed and what to do.",
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "additionalProperties": true
                 }
               }
             }
@@ -3253,11 +3577,11 @@
             }
           },
           "503": {
-            "description": "Docker is not answering, so compose cannot be told from swarm yet.",
+            "description": "Docker is not answering, so compose cannot be told from swarm yet. Or Gluesync Control is updating, restoring or rolling back the stack, so the compose file is left to it (`diagnosis.code` CONTROL_OPERATION_RUNNING): try again when it has finished.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Docker is not answering, so compose cannot be told from swarm yet.",
+                  "description": "Docker is not answering, so compose cannot be told from swarm yet. Or Gluesync Control is updating, restoring or rolling back the stack, so the compose file is left to it (`diagnosis.code` CONTROL_OPERATION_RUNNING): try again when it has finished.",
                   "type": "object",
                   "required": [
                     "success",
@@ -3481,11 +3805,11 @@
             }
           },
           "503": {
-            "description": "Docker is not answering, so compose cannot be told from swarm yet.",
+            "description": "Docker is not answering, so compose cannot be told from swarm yet. Or Gluesync Control is updating, restoring or rolling back the stack, so the compose file is left to it (`diagnosis.code` CONTROL_OPERATION_RUNNING): try again when it has finished.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Docker is not answering, so compose cannot be told from swarm yet.",
+                  "description": "Docker is not answering, so compose cannot be told from swarm yet. Or Gluesync Control is updating, restoring or rolling back the stack, so the compose file is left to it (`diagnosis.code` CONTROL_OPERATION_RUNNING): try again when it has finished.",
                   "type": "object",
                   "required": [
                     "success",
@@ -3752,11 +4076,11 @@
             }
           },
           "503": {
-            "description": "Docker is not answering, so compose cannot be told from swarm yet.",
+            "description": "Docker is not answering, so compose cannot be told from swarm yet. Or Gluesync Control is updating, restoring or rolling back the stack, so the compose file is left to it (`diagnosis.code` CONTROL_OPERATION_RUNNING): try again when it has finished.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Docker is not answering, so compose cannot be told from swarm yet.",
+                  "description": "Docker is not answering, so compose cannot be told from swarm yet. Or Gluesync Control is updating, restoring or rolling back the stack, so the compose file is left to it (`diagnosis.code` CONTROL_OPERATION_RUNNING): try again when it has finished.",
                   "type": "object",
                   "required": [
                     "success",
@@ -4041,11 +4365,11 @@
             }
           },
           "503": {
-            "description": "Docker is not answering, so compose cannot be told from swarm yet.",
+            "description": "Docker is not answering, so compose cannot be told from swarm yet. Or Gluesync Control is updating, restoring or rolling back the stack, so the compose file is left to it (`diagnosis.code` CONTROL_OPERATION_RUNNING): try again when it has finished.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Docker is not answering, so compose cannot be told from swarm yet.",
+                  "description": "Docker is not answering, so compose cannot be told from swarm yet. Or Gluesync Control is updating, restoring or rolling back the stack, so the compose file is left to it (`diagnosis.code` CONTROL_OPERATION_RUNNING): try again when it has finished.",
                   "type": "object",
                   "required": [
                     "success",
