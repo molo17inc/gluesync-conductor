@@ -74,16 +74,27 @@ export const pendingDocker = (): Docker =>
  * Makes every `AbortSignal.timeout` of the test end after a few milliseconds,
  * and records the limits that were asked for. Its timer keeps the process
  * alive, as the listening server does in production: Node's own does not.
+ * With `until` they end once it resolves instead: for a test that needs the
+ * requests to have reached Docker first, however slow the machine is.
  */
-export const shortenAbortTimeouts = (t: TestContext): readonly number[] => {
+export const shortenAbortTimeouts = (
+  t: TestContext,
+  until?: () => Promise<void>,
+): readonly number[] => {
   const asked: number[] = [];
 
   t.mock.method(AbortSignal, 'timeout', (ms: number) => {
     const controller = new AbortController();
-    asked.push(ms);
-    setTimeout(() => {
+    const abort = (): void =>
       controller.abort(new DOMException('timed out', 'TimeoutError'));
-    }, 20);
+
+    asked.push(ms);
+
+    if (until) {
+      until().then(abort, abort);
+    } else {
+      setTimeout(abort, 20);
+    }
 
     return controller.signal;
   });

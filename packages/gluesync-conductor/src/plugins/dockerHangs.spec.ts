@@ -221,26 +221,32 @@ describe('requests while Docker never answers', () => {
     },
   );
 
-  it('closes the connections of a container list it gave up on', async t => {
-    shortenAbortTimeouts(t);
-    const hanging = await startHangingDocker();
-    const app = await build({
-      ...partlyUp(async () => ({})),
-      info: (options: object) => hanging.docker.info(options as never),
-      listContainers: (options: object) =>
-        hanging.docker.listContainers(options),
-    });
-    t.after(async () => {
-      await app.close();
-      await hanging.close();
-    });
+  it(
+    'closes the connections of a container list it gave up on',
+    { timeout: 8000 },
+    async t => {
+      const hanging = await startHangingDocker();
+      shortenAbortTimeouts(t, () =>
+        waitForCondition(() => hanging.seen() === 2),
+      );
+      const app = await build({
+        ...partlyUp(async () => ({})),
+        info: (options: object) => hanging.docker.info(options as never),
+        listContainers: (options: object) =>
+          hanging.docker.listContainers(options),
+      });
+      t.after(async () => {
+        await app.close();
+        await hanging.close();
+      });
 
-    const response = await app.inject({ method: 'GET', url: '/containers' });
+      const response = await app.inject({ method: 'GET', url: '/containers' });
 
-    assert.equal(response.statusCode, 503);
-    assert.equal(hanging.seen(), 2);
-    await waitForCondition(() => hanging.open() === 0);
-  });
+      assert.equal(response.statusCode, 503);
+      assert.equal(hanging.seen(), 2);
+      await waitForCondition(() => hanging.open() === 0);
+    },
+  );
 
   it('reads the running version from a Docker that is only slow', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
