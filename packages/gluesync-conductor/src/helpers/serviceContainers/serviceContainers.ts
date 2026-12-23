@@ -4,6 +4,7 @@ import { canonicalImageName } from '../containerRuntime/canonicalImage';
 import type {
   FingerprintServices,
   ObserveService,
+  RunningContainerOf,
 } from './serviceContainers.model';
 
 const containersOf = (
@@ -32,6 +33,15 @@ export const fingerprintServices: FingerprintServices = async (docker, ids) => {
     }),
   );
   return Object.fromEntries(entries);
+};
+
+/** The running container of the service, if it has one. */
+export const runningContainerOf: RunningContainerOf = async (docker, id) => {
+  const running = (await containersOf(docker, id)).find(
+    c => c.State === 'running',
+  );
+
+  return running && docker.getContainer(running.Id);
 };
 
 /**

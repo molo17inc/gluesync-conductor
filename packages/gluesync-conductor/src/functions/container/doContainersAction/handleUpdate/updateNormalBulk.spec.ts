@@ -40,10 +40,12 @@ const load = (
   snapshot: () => Promise<Record<string, string>> = async () => ({
     grafana: 'before',
   }),
+  recheck: (reason: unknown) => unknown = reason => reason,
 ) => {
   const rollbackCalls: unknown[][] = [];
   const prepareCalls: unknown[][] = [];
   const swarmSnapshots: string[] = [];
+  const rechecks: unknown[][] = [];
   const bulk = loadWithStubs<{ default: UpdateNormalBulk }>(
     here('./updateNormalBulk'),
     {
@@ -64,6 +66,12 @@ const load = (
           return { grafana: 'swarm-before' };
         },
       },
+      [here('../../../../helpers/keepRecoveredCoreHub/keepRecoveredCoreHub')]: {
+        default: async (...args: unknown[]) => {
+          rechecks.push(args);
+          return recheck(args[2]);
+        },
+      },
       [here('../../../../helpers/rollbackServiceImages/rollbackServiceImages')]:
         {
           default: async (...args: unknown[]) => {
@@ -73,7 +81,7 @@ const load = (
         },
     },
   ).default;
-  return { bulk, rollbackCalls, prepareCalls, swarmSnapshots };
+  return { bulk, rollbackCalls, prepareCalls, swarmSnapshots, rechecks };
 };
 
 describe('updateNormalBulk', () => {
@@ -214,6 +222,45 @@ describe('updateNormalBulk', () => {
     assert.equal(
       grafana.reason.err,
       'did not stay up Rolled back to grafana:1.',
+    );
+  });
+
+  it('looks at a crashed Core Hub again once the others are done, before it rolls back', async () => {
+    const crash = new Error('it crashed');
+    const order: string[] = [];
+    const { bulk, rollbackCalls, rechecks } = load(
+      { effectiveIds: ['gluesync-core-hub', 'grafana'] },
+      [],
+      undefined,
+      reason => {
+        order.push('looked again');
+        return new CoreHubKeptError((reason as Error).message);
+      },
+    );
+    const { results } = await bulk(
+      async id => {
+        if (id === 'gluesync-core-hub') {
+          throw crash;
+        }
+        await new Promise(resolve => {
+          setImmediate(resolve);
+        });
+        order.push('grafana done');
+        return 'ok';
+      },
+      compose,
+      [],
+      'ga',
+      { docker },
+    );
+    assert.deepEqual(order, ['grafana done', 'looked again']);
+    assert.deepEqual(rechecks, [
+      [docker, 'gluesync-core-hub', crash, { grafana: 'before' }],
+    ]);
+    assert.deepEqual(rollbackCalls[0][0], []);
+    assert.match(
+      (results[0] as PromiseRejectedResult).reason.err,
+      /it was not rolled back$/,
     );
   });
 

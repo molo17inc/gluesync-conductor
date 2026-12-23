@@ -1,5 +1,6 @@
 import type Docker from 'dockerode';
 import prepareComposeUpdate from '../prepareComposeUpdate/prepareComposeUpdate';
+import keepRecoveredCoreHub from '../../../../helpers/keepRecoveredCoreHub/keepRecoveredCoreHub';
 import rollbackServiceImages from '../../../../helpers/rollbackServiceImages/rollbackServiceImages';
 import { RollbackOutcome } from '../../../../helpers/rollbackServiceImages/rollbackServiceImages.model';
 import describeFailure from '../../../../helpers/describeFailure/describeFailure';
@@ -53,6 +54,30 @@ const isDockerOutage = (reason: unknown): boolean =>
 
 const isKept = (result: Readonly<PromiseSettledResult<unknown>>): boolean =>
   result.status === 'rejected' && result.reason instanceof CoreHubKeptError;
+
+// A Core Hub that crashed may be up by now, see keepRecoveredCoreHub
+const recheckCoreHub = (
+  docker: Readonly<Docker>,
+  coreHubName: string,
+  ids: ReadonlyArray<string>,
+  results: ReadonlyArray<PromiseSettledResult<unknown>>,
+  before: Fingerprints | undefined,
+): Promise<ReadonlyArray<PromiseSettledResult<unknown>>> =>
+  Promise.all(
+    results.map(async (result, index) =>
+      result.status === 'rejected' && ids[index] === coreHubName
+        ? {
+            status: 'rejected' as const,
+            reason: await keepRecoveredCoreHub(
+              docker,
+              coreHubName,
+              result.reason,
+              before,
+            ),
+          }
+        : result,
+    ),
+  );
 
 const outcomeNote = (outcome: RollbackOutcome, outage: boolean): string => {
   if (!outcome.ok) {
@@ -171,7 +196,12 @@ const runUpdate = async ({
           return value;
         })
       : action(id);
-  const results = await Promise.allSettled(orderedIds.map(run));
+  const settled = await Promise.allSettled(orderedIds.map(run));
+  // On Swarm the update action has rolled back already
+  const results =
+    docker && !swarm
+      ? await recheckCoreHub(docker, coreHubName, orderedIds, settled, before)
+      : settled;
 
   // Services that failed to pull, start or stay up go back to their previous
   // image, in the compose file and on the running container (after Docker

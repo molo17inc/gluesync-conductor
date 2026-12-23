@@ -587,7 +587,11 @@ describe('waitForServiceConverged', () => {
 
     // One task that crashes `crashAt` ms after the start and is replaced, over
     // and over, by a new one
-    const crashingAt = (crashAt: number, state = 'failed') => {
+    const crashingAt = (
+      crashAt: number,
+      state = 'failed',
+      err = 'task: non-zero exit (1)',
+    ) => {
       const task = (n: number, ended: boolean) =>
         buildTask('core-hub', {
           taskId: `task-${n}`,
@@ -595,7 +599,7 @@ describe('waitForServiceConverged', () => {
           ...(ended && {
             state,
             desired: 'shutdown',
-            err: 'task: non-zero exit (1)',
+            err,
           }),
         });
 
@@ -677,6 +681,39 @@ describe('waitForServiceConverged', () => {
 
       assert.equal(result.ok, false);
       assert.equal((result as { served?: true }).served, true);
+    });
+
+    it('follows the task that replaced one moved to another node', async () => {
+      const task = (n: number, extra = {}) =>
+        buildTask('core-hub', { taskId: `task-${n}`, ...extra });
+      const moved = task(0, { state: 'shutdown', desired: 'shutdown' });
+      const { result } = await run(
+        t => ({
+          service: healthy.service,
+          tasks: [
+            ...(t < 10_000 ? [task(0)] : [moved]),
+            ...(t >= 10_000 && t < 30_000 ? [task(1)] : []),
+            ...(t >= 30_000
+              ? [task(1, { state: 'failed', desired: 'shutdown' }), task(2)]
+              : []),
+          ],
+        }),
+        () => 'silent',
+      );
+
+      assert.equal(result.ok, false);
+    });
+
+    // On any node: the Docker API of this Conductor may never drop
+    [143, 255].forEach(code => {
+      it(`does not take a task ended by its Docker daemon (${code}) for a crash`, async () => {
+        const { result } = await run(
+          crashingAt(10_000, 'failed', `task: non-zero exit (${code})`),
+          t => (t < 30_000 ? 'silent' : 'serving'),
+        );
+
+        assert.deepEqual(result, { ok: true, answer: 'serving' });
+      });
     });
 
     // Swarm marks the tasks of a daemon that restarted as failed

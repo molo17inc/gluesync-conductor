@@ -76,7 +76,11 @@ const serves = async (url: string): Promise<true> => {
 };
 
 const isStandby = async (address: string): Promise<true> => {
-  const role = await readDisasterRecoveryRoleAt(address);
+  const role = await readDisasterRecoveryRoleAt(
+    address,
+    // HTTPS, then HTTP: together as long as the main port gets
+    PROBE_TIMEOUT_MS / 2,
+  );
 
   if (role !== DR_ROLE_STANDBY) {
     throw new Error(`the role is ${role || 'unknown'}`);
@@ -106,13 +110,16 @@ export const createCoreHubProbe: CreateCoreHubProbe = async serviceId => {
       `http://${address}:${port}/health`,
     ]);
 
-    if (await anyOf(urls.map(serves))) {
+    const [serving, standby] = await Promise.all([
+      anyOf(urls.map(serves)),
+      pair && anyOf(addresses.map(isStandby)),
+    ]);
+
+    if (serving) {
       return 'serving';
     }
 
-    return pair && (await anyOf(addresses.map(isStandby)))
-      ? 'standby'
-      : 'silent';
+    return standby ? 'standby' : 'silent';
   };
 };
 
@@ -160,8 +167,10 @@ export const createAnswerMemory = (): AnswerMemory => {
   };
 };
 
-// The one exit Core Hub takes between opening its database and answering: its
-// port or its certificate cannot be used. Every version since 2.2.11 logs it.
+// How Core Hub ends when its port or its certificate cannot be used, which it
+// finds out with its database open (logged from 2.2.11.9; an older version stays
+// up without answering). Any other end between the two, such as a kill, leaves
+// no such line and is not recognised.
 const PORT_NOT_OPENED = 'The Gluesync web server could not start on port';
 // The stack trace follows the line, and nothing after it
 const LOG_TAIL = 1000;

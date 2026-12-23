@@ -189,7 +189,7 @@ const verifyServiceStable: VerifyServiceStable = async (
       if (probe && o.state === 'running') {
         logger.warn(
           { service: serviceId, waitedMs: elapsed, ...outcome() },
-          `[update-verify] the time is up with the service running but not ready (${describe(o)}): not rolled back, it may only be slow`,
+          `[update-verify] the time is up with the service still running (${describe(o)}): not rolled back`,
         );
         return outcome();
       }
