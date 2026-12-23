@@ -16,6 +16,8 @@ type Setup = Readonly<{
   observations?: Readonly<Record<string, ReadonlyArray<ServiceObservation>>>;
   // Fingerprints of the containers now (before the rollback they were taken earlier).
   now?: Readonly<Record<string, string>>;
+  // Services that have opened their database on the new version since
+  recovered?: ReadonlySet<string>;
 }>;
 
 const up = (detail: string): ServiceObservation => ({
@@ -35,6 +37,7 @@ const load = ({
   dockerDownError,
   observations = {},
   now = {},
+  recovered = new Set<string>(),
 }: Setup = {}) => {
   const written: unknown[] = [];
   const events: string[] = [];
@@ -64,7 +67,19 @@ const load = ({
           files.current = compose;
         },
       },
+      [here('../coreHubRecovered/coreHubRecovered')]: {
+        findNewContainer: async () => undefined,
+        hasCoreHubRecovered: async (id: string) => {
+          if (recovered.has(id)) {
+            events.push(`${id} has recovered`);
+          }
+          return recovered.has(id);
+        },
+      },
       [here('../dockerode/createActions/createActions')]: {
+        restartCoreHubDependents: async (_docker: unknown, id: string) => {
+          events.push(`restart dependents of ${id}`);
+        },
         runCmd: async (_cmd: unknown, id: string) => {
           events.push(`up ${id}`);
           if (upFails.has(id)) {
@@ -208,6 +223,35 @@ describe('rollbackServiceImages', () => {
     assert.deepEqual(result, [
       { id: 'grafana', image: 'grafana:old', ok: true },
     ]);
+  });
+
+  it('keeps a Core Hub that came up on the new version while it waited, in the compose file too', async () => {
+    const { rollback, written, events } = load({
+      now: { grafana: 'g2', chronos: 'c2' },
+      recovered: new Set(['grafana']),
+      observations: { chronos: [up('chronos:0')] },
+    });
+    const result = await rollback(
+      [
+        { id: 'grafana', image: 'grafana:old' },
+        { id: 'chronos', image: 'chronos:0' },
+      ],
+      restore(),
+    );
+    assert.deepEqual(events, [
+      'wait for docker',
+      'grafana has recovered',
+      'restart dependents of grafana',
+      'up chronos',
+    ]);
+    assert.deepEqual(result, [
+      { id: 'grafana', image: 'grafana:old', kept: true, ok: true },
+      { id: 'chronos', image: 'chronos:0', ok: true },
+    ]);
+    assert.deepEqual((written.at(-1) as { services: unknown }).services, {
+      grafana: { image: 'grafana:new' },
+      chronos: { image: 'chronos:0' },
+    });
   });
 
   it('starts a service whose container runs another image than the compose file', async () => {

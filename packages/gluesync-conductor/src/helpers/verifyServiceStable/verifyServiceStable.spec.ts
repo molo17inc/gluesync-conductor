@@ -252,7 +252,8 @@ describe('verifyServiceStable', () => {
     });
 
     it('stays up for the window after a late answer too', async () => {
-      // Silent for longer than the window, then an answer, then the crash
+      // Silent for longer than the window, then an answer, and the crash at the
+      // very next look
       const { probe } = answering([
         ...Array.from({ length: 25 }, () => 'silent' as const),
         'serving',
@@ -260,7 +261,7 @@ describe('verifyServiceStable', () => {
 
       await assert.rejects(
         verifyServiceStable(
-          dockerSeeing([...upFor(27), crashed]),
+          dockerSeeing([...upFor(26), crashed]),
           'gluesync-core-hub',
           { windowMs: 20, maxWaitMs: 5000, pollMs: 2, probe },
         ),

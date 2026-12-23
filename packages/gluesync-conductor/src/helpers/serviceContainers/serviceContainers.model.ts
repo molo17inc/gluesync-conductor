@@ -21,8 +21,3 @@ export type ObserveService = (
   docker: Readonly<Docker>,
   id: string,
 ) => Promise<ServiceObservation>;
-
-export type RunningContainerOf = (
-  docker: Readonly<Docker>,
-  id: string,
-) => Promise<Docker.Container | undefined>;

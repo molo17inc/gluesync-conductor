@@ -2,7 +2,14 @@ import type Docker from 'dockerode';
 import { upAll } from 'docker-compose';
 import { readComposeFile } from '../composeFile/readComposeFile/readComposeFile';
 import writeComposeFile from '../composeFile/writeComposeFile/writeComposeFile';
-import { runCmd } from '../dockerode/createActions/createActions';
+import {
+  restartCoreHubDependents,
+  runCmd,
+} from '../dockerode/createActions/createActions';
+import {
+  findNewContainer,
+  hasCoreHubRecovered,
+} from '../coreHubRecovered/coreHubRecovered';
 import describeFailure from '../describeFailure/describeFailure';
 import { getLogger } from '../../utils/logger';
 import inSequence from '../../utils/inSequence';
@@ -220,6 +227,7 @@ const withProblems = (
       ? {
           id: outcome.id,
           image: outcome.image,
+          ...(outcome.kept && { kept: outcome.kept }),
           ok: false,
           error: outcome.error ?? problem.reason,
         }
@@ -232,14 +240,57 @@ const withProblems = (
 
 const composeStrategy: RestoreStrategy = {
   fingerprint: fingerprintServices,
+  hasRecovered: (docker, id, previousImage, before) =>
+    hasCoreHubRecovered(id, () =>
+      findNewContainer(docker, id, previousImage, before),
+    ),
+  settleKept: (docker, id) => restartCoreHubDependents(docker, id),
   bringUp: (_docker, id) => bringUp(id),
   problemWith: composeProblemWith,
+};
+
+// The images of the compose file; none when it cannot be read, which the write
+// that follows reports.
+const imagesOfUpdate = (): ReturnType<typeof imagesInCompose> =>
+  imagesInCompose().catch(() => ({}));
+
+// Docker answers by now: the services that must stay on the new version after
+// all (see hasCoreHubRecovered) get it back in the compose file.
+const keepRecovered = async (
+  rollbacks: Rollbacks,
+  { docker, before }: Restore,
+  strategy: RestoreStrategy,
+  updated: Awaited<ReturnType<typeof imagesInCompose>>,
+): Promise<ReadonlyArray<RollbackOutcome>> => {
+  const kept = await inSequence(rollbacks, async ({ id, image }) => ({
+    id,
+    image,
+    recovered: await strategy.hasRecovered(docker, id, image, before),
+  })).then(all => all.filter(({ recovered }) => recovered));
+
+  if (kept.length === 0) {
+    return [];
+  }
+
+  const failure = await putImagesBack(
+    kept.map(({ id, image }) => ({ id, image: updated[id] ?? image })),
+  );
+  await inSequence(kept, ({ id }) => strategy.settleKept(docker, id));
+
+  return kept.map(({ id, image }) => ({
+    id,
+    image,
+    kept: true,
+    ok: failure === undefined,
+    ...(failure && { error: failure }),
+  }));
 };
 
 const restoreContainers = async (
   rollbacks: Rollbacks,
   restore: Restore,
   strategy: RestoreStrategy,
+  updated: Awaited<ReturnType<typeof imagesInCompose>>,
 ): Promise<ReadonlyArray<RollbackOutcome>> => {
   // The failure that triggered this is often a Docker outage: recreating
   // before it is back would only fail again and leave half-done containers.
@@ -248,12 +299,14 @@ const restoreContainers = async (
     return failAll(rollbacks, `Docker is not reachable: ${down}`);
   }
 
+  const kept = await keepRecovered(rollbacks, restore, strategy, updated);
+  const toRestore = rollbacks.filter(r => !kept.some(k => k.id === r.id));
   const touched = await touchedServices(
     restore,
     strategy,
-    rollbacks.map(r => r.id),
+    toRestore.map(r => r.id),
   );
-  const outcomes = await inSequence(rollbacks, ({ id, image }) =>
+  const restored = await inSequence(toRestore, ({ id, image }) =>
     touched.has(id)
       ? recreate(restore.docker, strategy, id, image)
       : Promise.resolve<RollbackOutcome>({
@@ -264,6 +317,9 @@ const restoreContainers = async (
         }),
   );
 
+  const outcomes = rollbacks.flatMap(({ id }) =>
+    [...kept, ...restored].filter(o => o.id === id),
+  );
   const conductor = process.env.CONDUCTOR_NAME || 'gluesync-conductor';
   const ids = [...new Set([...restore.services, ...rollbacks.map(r => r.id)])];
   const broken = await reconcile(
@@ -282,7 +338,7 @@ const restoreContainers = async (
  * old image too (for a new image that does not stay up): once Docker answers,
  * only the services the update actually touched, and then every service of the
  * update set is checked and started if it is not running what the compose file
- * says.
+ * says. A Core Hub that came up on the new version meanwhile stays there (`kept`).
  */
 const rollbackServiceImages: RollbackServiceImages = async (
   rollbacks,
@@ -292,6 +348,7 @@ const rollbackServiceImages: RollbackServiceImages = async (
     return [];
   }
 
+  const updated = options.recreate ? await imagesOfUpdate() : {};
   const failure = await putImagesBack(rollbacks);
   if (failure) {
     // Recreating now would only start the new image again.
@@ -305,6 +362,7 @@ const rollbackServiceImages: RollbackServiceImages = async (
     rollbacks,
     options,
     options.swarm ? swarmRestore(options.swarm.namespace) : composeStrategy,
+    updated,
   );
 };
 
