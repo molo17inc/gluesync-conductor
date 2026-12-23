@@ -19,11 +19,13 @@ type State = {
 // Each poll returns the next observation (the last one repeats).
 const dockerSeeing = (
   observations: ReadonlyArray<{ state: State; restarts: number }>,
+  log = '',
 ): Docker => {
   const cursor = new Map<string, number>([['i', 0]]);
   return {
     listContainers: async () => [{ Id: 'c1', State: 'running' }],
     getContainer: () => ({
+      logs: async () => Buffer.from(log),
       inspect: async () => {
         const i = cursor.get('i') ?? 0;
         const o = observations[Math.min(i, observations.length - 1)];
@@ -233,7 +235,40 @@ describe('verifyServiceStable', () => {
       );
     });
 
-    it('is good as soon as it answered and the window is over', async () => {
+    it('asks to be kept when its log says that only its port could not be opened', async () => {
+      const { probe } = answering(['silent']);
+
+      await assert.rejects(
+        verifyServiceStable(
+          dockerSeeing(
+            [up, crashed],
+            'The Gluesync web server could not start on port 1717: CoreHub is exiting',
+          ),
+          'gluesync-core-hub',
+          { ...fast, probe },
+        ),
+        CoreHubKeptError,
+      );
+    });
+
+    it('stays up for the window after a late answer too', async () => {
+      // Silent for longer than the window, then an answer, then the crash
+      const { probe } = answering([
+        ...Array.from({ length: 25 }, () => 'silent' as const),
+        'serving',
+      ]);
+
+      await assert.rejects(
+        verifyServiceStable(
+          dockerSeeing([...upFor(27), crashed]),
+          'gluesync-core-hub',
+          { windowMs: 20, maxWaitMs: 5000, pollMs: 2, probe },
+        ),
+        CoreHubKeptError,
+      );
+    });
+
+    it('is good once it answered and the window is over', async () => {
       const { probe, asked } = answering(['silent', 'silent', 'serving']);
 
       assert.deepEqual(

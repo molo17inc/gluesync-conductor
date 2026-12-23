@@ -29,10 +29,15 @@ const clock = () => {
 type Scene = Readonly<{ service: FakeService; tasks: ReadonlyArray<FakeTask> }>;
 
 // What the swarm shows at a given time
-const dockerShowing = (scene: (t: number) => Scene, now: () => number) =>
+const dockerShowing = (
+  scene: (t: number) => Scene,
+  now: () => number,
+  taskLog?: string,
+) =>
   fakeSwarmDocker({
     services: () => [scene(now()).service],
     tasks: () => scene(now()).tasks,
+    taskLog,
   }).docker;
 
 const healthy: Scene = {
@@ -603,11 +608,12 @@ describe('waitForServiceConverged', () => {
     const run = async (
       scene: (t: number) => Scene,
       answerAt: (t: number) => Answer,
+      taskLog?: string,
     ) => {
       const { state, now, sleep } = clock();
       const asked: number[] = [];
       const result = await waitForServiceConverged(
-        dockerShowing(scene, now),
+        dockerShowing(scene, now, taskLog),
         NAME,
         {
           ...options,
@@ -634,15 +640,15 @@ describe('waitForServiceConverged', () => {
       assert.equal(t, 40_000);
     });
 
-    it('is good once it answered and the window is over', async () => {
+    it('is good once it answered and stayed up for the window after that', async () => {
       const { result, asked, t } = await run(
         () => healthy,
-        at => (at < 36_000 ? 'silent' : 'serving'),
+        at => (at < 30_000 ? 'silent' : 'serving'),
       );
 
       assert.deepEqual(result, { ok: true, answer: 'serving' });
-      assert.equal(t, 36_000);
-      assert.equal(asked.filter(at => at >= 36_000).length, 1);
+      assert.equal(t, 50_000);
+      assert.equal(asked.filter(at => at >= 30_000).length, 1);
     });
 
     it('is good without an answer when it still runs at the limit', async () => {
@@ -660,6 +666,45 @@ describe('waitForServiceConverged', () => {
 
       assert.equal(result.ok, false);
       assert.equal((result as { served?: true }).served, true);
+    });
+
+    it('is not to be rolled back when its log says that only its port could not be opened', async () => {
+      const { result } = await run(
+        crashingAt(10_000),
+        () => 'silent',
+        'The Gluesync web server could not start on port 1717: CoreHub is exiting',
+      );
+
+      assert.equal(result.ok, false);
+      assert.equal((result as { served?: true }).served, true);
+    });
+
+    // Swarm marks the tasks of a daemon that restarted as failed
+    it('does not take a restart of the Docker daemon for a crash', async () => {
+      const { now, sleep } = clock();
+      const scene = crashingAt(10_000);
+      const { docker } = fakeSwarmDocker({
+        services: () => {
+          if (now() === 10_000) {
+            throw Object.assign(new Error('connect ECONNREFUSED'), {
+              code: 'ECONNREFUSED',
+            });
+          }
+          return [scene(now()).service];
+        },
+        tasks: () => scene(now()).tasks,
+      });
+
+      assert.deepEqual(
+        await waitForServiceConverged(docker, NAME, {
+          ...options,
+          now,
+          sleep,
+          waitForDocker: async () => undefined,
+          probe: async () => (now() < 30_000 ? 'silent' : 'serving'),
+        }),
+        { ok: true, answer: 'serving' },
+      );
     });
 
     it('leaves out what Swarm rolled back by itself after an answer', async () => {

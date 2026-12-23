@@ -26,8 +26,8 @@ export type ConvergeResult =
   // answer: what the probe last heard; `silent` is a Core Hub that runs without
   // having answered when the time was up
   | Readonly<{ ok: true; answer?: CoreHubAnswer }>
-  // served: Core Hub answered on the new version before it failed, and Swarm did
-  // not roll it back: its database is migrated, it must not be rolled back
+  // served: Core Hub had opened its database on the new version before it failed,
+  // and Swarm did not roll it back: it must not be rolled back
   | Readonly<{ ok: false; reason: string; served?: true }>;
 
 export type WaitForServiceConverged = (

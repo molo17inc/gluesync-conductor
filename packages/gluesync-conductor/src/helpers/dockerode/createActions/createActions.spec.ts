@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 
+import { CoreHubKeptError } from '../../coreHubAnswer/coreHubAnswer.errors';
 import loadWithStubs from '../../../testing/loadWithStubs';
 import type { CreateActions } from './createActions.model';
 
@@ -485,6 +486,25 @@ describe('createActions', () => {
       await load(silent).createActions({ docker }).update('gluesync-core-hub'),
       'windows restarted Not answering yet.',
     );
+  });
+
+  it('on Windows, restarts the dependent services for a Core Hub that failed but stays on the new version', async () => {
+    process.env.IS_WINDOWS = 'true';
+    const stableError = new CoreHubKeptError('core hub crashed');
+    const { createActions, windowsRestarts } = load({ stableError });
+    await assert.rejects(
+      createActions({ docker }).update('gluesync-core-hub'),
+      stableError,
+    );
+    assert.equal(windowsRestarts.length, 1);
+
+    delete process.env.IS_WINDOWS;
+    const linux = load({ stableError });
+    await assert.rejects(
+      linux.createActions({ docker }).update('gluesync-core-hub'),
+      stableError,
+    );
+    assert.equal(linux.windowsRestarts.length, 0);
   });
 
   it('asks for no Conductor restart for Core Hub on Linux, nor for another service on Windows', async () => {

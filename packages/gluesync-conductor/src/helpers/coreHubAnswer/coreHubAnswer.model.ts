@@ -19,7 +19,6 @@ export type CreateCoreHubProbe = (
   serviceId: string,
 ) => Promise<CoreHubProbe | undefined>;
 
-// The part of a container inspect that says where it is reached
 // The last answer heard while a check goes on
 export type AnswerMemory = Readonly<{
   // Asks, unless Core Hub already said `serving`
@@ -27,6 +26,14 @@ export type AnswerMemory = Readonly<{
   answer: () => CoreHubAnswer | undefined;
 }>;
 
+// A container, or a Swarm task: what its log is read from
+export type LogSource = Readonly<{
+  logs: (
+    options: Readonly<{ stdout: true; stderr: true; tail: number }>,
+  ) => Promise<unknown>;
+}>;
+
+// The part of a container inspect that says where it is reached
 export type ReachableContainer = Readonly<{
   HostConfig?: Readonly<{ NetworkMode?: string }>;
   NetworkSettings?: Readonly<{
