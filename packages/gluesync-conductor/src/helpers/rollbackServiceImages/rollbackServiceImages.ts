@@ -277,13 +277,18 @@ const keepRecovered = async (
   );
   await inSequence(kept, ({ id }) => strategy.settleKept(docker, id));
 
-  return kept.map(({ id, image }) => ({
-    id,
-    image,
-    kept: true,
-    ok: failure === undefined,
-    ...(failure && { error: failure }),
-  }));
+  return kept.map(({ id, image }) => {
+    const running = updated[id];
+    // The file is left on the previous version, which the next `up` would start
+    const error =
+      failure || !running
+        ? `the compose file still names ${image}: set the image of ${id} to ${
+            running ?? 'the one it runs'
+          } there before anything recreates it (${failure ?? 'it could not be read'})`
+        : undefined;
+
+    return { id, image, kept: true, ok: !error, ...(error && { error }) };
+  });
 };
 
 const restoreContainers = async (
@@ -321,7 +326,12 @@ const restoreContainers = async (
     [...kept, ...restored].filter(o => o.id === id),
   );
   const conductor = process.env.CONDUCTOR_NAME || 'gluesync-conductor';
-  const ids = [...new Set([...restore.services, ...rollbacks.map(r => r.id)])];
+  // Not checked against a file that still names the previous version: that would
+  // bring it up
+  const unwritten = kept.filter(({ ok }) => !ok).map(({ id }) => id);
+  const ids = [
+    ...new Set([...restore.services, ...rollbacks.map(r => r.id)]),
+  ].filter(id => !unwritten.includes(id));
   const broken = await reconcile(
     restore.docker,
     strategy,
