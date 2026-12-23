@@ -327,7 +327,12 @@ const runIteration = async (ctx, i, profile, k) => {
     // `pre` snapshot below must not catch containers in the middle of that. A service left down on
     // purpose by the previous profile is that profile's business, so only stability is required (`strict: false`).
     await waitKitSettled({ strict: false });
-    await ensureImages(target, { skip: plan.skipImages || [], crash: plan.crashImages || [] });
+    await ensureImages(target, {
+      skip: plan.skipImages || [],
+      crash: plan.crashImages || [],
+      crashAfterMs: plan.crashAfterMs,
+      startDelayMs: plan.startDelayMs,
+    });
     const catalogVersions = { ...target, ...plan.catalog };
     await backofficeAdmin('/__sandbox/catalog', catalogFor(catalogVersions));
 

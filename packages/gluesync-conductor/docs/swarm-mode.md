@@ -145,6 +145,18 @@ desired replicas, and that stays true for `UPDATE_VERIFY_SECONDS` (default 20)
 within `UPDATE_VERIFY_MAX_WAIT_SECONDS` (default 180). `rollback_completed`,
 `rollback_paused` or `paused` count as failure.
 
+Core Hub also has to answer (README, "Updates: when an updated service counts as
+good"): once it is converged the Conductor asks it by service name, until it
+answers or `UPDATE_VERIFY_MAX_WAIT_SECONDS` is over. Swarm replaces a crashed
+task with a new one that converges again, so meanwhile the Conductor follows the
+tasks that converged first: one that ends (`failed`, `rejected`, `complete`; not
+`shutdown`, a task moved to another node) fails the update. Without an answer
+before, the service is rolled back. After an answer it is not, because the
+database is migrated. That rule is the Conductor's: a task that fails inside
+Swarm's own monitor window (`UpdateConfig.Monitor`) is rolled back by Swarm by
+itself, whether Core Hub had answered or not.
+`UPDATE_VERIFY_CORE_HUB_ANSWER=false` turns the question off.
+
 Swarm pulls the new image while the task starts (compose pulls before `up`), so
 the time a task of the new spec spends in `preparing` without an error does not
 count against `UPDATE_VERIFY_MAX_WAIT_SECONDS`: a large image, such as a Windows

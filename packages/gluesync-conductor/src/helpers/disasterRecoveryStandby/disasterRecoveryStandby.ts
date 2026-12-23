@@ -35,19 +35,25 @@ const roleAt = async (url: string): Promise<string> => {
 };
 
 /**
- * The disaster-recovery role of this host's Core Hub, from the open
- * `GET /health` of its control port (`{status, role, epoch, serving}`). A
- * standby Core Hub does not serve its main port, but its control port answers.
- * HTTPS first (Core Hub with SSL), then HTTP.
+ * The disaster-recovery role of the Core Hub at `address` (a name or an IP),
+ * from the open `GET /health` of its control port (`{status, role, epoch,
+ * serving}`). A standby Core Hub does not serve its main port, but its control
+ * port answers. HTTPS first (Core Hub with SSL), then HTTP.
  */
-export const readDisasterRecoveryRole: DrRoleReader = async () => {
-  const host = `${coreHubName()}:${controlPort()}`;
+export const readDisasterRecoveryRoleAt = async (
+  address: string,
+): Promise<string> => {
+  const host = `${address}:${controlPort()}`;
   try {
     return await roleAt(`https://${host}/health`);
   } catch {
     return roleAt(`http://${host}/health`);
   }
 };
+
+/** The disaster-recovery role of this host's Core Hub. */
+export const readDisasterRecoveryRole: DrRoleReader = () =>
+  readDisasterRecoveryRoleAt(coreHubName());
 
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);

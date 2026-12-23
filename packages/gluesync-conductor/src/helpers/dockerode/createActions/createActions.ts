@@ -23,6 +23,9 @@ import { enableUpdateMode } from '../../../plugins/apiBlockerAsUpdating';
 import restartWindowsDependentServices from '../restartWindowsDependentServices/restartWindowsDependentServices';
 import { retryCmd } from '../retryHelper/retryHelper';
 import verifyServiceStable from '../../verifyServiceStable/verifyServiceStable';
+import createCoreHubProbe, {
+  SILENT_CORE_HUB_NOTE,
+} from '../../coreHubAnswer/coreHubAnswer';
 import { getDecidedOrchestrator } from '../../orchestrator/getOrchestrator/getOrchestrator';
 import createSwarmActions from '../../swarm/createSwarmActions/createSwarmActions';
 import waitForDockerOutage, {
@@ -270,11 +273,11 @@ const composeActions = ({
       await runCmd(upAll, id, filename, ['--remove-orphans']);
 
       // "up" succeeds even when the new image crashes right away: only report
-      // success once the container has stayed up.
-      await verifyServiceStable(docker, id);
-
-      return windowsCoreHub
-        ? restartWindowsDependentServices(
+      // success once the container has stayed up, and Core Hub once it answers.
+      const probe = await createCoreHubProbe(id);
+      const { answer } = await verifyServiceStable(docker, id, { probe });
+      const done = windowsCoreHub
+        ? await restartWindowsDependentServices(
             docker,
             runCmd,
             filename,
@@ -283,6 +286,8 @@ const composeActions = ({
             CONDUCTOR_SERVICE,
           )
         : `Agent ${id} updated and restarted.`;
+
+      return answer === 'silent' ? `${done}${SILENT_CORE_HUB_NOTE}` : done;
     },
   };
 };

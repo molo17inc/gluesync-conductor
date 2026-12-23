@@ -18,7 +18,9 @@ const ORCHESTRATOR = {
   isManager: true,
 } as const;
 
-type ConvergeResult = { ok: true } | { ok: false; reason: string };
+type ConvergeResult =
+  | { ok: true; answer?: 'serving' | 'standby' | 'silent' }
+  | { ok: false; reason: string; served?: true };
 
 type Setup = Readonly<{
   services?: ReadonlyArray<FakeService>;
@@ -28,6 +30,8 @@ type Setup = Readonly<{
   updateErrors?: ReadonlyArray<Error | undefined>;
   pingErrors?: ReadonlyArray<Error>;
   pingDown?: boolean;
+  // The probe of Core Hub, called with the addresses it is asked at
+  probe?: (addresses: ReadonlyArray<string>) => Promise<string>;
 }>;
 
 const flush = (): Promise<void> =>
@@ -43,6 +47,7 @@ const load = ({
   updateErrors,
   pingErrors,
   pingDown,
+  probe,
 }: Setup = {}) => {
   const { docker, calls } = fakeSwarmDocker({
     services,
@@ -68,6 +73,10 @@ const load = ({
       [here('../../getRootPath/getRootPath')]: {
         default: ({ filename }: { filename: string }) => `/root/${filename}`,
       },
+      [here('../../coreHubAnswer/coreHubAnswer')]: {
+        default: async () => probe,
+        SILENT_CORE_HUB_NOTE: ' Not answering yet.',
+      },
       [here('../stackDeploy/stackDeploy')]: {
         default: async (...args: unknown[]) => {
           deploys.push(args);
@@ -75,8 +84,13 @@ const load = ({
         },
       },
       [here('../waitForServiceConverged/waitForServiceConverged')]: {
-        default: async (_docker: unknown, name: string) => {
+        default: async (
+          _docker: unknown,
+          name: string,
+          options?: { probe?: () => Promise<string> },
+        ) => {
           waited.push(`converged ${name}`);
+          await options?.probe?.();
           return converged;
         },
       },
@@ -353,6 +367,61 @@ describe('createSwarmActions', () => {
       );
       assert.equal(calls.updates.length, 2);
       assert.deepEqual(calls.updates[1].query.rollback, 'previous');
+    });
+
+    it('asks Core Hub for an answer at its service name', async () => {
+      const asked: unknown[] = [];
+      const { actions } = load({
+        services: [current()],
+        fileServices,
+        probe: async addresses => {
+          asked.push(addresses);
+          return 'serving';
+        },
+      });
+
+      await actions.update('gluesync-core-hub');
+
+      assert.deepEqual(asked, [['gluesync-core-hub']]);
+    });
+
+    it('says so when Core Hub runs but did not answer in time', async () => {
+      const { actions } = load({
+        services: [current()],
+        fileServices,
+        converged: { ok: true, answer: 'silent' },
+      });
+
+      assert.equal(
+        await actions.update('gluesync-core-hub'),
+        'Agent gluesync-core-hub updated and restarted. Not answering yet.',
+      );
+    });
+
+    it('does not roll back a Core Hub that failed after it had answered', async () => {
+      const own = { Parallelism: 1 };
+      const { actions, calls } = load({
+        services: [
+          current({
+            labels: {
+              'com.molo17.conductor.update-config': JSON.stringify(own),
+            },
+          }),
+        ],
+        fileServices,
+        converged: { ok: false, reason: 'the task ended', served: true },
+      });
+
+      await assert.rejects(
+        actions.update('gluesync-core-hub'),
+        (error: Error) =>
+          error.name === 'CoreHubKeptError' &&
+          /the task ended.*not rolled back/.test(error.message),
+      );
+      // The new image, then its own update settings: no rollback
+      assert.equal(calls.updates.length, 2);
+      assert.equal(calls.updates[1].query.rollback, undefined);
+      assert.deepEqual(calls.updates[1].body.UpdateConfig, own);
     });
 
     it('does not roll back what Swarm already rolled back', async () => {
