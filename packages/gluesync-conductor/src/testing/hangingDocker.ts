@@ -7,6 +7,10 @@ import path from 'node:path';
 import type { TestContext } from 'node:test';
 import Docker from 'dockerode';
 
+// The client fills in what it is not given from DOCKER_HOST, and a host it finds
+// there (CI sets tcp://127.0.0.1:2375) wins over the socket path
+const NOT_FROM_DOCKER_HOST = { host: undefined, protocol: 'http' } as const;
+
 /**
  * A real Docker client on a socket that accepts every connection and never
  * answers, as an engine that hangs does.
@@ -40,7 +44,7 @@ export const startHangingDocker = async (): Promise<
   });
 
   return {
-    docker: new Docker({ socketPath }),
+    docker: new Docker({ ...NOT_FROM_DOCKER_HOST, socketPath }),
     seen: () => taken.length,
     open: () => held.size,
     close: async () => {
@@ -59,6 +63,7 @@ export const startHangingDocker = async (): Promise<
  */
 export const pendingDocker = (): Docker =>
   new Docker({
+    ...NOT_FROM_DOCKER_HOST,
     socketPath: '/never-connected.sock',
     agent: Object.assign(new http.Agent(), {
       createConnection: () => undefined,
