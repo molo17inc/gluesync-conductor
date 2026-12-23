@@ -5,6 +5,10 @@ import writeComposeFile from '../../composeFile/writeComposeFile/writeComposeFil
 import getRootPath from '../../getRootPath/getRootPath';
 import waitForDockerPreflight from '../../dockerode/waitForDockerPreflight/waitForDockerPreflight';
 import isTransientDockerConnError from '../../dockerode/isTransientDockerConnError/isTransientDockerConnError';
+import createCoreHubProbe, {
+  SILENT_CORE_HUB_NOTE,
+} from '../../coreHubAnswer/coreHubAnswer';
+import { CoreHubKeptError } from '../../coreHubAnswer/coreHubAnswer.errors';
 import removeKey from '../../removeKey/removeKey';
 import { RawComposeFile } from '../../../models/composeFile.model';
 import { getLogger } from '../../../utils/logger';
@@ -177,7 +181,18 @@ const createSwarmActions: CreateSwarmActions = ({
     await retried(`update ${id}`, () =>
       updateServiceImage(docker, fullName(id), image),
     );
-    const converged = await waitForServiceConverged(docker, fullName(id));
+    // By name: Swarm keeps the address of a service across its updates
+    const ask = await createCoreHubProbe(id);
+    const converged = await waitForServiceConverged(
+      docker,
+      fullName(id),
+      ask && { probe: () => ask([id]) },
+    );
+
+    if (!converged.ok && converged.served) {
+      await restoreUpdateSettings(id);
+      throw new CoreHubKeptError(converged.reason);
+    }
 
     if (!converged.ok) {
       throw new Error(
@@ -187,7 +202,9 @@ const createSwarmActions: CreateSwarmActions = ({
 
     await restoreUpdateSettings(id);
 
-    return `Agent ${id} updated and restarted.`;
+    return `Agent ${id} updated and restarted.${
+      converged.answer === 'silent' ? SILENT_CORE_HUB_NOTE : ''
+    }`;
   };
 
   const restartService = async (id: string, label: string): Promise<string> => {

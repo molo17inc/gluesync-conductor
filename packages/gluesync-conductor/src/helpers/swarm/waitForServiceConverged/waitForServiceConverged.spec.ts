@@ -576,4 +576,130 @@ describe('waitForServiceConverged', () => {
       assert.ok(state.t < 70_000, `waited ${state.t}ms`);
     });
   });
+
+  describe('a Core Hub that is asked for an answer', () => {
+    type Answer = 'serving' | 'standby' | 'silent';
+
+    // One task that crashes `crashAt` ms after the start and is replaced, over
+    // and over, by a new one
+    const crashingAt = (crashAt: number, state = 'failed') => {
+      const task = (n: number, ended: boolean) =>
+        buildTask('core-hub', {
+          taskId: `task-${n}`,
+          createdAt: `2026-10-23T10:0${n}:00Z`,
+          ...(ended && {
+            state,
+            desired: 'shutdown',
+            err: 'task: non-zero exit (1)',
+          }),
+        });
+
+      return (t: number): Scene => ({
+        service: healthy.service,
+        tasks: t < crashAt ? [task(0, false)] : [task(1, false), task(0, true)],
+      });
+    };
+
+    const run = async (
+      scene: (t: number) => Scene,
+      answerAt: (t: number) => Answer,
+    ) => {
+      const { state, now, sleep } = clock();
+      const asked: number[] = [];
+      const result = await waitForServiceConverged(
+        dockerShowing(scene, now),
+        NAME,
+        {
+          ...options,
+          now,
+          sleep,
+          probe: async () => {
+            asked.push(now());
+            return answerAt(now());
+          },
+        },
+      );
+
+      return { result, asked, t: state.t };
+    };
+
+    it('fails when its task ends after the window without an answer', async () => {
+      const { result, t } = await run(crashingAt(40_000), () => 'silent');
+
+      assert.deepEqual(result, {
+        ok: false,
+        reason:
+          'gs_core-hub is not staying up after the update (last task failed: task: non-zero exit (1))',
+      });
+      assert.equal(t, 40_000);
+    });
+
+    it('is good once it answered and the window is over', async () => {
+      const { result, asked, t } = await run(
+        () => healthy,
+        at => (at < 36_000 ? 'silent' : 'serving'),
+      );
+
+      assert.deepEqual(result, { ok: true, answer: 'serving' });
+      assert.equal(t, 36_000);
+      assert.equal(asked.filter(at => at >= 36_000).length, 1);
+    });
+
+    it('is good without an answer when it still runs at the limit', async () => {
+      const { result, t } = await run(
+        () => healthy,
+        () => 'silent',
+      );
+
+      assert.deepEqual(result, { ok: true, answer: 'silent' });
+      assert.equal(t, 60_000);
+    });
+
+    it('is not to be rolled back when its task ends after an answer', async () => {
+      const { result } = await run(crashingAt(10_000), () => 'serving');
+
+      assert.equal(result.ok, false);
+      assert.equal((result as { served?: true }).served, true);
+    });
+
+    it('leaves out what Swarm rolled back by itself after an answer', async () => {
+      const { result } = await run(
+        t =>
+          t < 10_000
+            ? healthy
+            : {
+                service: buildService('core-hub', {
+                  state: 'rollback_completed',
+                }),
+                tasks: healthy.tasks,
+              },
+        () => 'serving',
+      );
+
+      assert.equal(result.ok, false);
+      assert.equal('served' in result, false);
+    });
+
+    it('does not take a task moved to another node for a crash', async () => {
+      const { result } = await run(
+        crashingAt(10_000, 'shutdown'),
+        () => 'serving',
+      );
+
+      assert.deepEqual(result, { ok: true, answer: 'serving' });
+    });
+
+    it('is not asked while it is stopped at zero replicas', async () => {
+      const { result, asked } = await run(
+        () => ({
+          service: buildService('core-hub', { replicas: 0 }),
+          tasks: [],
+        }),
+        () => 'silent',
+      );
+
+      assert.deepEqual(result, { ok: true });
+      assert.deepEqual(asked, []);
+    });
+  });
 });

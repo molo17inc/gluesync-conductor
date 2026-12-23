@@ -1,6 +1,8 @@
 import type Docker from 'dockerode';
 
 import { getLogger } from '../../../utils/logger';
+import { createAnswerMemory } from '../../coreHubAnswer/coreHubAnswer';
+import { AnswerMemory } from '../../coreHubAnswer/coreHubAnswer.model';
 import describeFailure from '../../describeFailure/describeFailure';
 import isTransientDockerConnError from '../../dockerode/isTransientDockerConnError/isTransientDockerConnError';
 import waitForDockerOutage from '../../dockerode/waitForDockerOutage/waitForDockerOutage';
@@ -154,6 +156,68 @@ const latestFailure = async (
   }
 };
 
+const ENDED_TASK_STATES: ReadonlySet<string> = new Set([
+  'failed',
+  'rejected',
+  'complete',
+]);
+
+type CrashWatch = (
+  verdict: Verdict,
+  observation: Observation,
+) => Promise<string | undefined>;
+
+// Swarm replaces a crashed task with a new one, which converges again: only the
+// tasks that converged first tell that the version does not stay up. Resolves to
+// why one of them ended, if one did. A task that Swarm moved to another node is
+// `shutdown`, not a crash.
+const createCrashWatch = (
+  docker: Readonly<Docker>,
+  fullName: string,
+): CrashWatch => {
+  const first = new Map<'tasks', ReadonlyArray<string>>();
+
+  return async (verdict, observation) => {
+    if (observation.kind === 'error') {
+      return undefined;
+    }
+
+    const current = observation.tasks.map(task => task.taskId);
+    const watched = first.get('tasks');
+
+    if (!watched) {
+      if (verdict.kind === 'converged') {
+        first.set('tasks', current);
+      }
+
+      return undefined;
+    }
+
+    if (watched.every(id => current.includes(id))) {
+      return undefined;
+    }
+
+    // Docker not answering this one is left to the next look
+    const all = await getServiceTasks(docker, fullName, {
+      includeStopped: true,
+      resolveNodes: false,
+    }).catch(() => []);
+    const ended = all.find(
+      task =>
+        watched.includes(task.taskId) && ENDED_TASK_STATES.has(task.state),
+    );
+
+    return ended ? `${fullName} is not staying up after the update` : undefined;
+  };
+};
+
+// What is known of Core Hub's answer when the wait ends well
+const converged = (heard: AnswerMemory): ConvergeResult => {
+  const answer = heard.answer();
+
+  return { ok: true, ...(answer && { answer }) };
+};
+
 /**
  * "Converged" (docs/swarm-mode.md): the update status is `completed` or empty,
  * as many tasks run as the service wants, they come from the current spec, and
@@ -165,6 +229,12 @@ const latestFailure = async (
  * UPDATE_VERIFY_MAX_WAIT_SECONDS, so a large image (a Windows one is gigabytes)
  * is not rolled back for being slow to download. UPDATE_PULL_MAX_WAIT_SECONDS
  * bounds the pull itself.
+ *
+ * With a `probe` (Core Hub) staying converged is not enough: a database
+ * migration that fails takes Core Hub down only later. The wait goes on until
+ * Core Hub answers, and a task that ends meanwhile is a failure (`served` when
+ * Core Hub had answered before). Converged without an answer when the time is up
+ * is not a failure: `answer` is then `silent`.
  */
 const waitForServiceConverged: WaitForServiceConverged = async (
   docker,
@@ -180,8 +250,11 @@ const waitForServiceConverged: WaitForServiceConverged = async (
   const sleep = options?.sleep ?? sleepMs;
   const now = options?.now ?? Date.now;
   const waitForDocker = options?.waitForDocker ?? waitForDockerOutage;
+  const probe = options?.probe;
   const logger = getLogger();
   const started = now();
+  const heard = createAnswerMemory();
+  const crashOf = createCrashWatch(docker, fullName);
 
   const observe = async (): Promise<Observation> => {
     try {
@@ -226,7 +299,48 @@ const waitForServiceConverged: WaitForServiceConverged = async (
   const fail = async (reason: string): Promise<ConvergeResult> => ({
     ok: false,
     reason: `${reason}${await latestFailure(docker, fullName)}`,
+    ...(heard.answer() === 'serving' && { served: true }),
   });
+
+  // Swarm gave up. Once it rolls back, the service is no longer on the version
+  // that answered.
+  const failedUpdate = async (
+    reason: string,
+    observation: Observation,
+  ): Promise<ConvergeResult> => {
+    const rolledBack =
+      observation.kind === 'seen' &&
+      observation.service.updateState?.startsWith('rollback');
+    const result = await fail(reason);
+
+    return rolledBack && !result.ok
+      ? { ok: false, reason: result.reason }
+      : result;
+  };
+
+  // Core Hub only. Resolves to why it failed, if it did.
+  const listen = async (
+    verdict: Verdict,
+    observation: Observation,
+  ): Promise<string | undefined> => {
+    if (!probe) {
+      return undefined;
+    }
+
+    const crash = await crashOf(verdict, observation);
+
+    // A service stopped at zero replicas has nothing to ask
+    if (
+      !crash &&
+      verdict.kind === 'converged' &&
+      observation.kind === 'seen' &&
+      observation.tasks.length > 0
+    ) {
+      await heard.ask(probe);
+    }
+
+    return crash;
+  };
 
   // stableSince: converged since then; pulledMs: time spent pulling so far,
   // up to lastAt, the time of the previous look
@@ -251,7 +365,13 @@ const waitForServiceConverged: WaitForServiceConverged = async (
     const verdict = verdictOf(fullName, observation);
 
     if (verdict.kind === 'failed') {
-      return fail(verdict.reason);
+      return failedUpdate(verdict.reason, observation);
+    }
+
+    const crash = await listen(verdict, observation);
+
+    if (crash) {
+      return fail(crash);
     }
 
     const since = verdict.kind === 'converged' ? (stableSince ?? at) : null;
@@ -259,13 +379,17 @@ const waitForServiceConverged: WaitForServiceConverged = async (
       pulledMs +
       (verdict.kind === 'pending' && verdict.pulling ? at - lastAt : 0);
 
-    if (since !== null && at - since >= windowMs) {
+    if (
+      since !== null &&
+      at - since >= windowMs &&
+      heard.answer() !== 'silent'
+    ) {
       logger.info(
-        { service: fullName, waitedMs: at - started },
+        { service: fullName, waitedMs: at - started, answer: heard.answer() },
         '[swarm] service converged and is stable',
       );
 
-      return { ok: true };
+      return converged(heard);
     }
 
     const timedOut = timeLimitReason(fullName, verdict, {
@@ -274,6 +398,15 @@ const waitForServiceConverged: WaitForServiceConverged = async (
       maxWaitMs,
       maxPullMs,
     });
+
+    if (timedOut && probe && verdict.kind === 'converged') {
+      logger.warn(
+        { service: fullName, waitedMs: at - started, answer: heard.answer() },
+        '[swarm] the time is up with the service running but not ready: not rolled back, it may only be slow',
+      );
+
+      return converged(heard);
+    }
 
     if (timedOut) {
       return fail(timedOut);

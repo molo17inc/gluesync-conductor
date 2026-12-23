@@ -5,6 +5,7 @@ import { afterEach, describe, it } from 'node:test';
 
 import type { RawComposeFile } from '../../../../models/composeFile.model';
 import type { RollbackOutcome } from '../../../../helpers/rollbackServiceImages/rollbackServiceImages.model';
+import { CoreHubKeptError } from '../../../../helpers/coreHubAnswer/coreHubAnswer.errors';
 import loadWithStubs from '../../../../testing/loadWithStubs';
 import type { UpdateNormalBulk } from './updateNormalBulk.model';
 
@@ -179,6 +180,41 @@ describe('updateNormalBulk', () => {
       },
       { status: 'rejected', reason: { err: 'plain failure' } },
     ]);
+  });
+
+  it('leaves a Core Hub that failed after it had answered on the new image', async () => {
+    const { bulk, rollbackCalls } = load(
+      { effectiveIds: ['gluesync-core-hub', 'grafana'] },
+      [{ id: 'grafana', image: 'grafana:1', ok: true }],
+    );
+    const { results } = await bulk(
+      async id => {
+        throw id === 'grafana'
+          ? new Error('did not stay up')
+          : new CoreHubKeptError('it crashed');
+      },
+      compose,
+      [],
+      'ga',
+      { docker },
+    );
+    assert.deepEqual(rollbackCalls, [
+      [
+        [{ id: 'grafana', image: 'grafana:1' }],
+        {
+          recreate: true,
+          docker,
+          before: { grafana: 'before' },
+          services: ['grafana'],
+        },
+      ],
+    ]);
+    const [hub, grafana] = results as PromiseRejectedResult[];
+    assert.match(hub.reason.err, /^it crashed\. .*it was not rolled back$/);
+    assert.equal(
+      grafana.reason.err,
+      'did not stay up Rolled back to grafana:1.',
+    );
   });
 
   it('reports skipped services as not updated after the rest', async () => {

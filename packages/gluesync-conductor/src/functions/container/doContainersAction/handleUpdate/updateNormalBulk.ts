@@ -3,6 +3,7 @@ import prepareComposeUpdate from '../prepareComposeUpdate/prepareComposeUpdate';
 import rollbackServiceImages from '../../../../helpers/rollbackServiceImages/rollbackServiceImages';
 import { RollbackOutcome } from '../../../../helpers/rollbackServiceImages/rollbackServiceImages.model';
 import describeFailure from '../../../../helpers/describeFailure/describeFailure';
+import { CoreHubKeptError } from '../../../../helpers/coreHubAnswer/coreHubAnswer.errors';
 import isTransientDockerConnError from '../../../../helpers/dockerode/isTransientDockerConnError/isTransientDockerConnError';
 import { fingerprintServices } from '../../../../helpers/serviceContainers/serviceContainers';
 import fingerprintSwarmServices from '../../../../helpers/swarm/fingerprintSwarmServices/fingerprintSwarmServices';
@@ -49,6 +50,9 @@ const snapshotBefore = async (
 const isDockerOutage = (reason: unknown): boolean =>
   isTransientDockerConnError(reason) ||
   isTransientDockerConnError({ message: describeFailure(reason) });
+
+const isKept = (result: Readonly<PromiseSettledResult<unknown>>): boolean =>
+  result.status === 'rejected' && result.reason instanceof CoreHubKeptError;
 
 const outcomeNote = (outcome: RollbackOutcome, outage: boolean): string => {
   if (!outcome.ok) {
@@ -175,8 +179,13 @@ const runUpdate = async ({
   // service of the update set is checked to be running. On Swarm the update
   // action has already used Swarm's own rollback: what is left is the outage
   // case, and the final check of every service.
+  // A Core Hub that failed after it had answered stays on the new version, in
+  // the compose file too: its database is migrated, the previous version could
+  // not open it. It is known to be failing: no final check for it.
+  const kept = orderedIds.filter((_, index) => isKept(results[index]));
   const rollbacks = orderedIds
     .filter((_, index) => results[index].status === 'rejected')
+    .filter(id => !kept.includes(id))
     .map(id => ({ id, image: composeJson.services?.[id]?.image ?? '' }))
     .filter(r => r.image !== '');
   const outcomes = await rollbackServiceImages(
@@ -186,7 +195,7 @@ const runUpdate = async ({
           recreate: true,
           docker,
           before,
-          services: orderedIds,
+          services: orderedIds.filter(id => !kept.includes(id)),
           ...(swarm && namespace && { swarm: { namespace } }),
         }
       : { recreate: false },
