@@ -549,7 +549,25 @@ describe('disasterRecoverySetup', () => {
       assert.equal((await inspect()).state.enabled, false);
     });
 
-    it('leaves the compose file to Gluesync Control when it took the install during the failed recreate: the env file is kept with it, nothing is recreated again, the error kept', async () => {
+    it('leaves the compose file to Gluesync Control when it took the install during the failed recreate: the env file is kept while that compose file carries the DR wiring, nothing is recreated again, the error kept', async () => {
+      const prepared = await prepareEnable();
+      const controls = `${readCompose()}# written by Gluesync Control\n`;
+      recorder.failRecreates = [2];
+      recorder.controlCompose = controls;
+
+      await assert.rejects(prepared.recreate(), /compose exploded/);
+
+      assert.equal(readCompose(), controls);
+      // an env file removed under a compose file that carries the wiring leaves Chronos waiting in silence
+      assert.ok(existsSync(envPath()));
+      assert.deepEqual(recreated(), ['gluesync-chronos']);
+      assert.ok(
+        recorder.logs.some(l => l.includes('Gluesync Control is running')),
+        recorder.logs.join('\n'),
+      );
+    });
+
+    it('removes the env file when the compose file of Gluesync Control does not carry the DR wiring: no secret is left behind', async () => {
       const prepared = await prepareEnable();
       const controls = `${KIT}# written by Gluesync Control\n`;
       recorder.failRecreates = [2];
@@ -558,13 +576,8 @@ describe('disasterRecoverySetup', () => {
       await assert.rejects(prepared.recreate(), /compose exploded/);
 
       assert.equal(readCompose(), controls);
-      // an env file removed under a compose file that may still carry the wiring leaves Chronos waiting in silence
-      assert.ok(existsSync(envPath()));
+      assert.ok(!existsSync(envPath()));
       assert.deepEqual(recreated(), ['gluesync-chronos']);
-      assert.ok(
-        recorder.logs.some(l => l.includes('Gluesync Control is running')),
-        recorder.logs.join('\n'),
-      );
     });
 
     it('rolls back when Core Hub does not stay up after the recreate', async () => {
@@ -715,6 +728,34 @@ describe('disasterRecoverySetup', () => {
 
       assert.equal(readCompose(), enabled);
       assert.equal(readFileSync(envPath(), 'utf8'), env);
+    });
+
+    it('puts the env file back when the compose file of Gluesync Control still carries the DR wiring', async () => {
+      await prepareEnable();
+      const controls = `${readCompose()}# written by Gluesync Control\n`;
+      const env = readFileSync(envPath(), 'utf8');
+      const prepared = await prepareDisable();
+      recorder.failRecreates = [1];
+      recorder.controlCompose = controls;
+
+      await assert.rejects(prepared.recreate(), /compose exploded/);
+
+      assert.equal(readCompose(), controls);
+      assert.equal(readFileSync(envPath(), 'utf8'), env);
+      assert.deepEqual(recreated(), []);
+    });
+
+    it('leaves the env file removed when the compose file of Gluesync Control has no DR wiring either', async () => {
+      await prepareEnable();
+      const prepared = await prepareDisable();
+      const controls = `${readCompose()}# written by Gluesync Control\n`;
+      recorder.failRecreates = [1];
+      recorder.controlCompose = controls;
+
+      await assert.rejects(prepared.recreate(), /compose exploded/);
+
+      assert.equal(readCompose(), controls);
+      assert.ok(!existsSync(envPath()));
     });
 
     it('keeps what the customer has, apart from what the setup added', async () => {

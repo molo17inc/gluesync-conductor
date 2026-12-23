@@ -370,15 +370,15 @@ export const restoreUnlessControlHolds = async (
   }
 };
 
-/** For a log line: the compose file is left to Gluesync Control, and the files of the change with it. */
+/** For a log line: the compose file is left to Gluesync Control. */
 export const leftToControl = (
   held: Readonly<ControlOperationRunningError>,
 ): string =>
-  `nothing is put back and nothing is recreated again: the compose file is Gluesync Control's now, and the change's own files stay as it wrote them, and it runs again once Control has finished: ${controlOperationRunning(held.operation, held.since)}`;
+  `the compose file is not put back and nothing is recreated again, both are left to Gluesync Control: ${controlOperationRunning(held.operation, held.since)}`;
 
 /** For a heal's outcome: its recreate failed while Gluesync Control held the install. */
 export const LEFT_TO_CONTROL_OUTCOME =
-  'recreate failed while Gluesync Control works on this install: the files are left as the heal wrote them';
+  'recreate failed while Gluesync Control works on this install: the compose file is left to Gluesync Control';
 
 /** True when the running action is Gluesync Control's, not one of the Conductor's. */
 export const isControlOperation = (running: RunningAction): boolean =>

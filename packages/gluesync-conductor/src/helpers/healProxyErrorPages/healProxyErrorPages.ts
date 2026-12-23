@@ -12,6 +12,8 @@ import {
   leftToControl,
   restoreUnlessControlHolds,
 } from '../controlOperation/controlOperation';
+import alignWithControlCompose from '../alignWithControlCompose/alignWithControlCompose';
+import composeCarriesChange from '../composeFile/composeCarriesChange/composeCarriesChange';
 import {
   composeFilePath,
   getBackupDir,
@@ -91,6 +93,22 @@ const backupFiles = async (traefikPath: string): Promise<string> => {
 const writeTraefik = (path: string, text: string): Promise<void> =>
   safeWriteFile(path, text, { mode: 'in-place' });
 
+// traefik.yml as it was, unless it is no longer the one the heal wrote: a
+// rollback of Gluesync Control puts its own copy back, which is not to be
+// written over. False when it was left alone.
+const putTraefikBack = async (
+  path: string,
+  before: ProxyHealFiles,
+  after: ProxyHealFiles,
+): Promise<boolean> => {
+  if ((await readFile(path, 'utf8')) !== after.traefikYamlText) {
+    return false;
+  }
+
+  await writeTraefik(path, before.traefikYamlText);
+  return true;
+};
+
 // Only the file that changes is written. The static file goes first and is put
 // back when the compose file then fails: never one ahead of the other.
 const writeBoth = async (
@@ -101,6 +119,8 @@ const writeBoth = async (
   const staticChanged = after.traefikYamlText !== before.traefikYamlText;
 
   if (staticChanged) {
+    // Control's rollback writes traefik.yml too
+    assertNoControlOperation(basename(traefikPath));
     await writeTraefik(traefikPath, after.traefikYamlText);
   }
 
@@ -112,9 +132,7 @@ const writeBoth = async (
     await writeComposeFile(after.composeJson);
   } catch (error) {
     if (staticChanged) {
-      await writeTraefik(traefikPath, before.traefikYamlText).catch(
-        () => undefined,
-      );
+      await putTraefikBack(traefikPath, before, after).catch(() => undefined);
     }
     throw error;
   }
@@ -133,9 +151,11 @@ export const recreateService = async (service: string): Promise<void> => {
 
 const recreateProxy = recreateService;
 
-// Writes the files back as they were before the heal: traefik.yml in place,
-// the compose file byte for byte from the backup (writeComposeFile merges into
-// the parsed document and may still reformat). The last-good copy follows.
+// Writes the files back as they were before the heal: the compose file byte
+// for byte from the backup (writeComposeFile merges into the parsed document
+// and may still reformat), its last-good copy, then traefik.yml in place. The
+// compose file goes first: refused because Control holds the install, it leaves
+// traefik.yml untouched for rollBack to match to the compose file on disk.
 const restoreFiles = async (
   traefikPath: string,
   before: ProxyHealFiles,
@@ -147,21 +167,21 @@ const restoreFiles = async (
     before.composeJson,
   );
 
-  // Before anything is put back, whatever the heal changed: while Control holds the install the
-  // compose file is its own, traefik.yml put back alone would not match a compose file that still
-  // carries the heal's labels, and the recreate that follows would cut the proxy under Control's up
+  const text = composeChanged
+    ? await readFile(join(backupDir, 'docker-compose.yml'))
+    : undefined;
+
+  // Whatever the heal changed, and right before the write: the recreate that
+  // follows would cut the proxy under Control's up
   assertNoControlOperation(basename(composeFilePath()));
 
-  if (after.traefikYamlText !== before.traefikYamlText) {
-    await writeTraefik(traefikPath, before.traefikYamlText);
-  }
-
-  if (composeChanged) {
-    const text = await readFile(join(backupDir, 'docker-compose.yml'));
-    // Again right before the write: Control can start while traefik.yml and the backup are handled
-    assertNoControlOperation(basename(composeFilePath()));
+  if (text) {
     await safeWriteFile(composeFilePath(), text);
     await refreshLastGoodFrom(composeFilePath());
+  }
+
+  if (after.traefikYamlText !== before.traefikYamlText) {
+    await putTraefikBack(traefikPath, before, after);
   }
 };
 
@@ -185,6 +205,18 @@ const rollBack = async (
   );
   if (held) {
     logger.error({ backupDir, proxy }, `${log} ${leftToControl(held)}`);
+    if (after.traefikYamlText !== before.traefikYamlText) {
+      await alignWithControlCompose(
+        { log, file: basename(traefikPath) },
+        found =>
+          composeCarriesChange({
+            before: before.composeJson,
+            after: after.composeJson,
+            found,
+          }),
+        () => putTraefikBack(traefikPath, before, after),
+      );
+    }
     return 'left-to-control';
   }
   logger.error(
@@ -291,7 +323,7 @@ export type CommitProxyFilesResult = Readonly<{
   backupDir: string;
   /** The recreate failed: the files were put back as they were (see rollBack). */
   restored: boolean;
-  /** The recreate failed while Gluesync Control held the install: nothing was put back (see rollBack). */
+  /** The recreate failed while Gluesync Control held the install: the compose file was not put back (see rollBack). */
   leftToControl: boolean;
 }>;
 

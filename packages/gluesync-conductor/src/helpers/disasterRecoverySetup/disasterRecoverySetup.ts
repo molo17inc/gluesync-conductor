@@ -9,6 +9,7 @@ import {
   leftToControl,
   restoreUnlessControlHolds,
 } from '../controlOperation/controlOperation';
+import alignWithControlCompose from '../alignWithControlCompose/alignWithControlCompose';
 import {
   composeFilePath,
   getBackupDir,
@@ -36,6 +37,7 @@ import {
   applyDisasterRecoveryCompose,
   coreHubChronosDir,
   findDisasterRecoveryBlocker,
+  hasDisasterRecoveryWiring,
   removeDisasterRecoveryCompose,
   renderDisasterRecoveryEnvFile,
 } from '../disasterRecoveryCompose/disasterRecoveryCompose';
@@ -280,11 +282,10 @@ const restoreComposeFile = async (backup: Backup): Promise<void> => {
 };
 
 const restoreFiles = async (envFile: string, backup: Backup): Promise<void> => {
-  // Before anything is put back: the compose file is Control's while it holds the install, and the env
-  // file put back alone would not match a compose file that may still carry the change (Chronos waits in silence)
-  assertNoControlOperation(basename(composeFilePath()));
-  await restoreEnvFile(envFile, backup);
+  // The compose file first: refused because Control holds the install, it leaves the env file
+  // untouched for rollBack to match to the compose file on disk
   await restoreComposeFile(backup);
+  await restoreEnvFile(envFile, backup);
 };
 
 // ----------------------------------------------------------------- the change
@@ -311,6 +312,7 @@ const recreateAndVerify = async (
 };
 
 const rollBack = async (
+  kind: Parameters<PrepareDisasterRecoveryChange>[0]['kind'],
   targets: DisasterRecoveryTargets,
   envFile: string,
   backup: Backup,
@@ -324,6 +326,17 @@ const rollBack = async (
   );
   if (held) {
     logger.error({ backupDir: backup.dir }, `${LOG} ${leftToControl(held)}`);
+    // The wiring without its env file leaves Chronos waiting in silence, the env file without
+    // the wiring leaves the secrets of the pair behind
+    await alignWithControlCompose(
+      { log: LOG, file: DR_ENV_FILE_NAME },
+      found =>
+        hasDisasterRecoveryWiring(found, targets) === (kind === 'enable'),
+      async () => {
+        await restoreEnvFile(envFile, backup);
+        return true;
+      },
+    );
     return;
   }
   logger.error(
@@ -423,7 +436,7 @@ export const prepareDisasterRecoveryChange: PrepareDisasterRecoveryChange =
         try {
           await recreateAndVerify(targets);
         } catch (error) {
-          await rollBack(targets, envFile, backup, error);
+          await rollBack(change.kind, targets, envFile, backup, error);
           throw error;
         }
 

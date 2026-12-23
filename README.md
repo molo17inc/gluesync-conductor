@@ -459,11 +459,17 @@ removes it at the end. While that file is there:
   fails with 503 and the `CONTROL_OPERATION_RUNNING` diagnosis, to retry
   once Control has finished;
 - a heal or a disaster-recovery change whose recreate fails while Control
-  holds the install puts nothing back and recreates nothing again: the
-  compose file is Control's then, and the heal's own files (such as
-  `traefik.yml` and `gluesync-dr.env`) stay as the heal wrote them, so that
-  they still match the compose file the heal wrote if Control keeps it; the
-  heal runs again once Control has finished;
+  holds the install does not put the compose file back and recreates nothing
+  again: the compose file is Control's then. The other file of the change
+  (`traefik.yml`, which the proxy heals edit and Control's rollback puts back
+  too, or `gluesync-dr.env`) is matched to the compose file found on disk: it
+  stays as the change wrote it while that compose file carries the change
+  (its labels and ports, or the disaster-recovery wiring), and goes back to
+  what it was when it does not. A `traefik.yml` that is no longer the one the
+  heal wrote is Control's, and is left alone; a compose file that cannot be
+  read leaves the other file as it is;
+- `traefik.yml` is not written by a heal that finds the marker right before
+  the write;
 - a compose file that looks broken is not restored from its last-good copy:
   Control may be in the middle of writing it.
 

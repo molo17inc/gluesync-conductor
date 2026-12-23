@@ -846,12 +846,33 @@ describe('healCourierInbound', () => {
         assert.equal(outcome.coreHub, undefined);
         // the failed proxy recreate only: nothing again, Core Hub untouched
         assert.equal(recorder.recreateAttempts, 1);
-        // the pair stays as the heal wrote it
-        assert.equal(readFileSync(traefik, 'utf8'), COURIER_TRAEFIK);
+        // Control's compose file does not publish the port: traefik.yml goes back with it
+        assert.equal(readFileSync(traefik, 'utf8'), PRE_COURIER_TRAEFIK);
         assert.equal(
           readFileSync(sandbox.compose, 'utf8'),
           recorder.controlCompose,
         );
+      } finally {
+        rmSync(path.join(sandbox.dir, CONTROL_OPERATION_FILE), { force: true });
+      }
+    });
+
+    it('keeps the courier entry point in traefik.yml when the compose file of Gluesync Control carries the port and the labels', async () => {
+      setUp(
+        PRE_COURIER_TRAEFIK,
+        [...COREHUB, ...COURIER_LABEL_LIST],
+        WIRED_PORTS,
+      );
+      const wired = sandbox.read(sandbox.compose);
+      setUp();
+      recorder.failRecreate = true;
+      recorder.controlCompose = `${wired}# written by Gluesync Control\n`;
+
+      try {
+        const outcome = await subject.default({ reason: 'startup' });
+
+        assert.equal(outcome.action, 'skip');
+        assert.equal(readFileSync(traefik, 'utf8'), COURIER_TRAEFIK);
       } finally {
         rmSync(path.join(sandbox.dir, CONTROL_OPERATION_FILE), { force: true });
       }

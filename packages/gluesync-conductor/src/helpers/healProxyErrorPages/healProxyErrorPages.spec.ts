@@ -47,6 +47,10 @@ type Recorder = {
   failComposeWrite: boolean;
   /** At the failed recreate, Gluesync Control holds the install and has written this compose file */
   controlCompose: string | undefined;
+  /** ... and this traefik.yml, as its rollback does */
+  controlTraefik: string | undefined;
+  /** Gluesync Control takes the install, and puts back its own traefik.yml, when the heal writes the compose file */
+  controlAtComposeWrite: string | undefined;
   /** Running reverse-proxy containers Docker lists: none, or one with these labels; 'error' makes the call throw. */
   container: Record<string, string> | 'error' | undefined;
   recreateAttempts: number;
@@ -77,6 +81,12 @@ const load = (recorder: Recorder): Subject =>
               }),
             );
             writeFileSync(compose, recorder.controlCompose);
+            if (recorder.controlTraefik !== undefined) {
+              writeFileSync(
+                path.join(path.dirname(compose), 'proxy', 'traefik.yml'),
+                recorder.controlTraefik,
+              );
+            }
           }
           throw new Error('compose exploded');
         }
@@ -103,6 +113,13 @@ const load = (recorder: Recorder): Subject =>
       ? {
           [here('../composeFile/writeComposeFile/writeComposeFile')]: {
             default: async () => {
+              const compose = process.env.DKR_COMPOSE_FILE;
+              if (recorder.controlAtComposeWrite !== undefined && compose) {
+                writeFileSync(
+                  path.join(path.dirname(compose), 'proxy', 'traefik.yml'),
+                  recorder.controlAtComposeWrite,
+                );
+              }
               throw new Error('disk said no');
             },
           },
@@ -178,6 +195,8 @@ describe('healProxyErrorPages', () => {
       failFirstRecreate: false,
       failComposeWrite: false,
       controlCompose: undefined,
+      controlTraefik: undefined,
+      controlAtComposeWrite: undefined,
       container: undefined,
       recreateAttempts: 0,
     };
@@ -473,9 +492,13 @@ describe('healProxyErrorPages', () => {
     assert.ok(recorder.logs.some(l => l.startsWith('error')));
   });
 
-  it('leaves the compose file to Gluesync Control when it took the install during the failed recreate, keeps the traefik.yml it wrote, and recreates nothing again', async () => {
+  it('leaves the compose file to Gluesync Control when it took the install during the failed recreate, and keeps the traefik.yml it wrote while that compose file carries its labels', async () => {
     setUp(CAPABLE);
-    const controls = `${readFileSync(sandbox.compose, 'utf8')}# written by Gluesync Control\n`;
+    const wired = Object.entries(targetLabels(false)).map(
+      ([key, value]) => `${key}=${value}`,
+    );
+    // Control's update keeps the labels it found and changes an image
+    const controls = `${composeText('molo17/traefik:3.7.16.4', wired)}# written by Gluesync Control\n`;
     recorder.failFirstRecreate = true;
     recorder.controlCompose = controls;
 
@@ -501,6 +524,93 @@ describe('healProxyErrorPages', () => {
     } finally {
       rmSync(path.join(sandbox.dir, CONTROL_OPERATION_FILE), { force: true });
     }
+  });
+
+  it('puts its traefik.yml back when the compose file of Gluesync Control does not carry its labels: a middleware no container defines would answer 404 on every route', async () => {
+    setUp(CAPABLE);
+    const controls = `${readFileSync(sandbox.compose, 'utf8')}# written by Gluesync Control\n`;
+    recorder.failFirstRecreate = true;
+    recorder.controlCompose = controls;
+
+    try {
+      const outcome = await subject.default({ reason: 'startup' });
+
+      assert.equal(outcome.action, 'skip');
+      assert.match(outcome.reason, /Gluesync Control/);
+      assert.equal(readFileSync(traefik, 'utf8'), KIT_TRAEFIK);
+      assert.equal(readFileSync(sandbox.compose, 'utf8'), controls);
+      assert.equal(recorder.recreateAttempts, 1);
+    } finally {
+      rmSync(path.join(sandbox.dir, CONTROL_OPERATION_FILE), { force: true });
+    }
+  });
+
+  it('does not write traefik.yml over the one a rollback of Gluesync Control put back', async () => {
+    setUp(CAPABLE);
+    const controls = `${readFileSync(sandbox.compose, 'utf8')}# written by Gluesync Control\n`;
+    const controlsTraefik = `${KIT_TRAEFIK}# from the backup of Gluesync Control\n`;
+    recorder.failFirstRecreate = true;
+    recorder.controlCompose = controls;
+    recorder.controlTraefik = controlsTraefik;
+
+    try {
+      await subject.default({ reason: 'startup' });
+
+      assert.equal(readFileSync(traefik, 'utf8'), controlsTraefik);
+      assert.equal(readFileSync(sandbox.compose, 'utf8'), controls);
+    } finally {
+      rmSync(path.join(sandbox.dir, CONTROL_OPERATION_FILE), { force: true });
+    }
+  });
+
+  it('does not write traefik.yml over the one Gluesync Control put back while the compose write was refused', async () => {
+    setUp(CAPABLE);
+    const controlsTraefik = `${KIT_TRAEFIK}# from the backup of Gluesync Control\n`;
+    recorder.failComposeWrite = true;
+    recorder.controlAtComposeWrite = controlsTraefik;
+    subject = load(recorder);
+
+    await subject.default({ reason: 'startup' });
+
+    assert.equal(readFileSync(traefik, 'utf8'), controlsTraefik);
+  });
+
+  it('writes neither file while Gluesync Control holds the install', async () => {
+    setUp(CAPABLE);
+    const before = readFileSync(sandbox.compose, 'utf8');
+    const marker = path.join(sandbox.dir, CONTROL_OPERATION_FILE);
+    writeFileSync(
+      marker,
+      JSON.stringify({
+        operation: 'rollback',
+        heartbeatAt: new Date().toISOString(),
+      }),
+    );
+
+    try {
+      await subject.default({ reason: 'startup' });
+
+      assert.ok(!recorder.writes.includes(traefik));
+      assert.equal(readFileSync(traefik, 'utf8'), KIT_TRAEFIK);
+      assert.equal(readFileSync(sandbox.compose, 'utf8'), before);
+      assert.equal(recorder.recreateAttempts, 0);
+    } finally {
+      rmSync(marker, { force: true });
+    }
+  });
+
+  it('puts the compose file back before traefik.yml when Gluesync Control does not hold the install', async () => {
+    setUp(CAPABLE);
+    recorder.failFirstRecreate = true;
+
+    await subject.default({ reason: 'startup' });
+
+    const lastOf = (file: string): number => recorder.writes.lastIndexOf(file);
+    assert.equal(readFileSync(traefik, 'utf8'), KIT_TRAEFIK);
+    assert.ok(
+      lastOf(sandbox.compose) < lastOf(traefik),
+      recorder.writes.join('\n'),
+    );
   });
 
   it('leaves a heal that changed only traefik.yml to Gluesync Control too: nothing put back, nothing recreated again', async () => {
