@@ -183,10 +183,10 @@ const runUpdate = async ({
   // the compose file too: the previous version cannot open a migrated one. It
   // was up, so Docker's restart policy starts it again, also after an outage of
   // Docker: no final check for it.
-  const kept = orderedIds.filter((_, index) => isKept(results[index]));
+  const kept = new Set(orderedIds.filter((_, index) => isKept(results[index])));
   const rollbacks = orderedIds
     .filter((_, index) => results[index].status === 'rejected')
-    .filter(id => !kept.includes(id))
+    .filter(id => !kept.has(id))
     .map(id => ({ id, image: composeJson.services?.[id]?.image ?? '' }))
     .filter(r => r.image !== '');
   const outcomes = await rollbackServiceImages(
@@ -196,7 +196,7 @@ const runUpdate = async ({
           recreate: true,
           docker,
           before,
-          services: orderedIds.filter(id => !kept.includes(id)),
+          services: orderedIds.filter(id => !kept.has(id)),
           ...(swarm && namespace && { swarm: { namespace } }),
         }
       : { recreate: false },

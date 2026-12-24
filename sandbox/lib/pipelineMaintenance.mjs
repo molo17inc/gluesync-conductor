@@ -357,7 +357,11 @@ const rolledBackSteps = pm => {
 // Core Hub failed after it had answered: its item says so, and that it was left on the new version
 const keptSteps = pm => {
   const item = pm.replies.find(r => r.item?.status === 'ERROR')?.item;
+  // A rollback resumes them on the previous version, also when a later round updates it again
+  const exits = eventsOf(pm, 'exited');
+  const resumedOn = [...new Set(exits.map(e => e.version))].join(', ') || 'nothing';
   return [
+    step('pipelines.never-back-on-old-core-hub', exits.length > 0 && exits.every(e => e.version !== pm.coreHubBefore), `resumed on ${resumedOn}, was ${pm.coreHubBefore}`),
     step('pipelines.core-hub-kept', /it was not rolled back/.test(item?.message || ''), item ? `failed Core Hub item: ${item.message}` : 'no reply carried a failed Core Hub item'),
   ];
 };
