@@ -174,8 +174,9 @@ type Crash = Readonly<{ reason: string; databaseOpen: boolean }>;
 
 // How a container ends when its Docker daemon stops (SIGTERM, 143) or is found
 // dead by the next one (255). Swarm calls that a failed task too. Core Hub ends
-// with 1 on its own, 137 when it is killed for its memory.
-const ENDED_BY_DAEMON = /non-zero exit \((143|255)\)/;
+// with 1 on its own, 137 when it is killed for its memory. Swarm ends an
+// unhealthy task with SIGTERM too, and says so after the code: that one failed.
+const ENDED_BY_DAEMON = /non-zero exit \((143|255)\)(?!.*unhealthy)/;
 
 const hasCrashed = (task: SwarmTask): boolean =>
   ENDED_TASK_STATES.has(task.state) && !ENDED_BY_DAEMON.test(task.err ?? '');

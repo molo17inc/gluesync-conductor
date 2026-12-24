@@ -716,6 +716,21 @@ describe('waitForServiceConverged', () => {
       });
     });
 
+    // Swarm stops it with SIGTERM too, so it ends with the same 143
+    it('takes a task that Swarm ended as unhealthy for a crash', async () => {
+      const { result, t } = await run(
+        crashingAt(
+          10_000,
+          'failed',
+          'task: non-zero exit (143): dockerexec: unhealthy container',
+        ),
+        () => 'silent',
+      );
+
+      assert.equal(result.ok, false);
+      assert.equal(t, 10_000);
+    });
+
     // Swarm marks the tasks of a daemon that restarted as failed
     it('does not take a restart of the Docker daemon for a crash', async () => {
       const { now, sleep } = clock();
