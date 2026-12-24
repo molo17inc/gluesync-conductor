@@ -190,7 +190,9 @@ const swarmRestore: SwarmRestore = namespace => {
       fingerprintSwarmServices(docker, namespace, ids),
     hasRecovered: (docker, id, previousImage) =>
       hasCoreHubRecovered(id, () =>
-        findNewService(docker, fullName(id), id, previousImage),
+        retryOnDockerOutage(docker, `look at ${id}`, () =>
+          findNewService(docker, fullName(id), id, previousImage),
+        ),
       ),
     // The service's own update settings, as after a good rollout. Without them
     // the next stack deploy only rolls it out once more.

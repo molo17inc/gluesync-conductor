@@ -248,6 +248,16 @@ describe('coreHubAnswer', () => {
       );
       assert.equal(warnings.length, 1);
     });
+
+    it('says no when the log does not come', async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const { hadOpenedDatabase, warnings } = load();
+      const answer = hadOpenedDatabase({ logs: () => new Promise(() => {}) });
+      t.mock.timers.tick(5000);
+
+      assert.equal(await answer, false);
+      assert.equal(warnings.length, 1);
+    });
   });
 
   describe('createAnswerMemory', () => {

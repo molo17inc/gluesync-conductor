@@ -4,7 +4,10 @@ import { describe, it } from 'node:test';
 
 import loadWithStubs from '../../testing/loadWithStubs';
 import type { ServiceObservation } from '../serviceContainers/serviceContainers.model';
-import type { RollbackServiceImages } from './rollbackServiceImages.model';
+import type {
+  RestoreStrategy,
+  RollbackServiceImages,
+} from './rollbackServiceImages.model';
 
 const here = (p: string): string => path.resolve(__dirname, p);
 
@@ -20,6 +23,10 @@ type Setup = Readonly<{
   now?: Readonly<Record<string, string>>;
   // Services that have opened their database on the new version since
   recovered?: ReadonlySet<string>;
+  // Fails the first look at the new container
+  lookError?: Error;
+  // What the strategy of a Swarm stack does, by namespace
+  swarm?: (namespace: string) => Partial<RestoreStrategy>;
 }>;
 
 const up = (detail: string): ServiceObservation => ({
@@ -41,9 +48,12 @@ const load = ({
   observations = {},
   now = {},
   recovered = new Set<string>(),
+  lookError,
+  swarm,
 }: Setup = {}) => {
   const written: unknown[] = [];
   const events: string[] = [];
+  const warnings: unknown[] = [];
   const looks = new Map<string, number>();
   // The compose file as the rollback leaves it: a service's image is read back.
   const files = {
@@ -71,13 +81,32 @@ const load = ({
         },
       },
       [here('../coreHubRecovered/coreHubRecovered')]: {
-        findNewContainer: async () => undefined,
-        hasCoreHubRecovered: async (id: string) => {
+        findNewContainer: async () => {
+          events.push('look');
+          if (lookError && events.filter(e => e === 'look').length === 1) {
+            throw lookError;
+          }
+          return undefined;
+        },
+        hasCoreHubRecovered: async (
+          id: string,
+          findNew: () => Promise<unknown>,
+        ) => {
+          if (lookError) {
+            await findNew();
+          }
           if (recovered.has(id)) {
             events.push(`${id} has recovered`);
           }
           return recovered.has(id);
         },
+      },
+      [here('../swarm/swarmRestore/swarmRestore')]: { default: swarm },
+      [here('../../utils/logger')]: {
+        getLogger: () => ({
+          warn: (details: unknown) => warnings.push(details),
+          error: () => undefined,
+        }),
       },
       [here('../dockerode/createActions/createActions')]: {
         restartCoreHubDependents: async (_docker: unknown, id: string) => {
@@ -111,7 +140,7 @@ const load = ({
       },
     },
   ).default;
-  return { rollback, written, events };
+  return { rollback, written, events, warnings };
 };
 
 const docker = {} as never;
@@ -257,6 +286,57 @@ describe('rollbackServiceImages', () => {
     });
   });
 
+  it('looks at Core Hub again when Docker drops during the look', async () => {
+    const { rollback, events } = load({
+      now: { grafana: 'g2' },
+      recovered: new Set(['grafana']),
+      lookError: Object.assign(new Error('connect ECONNREFUSED'), {
+        code: 'ECONNREFUSED',
+      }),
+    });
+    const [outcome] = await rollback(
+      [{ id: 'grafana', image: 'grafana:old' }],
+      restore({ services: [], docker: { ping: async () => 'OK' } }),
+    );
+    assert.equal(outcome.kept, true);
+    assert.equal(events.filter(e => e === 'look').length, 2);
+  });
+
+  it('keeps a recovered Core Hub on Swarm, with its own update settings back', async () => {
+    const calls: string[] = [];
+    const { rollback, written } = load({
+      swarm: namespace => ({
+        fingerprint: async () => ({ grafana: 'g2' }),
+        hasRecovered: async (_docker, id, previousImage) => {
+          calls.push(`look at ${namespace}_${id}, was ${previousImage}`);
+          return true;
+        },
+        settleKept: async (_docker, id) => calls.push(`settle ${id}`),
+        bringUp: async (_docker, id) => {
+          calls.push(`up ${id}`);
+          return undefined;
+        },
+        problemWith: async () => null,
+      }),
+    });
+    const result = await rollback(
+      [{ id: 'grafana', image: 'grafana:old' }],
+      restore({ swarm: { namespace: 'gs' } }),
+    );
+    assert.deepEqual(calls, [
+      'look at gs_grafana, was grafana:old',
+      'settle grafana',
+    ]);
+    assert.deepEqual(result, [
+      { id: 'grafana', image: 'grafana:old', kept: true, ok: true },
+    ]);
+    assert.equal(
+      (written.at(-1) as { services: { grafana: { image: string } } }).services
+        .grafana.image,
+      'grafana:new',
+    );
+  });
+
   it('does not bring the previous version up when it cannot write that Core Hub stays', async () => {
     const { rollback, events } = load({
       now: { grafana: 'g2', chronos: 'c1' },
@@ -358,7 +438,9 @@ describe('rollbackServiceImages', () => {
         code: 'ETIMEDOUT',
       },
     );
-    const { rollback, written, events } = load({ dockerDownError: down });
+    const { rollback, written, events, warnings } = load({
+      dockerDownError: down,
+    });
     const result = await rollback(
       [
         { id: 'grafana', image: 'grafana:old' },
@@ -369,6 +451,10 @@ describe('rollbackServiceImages', () => {
     // The compose file went back anyway.
     assert.equal(written.length, 1);
     assert.deepEqual(events, ['wait for docker']);
+    // Nobody looked at what runs: the log names what the file says now
+    assert.deepEqual(warnings, [
+      { images: { grafana: 'grafana:old', chronos: 'chronos:0' } },
+    ]);
     result.forEach(outcome => {
       assert.equal(outcome.ok, false);
       assert.match(

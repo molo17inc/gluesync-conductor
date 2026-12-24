@@ -20,6 +20,7 @@ import {
   observeService,
 } from '../serviceContainers/serviceContainers';
 import type { Fingerprints } from '../serviceContainers/serviceContainers.model';
+import retryOnDockerOutage from '../swarm/retryOnDockerOutage/retryOnDockerOutage';
 import swarmRestore from '../swarm/swarmRestore/swarmRestore';
 import {
   Broken,
@@ -242,7 +243,9 @@ const composeStrategy: RestoreStrategy = {
   fingerprint: fingerprintServices,
   hasRecovered: (docker, id, previousImage, before) =>
     hasCoreHubRecovered(id, () =>
-      findNewContainer(docker, id, previousImage, before),
+      retryOnDockerOutage(docker, `look at ${id}`, () =>
+        findNewContainer(docker, id, previousImage, before),
+      ),
     ),
   settleKept: (docker, id) => restartCoreHubDependents(docker, id),
   bringUp: (_docker, id) => bringUp(id),
@@ -301,6 +304,11 @@ const restoreContainers = async (
   // before it is back would only fail again and leave half-done containers.
   const down = await dockerStillDown(restore.docker);
   if (down) {
+    getLogger().warn(
+      { images: Object.fromEntries(rollbacks.map(r => [r.id, r.image])) },
+      '[update] Docker did not come back: the compose file names the previous images, look at what runs before the next start',
+    );
+
     return failAll(rollbacks, `Docker is not reachable: ${down}`);
   }
 
@@ -328,10 +336,10 @@ const restoreContainers = async (
   const conductor = process.env.CONDUCTOR_NAME || 'gluesync-conductor';
   // Not checked against a file that still names the previous version: that would
   // bring it up
-  const unwritten = kept.filter(({ ok }) => !ok).map(({ id }) => id);
+  const unwritten = new Set(kept.filter(({ ok }) => !ok).map(({ id }) => id));
   const ids = [
     ...new Set([...restore.services, ...rollbacks.map(r => r.id)]),
-  ].filter(id => !unwritten.includes(id));
+  ].filter(id => !unwritten.has(id));
   const broken = await reconcile(
     restore.docker,
     strategy,

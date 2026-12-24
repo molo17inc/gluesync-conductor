@@ -6,6 +6,7 @@ import { resolveCoreHubUrl } from '../../security/corehubIntrospect';
 import { getLogger } from '../../utils/logger';
 import { readComposeFile } from '../composeFile/readComposeFile/readComposeFile';
 import describeFailure from '../describeFailure/describeFailure';
+import { withTimeout } from '../dockerImageLookup/dockerImageLookup';
 import {
   coreHubName,
   declaredValue,
@@ -174,20 +175,21 @@ export const createAnswerMemory = (): AnswerMemory => {
 const PORT_NOT_OPENED = 'The Gluesync web server could not start on port';
 // The stack trace follows the line, and nothing after it
 const LOG_TAIL = 1000;
+// Docker may drop meanwhile, and the update request is still open
+const LOG_TIMEOUT_MS = 5000;
 
 /**
  * Whether a Core Hub that crashed without an answer had opened its database all
- * the same, by its log. A log that cannot be read says no.
+ * the same, by its log. A log that cannot be read, or does not come, says no.
  */
 export const hadOpenedDatabase = async (
   source: LogSource,
 ): Promise<boolean> => {
   try {
-    const log = await source.logs({
-      stdout: true,
-      stderr: true,
-      tail: LOG_TAIL,
-    });
+    const log = await withTimeout(
+      source.logs({ stdout: true, stderr: true, tail: LOG_TAIL }),
+      LOG_TIMEOUT_MS,
+    );
 
     return String(log).includes(PORT_NOT_OPENED);
   } catch (error) {

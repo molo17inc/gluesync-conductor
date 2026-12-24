@@ -14,7 +14,11 @@ const here = (p: string): string => path.resolve(__dirname, p);
 
 describe('swarmRestore: a Core Hub that came up before its rollback', () => {
   // What the check is given to ask, for a service on `image` with these tasks
-  const found = async (image: string, taskImages: ReadonlyArray<string>) => {
+  const found = async (
+    image: string,
+    taskImages: ReadonlyArray<string>,
+    drops = 0,
+  ) => {
     const seen: Array<NewCoreHub | undefined> = [];
     const swarmRestore = loadWithStubs<{ default: SwarmRestore }>(
       here('./swarmRestore'),
@@ -30,8 +34,17 @@ describe('swarmRestore: a Core Hub that came up before its rollback', () => {
         },
       },
     ).default;
+    const looks = new Map([['n', 0]]);
     const { docker } = fakeSwarmDocker({
-      services: [buildService('core-hub', { image })],
+      services: () => {
+        looks.set('n', (looks.get('n') ?? 0) + 1);
+        if ((looks.get('n') ?? 0) <= drops) {
+          throw Object.assign(new Error('connect ECONNREFUSED'), {
+            code: 'ECONNREFUSED',
+          });
+        }
+        return [buildService('core-hub', { image })];
+      },
       tasks: taskImages.map((taskImage, n) =>
         buildTask('core-hub', { taskId: `task-${n}`, image: taskImage }),
       ),
@@ -42,6 +55,12 @@ describe('swarmRestore: a Core Hub that came up before its rollback', () => {
 
   it('is asked by its service name', async () => {
     assert.deepEqual(await found('hub:2', ['hub:2']), {
+      addresses: ['core-hub'],
+    });
+  });
+
+  it('is looked for again when Docker drops during the look', async () => {
+    assert.deepEqual(await found('hub:2', ['hub:2'], 1), {
       addresses: ['core-hub'],
     });
   });
