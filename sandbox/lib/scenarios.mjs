@@ -6,6 +6,9 @@
 //   lagging       services allowed to stay on their old version
 //   skipImages    services whose target image is advertised but never pushed
 //   crashImages   services whose target image is a bad release (crash loop)
+//   crashAfterMs  how long after its start a bad release crashes (default 1500)
+//   startDelayMs  { service: ms }: Core Hub opens its port only that long after its start
+//   crashOnceMs   { service: ms }: Core Hub crashes that long after it opened its port, the first time only
 //   catalog       per-service catalog overrides { service: version }
 //   freshToken    drive the update with a token the conductor has not cached
 //   concurrent    send each update request N times in parallel
@@ -924,6 +927,37 @@ export const PROFILES = [
       crashImages: ['gluesync-core-hub'],
     }),
     before: (ctx, it) => seedPipelines(ctx, it, { mode: 'rollback' }),
+    after: collectPipelines,
+  },
+  {
+    name: 'pipelines-corehub-late-crash',
+    description:
+      'The new Core Hub image runs for 35s without opening its port and then crashes, on every start, as one whose database migration fails: longer than UPDATE_VERIFY_SECONDS (20). The conductor must not take it for good at 20s: it rolls Core Hub back and only then resumes the paused pipelines, on the old Core Hub.',
+    plan: () => ({
+      expect: 'partial',
+      pipelines: true,
+      lagging: ['gluesync-core-hub', 'gluesync-postgresql-cdc-source-agent'],
+      crashImages: ['gluesync-core-hub'],
+      crashAfterMs: 35000,
+    }),
+    before: (ctx, it) => seedPipelines(ctx, it, { mode: 'rollback' }),
+    after: collectPipelines,
+  },
+  {
+    name: 'pipelines-corehub-slow-start',
+    description:
+      'The new Core Hub is healthy but opens its port only 35s after its start, as one with a long database migration: longer than UPDATE_VERIFY_SECONDS (20). The conductor must wait for it, not roll it back, and resume the pipelines on it.',
+    plan: () => ({ expect: 'updated', pipelines: true, startDelayMs: { 'gluesync-core-hub': 35000 } }),
+    before: (ctx, it) => seedPipelines(ctx, it, { mode: 'updated' }),
+    after: collectPipelines,
+  },
+  {
+    name: 'pipelines-corehub-crash-after-answer',
+    description:
+      'The new Core Hub answers, crashes once 10s later (within UPDATE_VERIFY_SECONDS) and then runs. Its database is open on the new version by then: the conductor must report the failure but not roll Core Hub back, in the compose file either, and resume the pipelines on the new Core Hub.',
+    // Core Hub starts: the one after the crash
+    plan: () => ({ expect: 'updated', pipelines: true, crashOnceMs: { 'gluesync-core-hub': 10000 }, extraCoreHubStarts: 1 }),
+    before: (ctx, it) => seedPipelines(ctx, it, { mode: 'kept' }),
     after: collectPipelines,
   },
   {

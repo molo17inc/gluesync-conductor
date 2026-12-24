@@ -18,7 +18,9 @@ const ORCHESTRATOR = {
   isManager: true,
 } as const;
 
-type ConvergeResult = { ok: true } | { ok: false; reason: string };
+type ConvergeResult =
+  | { ok: true; answer?: 'serving' | 'standby' | 'silent' }
+  | { ok: false; reason: string; served?: true };
 
 type Setup = Readonly<{
   services?: ReadonlyArray<FakeService>;
@@ -28,6 +30,11 @@ type Setup = Readonly<{
   updateErrors?: ReadonlyArray<Error | undefined>;
   pingErrors?: ReadonlyArray<Error>;
   pingDown?: boolean;
+  // The probe of Core Hub, called with the addresses it is asked at
+  probe?: (addresses: ReadonlyArray<string>) => Promise<string>;
+  // What each look at Core Hub right before its rollback finds: true when it
+  // has opened its database since
+  recovered?: ReadonlyArray<boolean>;
 }>;
 
 const flush = (): Promise<void> =>
@@ -43,6 +50,8 @@ const load = ({
   updateErrors,
   pingErrors,
   pingDown,
+  probe,
+  recovered = [],
 }: Setup = {}) => {
   const { docker, calls } = fakeSwarmDocker({
     services,
@@ -53,6 +62,7 @@ const load = ({
   const deploys: unknown[][] = [];
   const written: unknown[] = [];
   const waited: string[] = [];
+  const looks: string[] = [];
 
   const createSwarmActions = loadWithStubs<{ default: CreateSwarmActions }>(
     here('./createSwarmActions'),
@@ -68,6 +78,22 @@ const load = ({
       [here('../../getRootPath/getRootPath')]: {
         default: ({ filename }: { filename: string }) => `/root/${filename}`,
       },
+      [here('../../coreHubAnswer/coreHubAnswer')]: {
+        default: async () => probe,
+        SILENT_CORE_HUB_NOTE: ' Not answering yet.',
+      },
+      [here('../swarmRestore/swarmRestore')]: {
+        default: (namespace: string) => ({
+          hasRecovered: async (
+            _docker: unknown,
+            id: string,
+            previousImage: string,
+          ) => {
+            looks.push(`${namespace}_${id} from ${previousImage}`);
+            return recovered[looks.length - 1] ?? false;
+          },
+        }),
+      },
       [here('../stackDeploy/stackDeploy')]: {
         default: async (...args: unknown[]) => {
           deploys.push(args);
@@ -75,8 +101,13 @@ const load = ({
         },
       },
       [here('../waitForServiceConverged/waitForServiceConverged')]: {
-        default: async (_docker: unknown, name: string) => {
+        default: async (
+          _docker: unknown,
+          name: string,
+          options?: { probe?: () => Promise<string> },
+        ) => {
           waited.push(`converged ${name}`);
+          await options?.probe?.();
           return converged;
         },
       },
@@ -98,7 +129,7 @@ const load = ({
     filename: 'stack.yml',
   });
 
-  return { actions, calls, deploys, written, waited };
+  return { actions, calls, deploys, written, waited, looks };
 };
 
 const hub = buildService('gluesync-core-hub', { replicas: 0 });
@@ -355,8 +386,86 @@ describe('createSwarmActions', () => {
       assert.deepEqual(calls.updates[1].query.rollback, 'previous');
     });
 
-    it('does not roll back what Swarm already rolled back', async () => {
+    it('asks Core Hub for an answer at its service name', async () => {
+      const asked: unknown[] = [];
+      const { actions } = load({
+        services: [current()],
+        fileServices,
+        probe: async addresses => {
+          asked.push(addresses);
+          return 'serving';
+        },
+      });
+
+      await actions.update('gluesync-core-hub');
+
+      assert.deepEqual(asked, [['gluesync-core-hub']]);
+    });
+
+    it('says so when Core Hub runs but did not answer in time', async () => {
+      const { actions } = load({
+        services: [current()],
+        fileServices,
+        converged: { ok: true, answer: 'silent' },
+      });
+
+      assert.equal(
+        await actions.update('gluesync-core-hub'),
+        'Agent gluesync-core-hub updated and restarted. Not answering yet.',
+      );
+    });
+
+    it('does not roll back a Core Hub that failed after it had answered', async () => {
+      const own = { Parallelism: 1 };
       const { actions, calls } = load({
+        services: [
+          current({
+            labels: {
+              'com.molo17.conductor.update-config': JSON.stringify(own),
+            },
+          }),
+        ],
+        fileServices,
+        converged: { ok: false, reason: 'the task ended', served: true },
+      });
+
+      await assert.rejects(
+        actions.update('gluesync-core-hub'),
+        (error: Error) =>
+          error.name === 'CoreHubKeptError' &&
+          /the task ended.*not rolled back/.test(error.message),
+      );
+      // The new image, then its own update settings: no rollback
+      assert.equal(calls.updates.length, 2);
+      assert.equal(calls.updates[1].query.rollback, undefined);
+      assert.deepEqual(calls.updates[1].body.UpdateConfig, own);
+    });
+
+    it('does not roll back a Core Hub that came up right before it', async () => {
+      const { actions, calls, looks } = load({
+        services: [current()],
+        fileServices,
+        converged: { ok: false, reason: 'the task ended' },
+        recovered: [true],
+      });
+
+      await assert.rejects(
+        actions.update('gluesync-core-hub'),
+        (error: Error) =>
+          error.name === 'CoreHubKeptError' &&
+          /the task ended.*not rolled back/.test(error.message),
+      );
+      assert.deepEqual(looks, [
+        'gs_gluesync-core-hub from molo17/gluesync-core-hub:2.3.0',
+      ]);
+      assert.equal(
+        calls.updates.some(({ query }) => query.rollback),
+        false,
+      );
+    });
+
+    it('does not roll back what Swarm already rolled back', async () => {
+      const { actions, calls, looks } = load({
         services: [current({ state: 'rollback_completed' })],
         fileServices,
         converged: { ok: false, reason: 'update rollback_completed' },
@@ -367,6 +476,7 @@ describe('createSwarmActions', () => {
         /Swarm rolled the service back to molo17\/gluesync-core-hub:2\.3\.0/,
       );
       assert.equal(calls.updates.length, 1, 'rolling back again would undo it');
+      assert.deepEqual(looks, [], 'the previous version is what answers now');
     });
 
     it('reports a rollback that failed', async () => {
@@ -551,6 +661,27 @@ describe('createSwarmActions', () => {
       await assert.rejects(
         actions.update('gluesync-core-hub'),
         /not stable\. Docker was unavailable for the rollback to molo17\/gluesync-core-hub:2\.3\.0\./,
+      );
+    });
+
+    it('looks at Core Hub again when Docker comes back during the rollback', async () => {
+      const { actions, calls, looks } = load({
+        services: [old],
+        fileServices,
+        converged: { ok: false, reason: 'Docker is not reachable' },
+        // The update lands, then the rollback meets a Docker that is down
+        updateErrors: [undefined, refused()],
+        recovered: [false, true],
+      });
+
+      await assert.rejects(
+        actions.update('gluesync-core-hub'),
+        (error: Error) => error.name === 'CoreHubKeptError',
+      );
+      assert.equal(looks.length, 2);
+      assert.equal(
+        calls.updates.some(({ query }) => query.rollback),
+        false,
       );
     });
 

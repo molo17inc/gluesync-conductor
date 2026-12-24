@@ -36,7 +36,7 @@ const running = async service => (await containers()).find(c => c.service === se
 const tagOf = async service => (await running(service))?.tag ?? null;
 const pipelinesState = async () => (await corehub.admin('/__sandbox/pipelines')).json ?? { pipelines: [], events: [] };
 
-// mode: updated | refused | rollback | restart, what pipelineChecks expects
+// mode: updated | refused | rollback | kept | restart, what pipelineChecks expects
 // legacyCoreHub: Core Hub answers like one before 2.3.2, without /system/conditions
 export const seedPipelines = async (ctx, it, { mode, chaos = null, legacyCoreHub = false }) => {
   it.pipelines = { mode, coreHubBefore: await tagOf(CORE_HUB) };
@@ -354,6 +354,18 @@ const rolledBackSteps = pm => {
   ];
 };
 
+// Core Hub failed after it had answered: its item says so, and that it was left on the new version
+const keptSteps = pm => {
+  const item = pm.replies.find(r => r.item?.status === 'ERROR')?.item;
+  // A rollback resumes them on the previous version, also when a later round updates it again
+  const exits = eventsOf(pm, 'exited');
+  const resumedOn = [...new Set(exits.map(e => e.version))].join(', ') || 'nothing';
+  return [
+    step('pipelines.never-back-on-old-core-hub', exits.length > 0 && exits.every(e => e.version !== pm.coreHubBefore), `resumed on ${resumedOn}, was ${pm.coreHubBefore}`),
+    step('pipelines.core-hub-kept', /it was not rolled back/.test(item?.message || ''), item ? `failed Core Hub item: ${item.message}` : 'no reply carried a failed Core Hub item'),
+  ];
+};
+
 // The conductor's module token was refused: it must get a new one with a new handshake before it
 // paused anything, then update as usual, and leave one connection to Core Hub, not two
 const tokenExpiredSteps = pm => {
@@ -433,5 +445,6 @@ export const pipelineChecks = it => {
     ...(mode === 'keepalive' ? keepaliveSteps(pm) : []),
     ...(mode === 'late' ? lateSteps(pm) : []),
     ...(mode === 'docker-late' ? dockerLateSteps(pm) : []),
+    ...(mode === 'kept' ? keptSteps(pm) : []),
   ];
 };

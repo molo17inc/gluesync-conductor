@@ -99,7 +99,7 @@ is ignored.
 | restart, no ids | force update every stack service, Conductor last |
 | kill | same as restart |
 | pull | no-op success: Swarm pulls on update |
-| update | a service already on the image of the stack file is not touched (any spec change is a rolling update in Swarm; `compose up` is a no-op there too) and reports `Service <id> is already on <image>.`; otherwise set the new image on the service with `UpdateConfig.FailureAction=rollback`, wait for `UpdateStatus` completed; on failure, roll back to the previous spec; write the new tag to the stack file on success |
+| update | a service already on the image of the stack file is not touched (any spec change is a rolling update in Swarm; `compose up` is a no-op there too) and reports `Service <id> is already on <image>.`; otherwise set the new image on the service with `UpdateConfig.FailureAction=rollback`, wait for `UpdateStatus` completed; on failure, roll back to the previous spec, except a Core Hub that has opened its database (see below); write the new tag to the stack file on success |
 | update of Conductor itself | reply first, then update its own service; Swarm replaces the task and rolls back if the new one fails; refused when it would be a downgrade (see below) |
 | remove / undeploy | remove the service (undeploy also deletes it from the stack file) |
 | removeNetwork | unchanged |
@@ -130,7 +130,8 @@ guard refuses, and the Conductor is not listed in `servicesToUpdate` /
 Restart with no ids and the update of other services never wait on the
 Conductor: its own service is changed after the HTTP reply, without update mode
 or watchdog. A failed update is rolled back with `docker service rollback`
-unless Swarm already rolled it back (rolling back again would undo that). Images
+unless Swarm already rolled it back (rolling back again would undo that), or it
+is a Core Hub that has opened its database on the new version (see below). Images
 are not pruned after an update: the Docker API only reaches the manager.
 
 The stack file receives the Conductor's new image before Swarm replaces its
@@ -149,6 +150,31 @@ service never updated), the number of tasks in state `running` equals the
 desired replicas, and that stays true for `UPDATE_VERIFY_SECONDS` (default 20)
 within `UPDATE_VERIFY_MAX_WAIT_SECONDS` (default 180). `rollback_completed`,
 `rollback_paused` or `paused` count as failure.
+
+Core Hub also has to answer (README, "Updates: when an updated service counts as
+good"): once it is converged the Conductor asks it by service name until it
+answers, and then it has to stay converged for `UPDATE_VERIFY_SECONDS` more, all
+within `UPDATE_VERIFY_MAX_WAIT_SECONDS`. Swarm replaces a crashed task with a
+new one that converges again, so meanwhile the Conductor follows the tasks that
+converged first: one that ends (`failed`, `rejected`) fails the update. Not a
+task moved to another node (`shutdown`), nor one ended by its Docker daemon,
+which Swarm calls `failed` too (exit code 143 or 255), or `complete` when it ends
+with 0, as on Windows, nor any that ended while the Conductor's own Docker API
+did not answer: the tasks that converge next are followed instead. A task that
+Swarm ends as unhealthy fails the update, though it may end with 143 too.
+
+Without an answer before, the service is rolled back, unless Core Hub answers
+when it is asked once more right before the rollback, also after a wait for
+Docker. After an answer, or when the log of the ended task says that only its
+port could not be opened, it is not, because its database is open on the new
+version. That rule is the Conductor's: a task that fails inside Swarm's own
+monitor window (`UpdateConfig.Monitor`) is rolled back by Swarm by itself,
+whether Core Hub had answered or not.
+
+Core Hub cannot be asked while a healthcheck you added keeps its task in
+`starting`: the service is not converged then, and one that still is not when
+`UPDATE_VERIFY_MAX_WAIT_SECONDS` are over is rolled back like any other.
+`UPDATE_VERIFY_CORE_HUB_ANSWER=false` turns the question off.
 
 Swarm pulls the new image while the task starts (compose pulls before `up`), so
 the time a task of the new spec spends in `preparing` without an error does not

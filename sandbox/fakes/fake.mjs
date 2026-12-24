@@ -32,12 +32,27 @@ const log = (level, msg, extra = {}) =>
 const READY_FILE = '/fake/ready';
 const markReady = () => fs.writeFileSync(READY_FILE, VERSION);
 
-// A "bad release" image is built with FAKE_CRASH=1: it exits shortly after start,
-// so the conductor sees a crash-looping container after an update.
-if (process.env.FAKE_CRASH === '1') {
-  log('error', 'bad release: crashing on purpose');
-  setTimeout(() => process.exit(3), 1500);
+// A "bad release" image is built with FAKE_CRASH=1: it exits shortly after start
+// (FAKE_CRASH_AFTER_MS), so the conductor sees a crash-looping container after an update.
+const CRASHES = process.env.FAKE_CRASH === '1';
+if (CRASHES) {
+  const afterMs = Number(process.env.FAKE_CRASH_AFTER_MS || 1500);
+  log('error', 'bad release: crashing on purpose', { afterMs });
+  setTimeout(() => process.exit(3), afterMs);
 }
+
+// A release that answers and then crashes, the first time it runs only (FAKE_CRASH_ONCE_AFTER_MS): the
+// marker sits next to the state file, which survives the container.
+const crashOnce = () => {
+  const afterMs = Number(process.env.FAKE_CRASH_ONCE_AFTER_MS || 0);
+  const marker = `/opt/gluesync/data/fake-crashed-once-${VERSION}`;
+  if (!afterMs || fs.existsSync(marker)) return;
+  setTimeout(() => {
+    fs.writeFileSync(marker, '');
+    log('error', 'crashing once on purpose, after answering', { afterMs });
+    process.exit(3);
+  }, afterMs);
+};
 
 const readJson = (file, fallback) => {
   try {
@@ -473,9 +488,14 @@ const startCoreHub = async () => {
     });
   });
 
+  // The real Core Hub migrates its database before it opens its port: a release whose migration
+  // fails crashes without ever listening, and a long migration (FAKE_START_DELAY_MS) listens late.
+  if (CRASHES) return;
+  await sleep(Number(process.env.FAKE_START_DELAY_MS || 0));
   server.listen(1717, () => {
     log('info', 'fake corehub listening', { port: 1717 });
     markReady();
+    crashOnce();
   });
 };
 

@@ -32,7 +32,7 @@ const retryOnDockerOutage: RetryOnDockerOutage = async (
 
     getLogger().warn(
       { what, error: describeFailure(error) },
-      '[swarm] Docker did not answer, waiting for it',
+      '[update] Docker did not answer, waiting for it',
     );
     await waitForDockerOutage(docker);
 

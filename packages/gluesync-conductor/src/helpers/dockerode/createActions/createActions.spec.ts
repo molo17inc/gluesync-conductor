@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 
+import { CoreHubKeptError } from '../../coreHubAnswer/coreHubAnswer.errors';
 import loadWithStubs from '../../../testing/loadWithStubs';
 import type { CreateActions } from './createActions.model';
 
@@ -22,6 +23,10 @@ type Setup = Readonly<{
   failing?: ReadonlySet<string>;
   dockerDown?: Error;
   stableError?: Error;
+  // What the check after the update resolves with
+  stableOutcome?: { answer?: string };
+  // The probe createCoreHubProbe makes for Core Hub
+  probe?: () => Promise<string>;
   rebootError?: Error;
   // Compose unless told otherwise; `null` is "Docker not answering"
   orchestrator?: unknown;
@@ -31,6 +36,8 @@ const load = ({
   failing = new Set(),
   dockerDown,
   stableError,
+  stableOutcome = {},
+  probe,
   rebootError,
   orchestrator = { mode: 'compose' },
 }: Setup = {}) => {
@@ -39,6 +46,7 @@ const load = ({
   const swarmCalls: Array<{ options: unknown; action: string; id: string }> =
     [];
   const stable: string[] = [];
+  const stableOptions: unknown[] = [];
   const dockerWaits: number[] = [];
   const reboots: unknown[] = [];
   const logs: Array<{ level: string; args: unknown[] }> = [];
@@ -153,12 +161,19 @@ const load = ({
         ) => exec(),
         shouldRetryError: () => false,
       },
+      [here('../../coreHubAnswer/coreHubAnswer')]: {
+        default: async (id: string) =>
+          id === 'gluesync-core-hub' ? probe : undefined,
+        SILENT_CORE_HUB_NOTE: ' Not answering yet.',
+      },
       [here('../../verifyServiceStable/verifyServiceStable')]: {
-        default: async (_docker: unknown, id: string) => {
+        default: async (_docker: unknown, id: string, options: unknown) => {
           stable.push(id);
+          stableOptions.push(options);
           if (stableError) {
             throw stableError;
           }
+          return stableOutcome;
         },
       },
     },
@@ -170,6 +185,7 @@ const load = ({
     ensured,
     swarmCalls,
     stable,
+    stableOptions,
     dockerWaits,
     reboots,
     logs,
@@ -445,6 +461,50 @@ describe('createActions', () => {
     // The rollback recreates it too: the Conductor still restarts after the reply
     assert.equal(restartRequests.length, 1);
     assert.deepEqual(reboots, []);
+  });
+
+  it('asks Core Hub for an answer after its update, and no other service', async () => {
+    const probe = async () => 'serving';
+    const { createActions, stableOptions } = load({ probe });
+    const actions = createActions({ docker });
+    assert.equal(
+      await actions.update('gluesync-core-hub'),
+      'Agent gluesync-core-hub updated and restarted.',
+    );
+    await actions.update('grafana');
+    assert.deepEqual(stableOptions, [{ probe }, { probe: undefined }]);
+  });
+
+  it('says so when Core Hub runs but did not answer in time', async () => {
+    const silent = { stableOutcome: { answer: 'silent' } };
+    assert.equal(
+      await load(silent).createActions({ docker }).update('gluesync-core-hub'),
+      'Agent gluesync-core-hub updated and restarted. Not answering yet.',
+    );
+    process.env.IS_WINDOWS = 'true';
+    assert.equal(
+      await load(silent).createActions({ docker }).update('gluesync-core-hub'),
+      'windows restarted Not answering yet.',
+    );
+  });
+
+  it('on Windows, restarts the dependent services for a Core Hub that failed but stays on the new version', async () => {
+    process.env.IS_WINDOWS = 'true';
+    const stableError = new CoreHubKeptError('core hub crashed');
+    const { createActions, windowsRestarts } = load({ stableError });
+    await assert.rejects(
+      createActions({ docker }).update('gluesync-core-hub'),
+      stableError,
+    );
+    assert.equal(windowsRestarts.length, 1);
+
+    delete process.env.IS_WINDOWS;
+    const linux = load({ stableError });
+    await assert.rejects(
+      linux.createActions({ docker }).update('gluesync-core-hub'),
+      stableError,
+    );
+    assert.equal(linux.windowsRestarts.length, 0);
   });
 
   it('asks for no Conductor restart for Core Hub on Linux, nor for another service on Windows', async () => {
