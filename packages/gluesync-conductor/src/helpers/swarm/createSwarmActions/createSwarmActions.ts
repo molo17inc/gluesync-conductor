@@ -21,6 +21,7 @@ import rollbackService from '../rollbackService/rollbackService';
 import scaleService from '../scaleService/scaleService';
 import stackDeploy from '../stackDeploy/stackDeploy';
 import stripImageDigest from '../stripImageDigest/stripImageDigest';
+import swarmRestore from '../swarmRestore/swarmRestore';
 import updateServiceImage from '../updateServiceImage/updateServiceImage';
 import waitForServiceConverged from '../waitForServiceConverged/waitForServiceConverged';
 import waitForServiceStopped from '../waitForServiceStopped/waitForServiceStopped';
@@ -35,6 +36,8 @@ import {
 // Windows kit has it under C:\, so it is found from the stack file's path.
 const stackEnvFile = (stackFile: string): string =>
   join(dirname(stackFile), '.env');
+
+type Undone = 'by-swarm' | 'rolled-back' | 'kept';
 
 const isNotFound = (error: unknown): boolean =>
   (error as { statusCode?: number })?.statusCode === 404;
@@ -56,6 +59,7 @@ const createSwarmActions: CreateSwarmActions = ({
 }) => {
   const { namespace, selfService } = orchestrator;
   const logger = getLogger();
+  const { hasRecovered } = swarmRestore(namespace);
   const fullName = (id: string): string => `${namespace}_${id}`;
   const isSelf = (id: string): boolean => id === selfService;
 
@@ -111,25 +115,46 @@ const createSwarmActions: CreateSwarmActions = ({
 
   // Swarm rolls a failed update back by itself (FailureAction=rollback), and
   // after that its "previous" spec is the bad one: rolling back again would
-  // put the bad version back. Only a stalled or timed out update needs it.
+  // put the bad version back. Only a stalled or timed out update needs it, and
+  // not a Core Hub that has opened its database since: that is looked at on
+  // every attempt, because a Docker that dropped may be back minutes later.
+  const undoUpdate = async (
+    id: string,
+    previousImage: string,
+  ): Promise<Undone> => {
+    const { updateState } = await getService(docker, fullName(id));
+
+    if (updateState?.startsWith('rollback')) {
+      return 'by-swarm';
+    }
+
+    if (await hasRecovered(docker, id, previousImage)) {
+      return 'kept';
+    }
+
+    await rollbackService(docker, fullName(id));
+
+    return 'rolled-back';
+  };
+
+  // Resolves to how the rollback ended, for the reply; undefined when the
+  // service stays on the new version
   const rollBackFailedUpdate = async (
     id: string,
     previousImage: string,
-  ): Promise<string> => {
+  ): Promise<string | undefined> => {
     try {
-      const { updateState } = await retried(`read ${id}`, () =>
-        getService(docker, fullName(id)),
+      const undone = await retried(`roll back ${id}`, () =>
+        undoUpdate(id, previousImage),
       );
 
-      if (updateState?.startsWith('rollback')) {
-        return `Swarm rolled the service back to ${previousImage}.`;
+      if (undone === 'kept') {
+        return undefined;
       }
 
-      await retried(`roll back ${id}`, () =>
-        rollbackService(docker, fullName(id)),
-      );
-
-      return `Rolled the service back to ${previousImage}.`;
+      return undone === 'by-swarm'
+        ? `Swarm rolled the service back to ${previousImage}.`
+        : `Rolled the service back to ${previousImage}.`;
     } catch (error) {
       logger.error({ error, service: id }, '[swarm] rollback failed');
 
@@ -189,15 +214,17 @@ const createSwarmActions: CreateSwarmActions = ({
       ask && { probe: () => ask([id]) },
     );
 
-    if (!converged.ok && converged.served) {
+    if (!converged.ok) {
+      const rolledBack = converged.served
+        ? undefined
+        : await rollBackFailedUpdate(id, previousImage);
+
+      if (rolledBack) {
+        throw new Error(`${converged.reason}. ${rolledBack}`);
+      }
+
       await restoreUpdateSettings(id);
       throw new CoreHubKeptError(converged.reason);
-    }
-
-    if (!converged.ok) {
-      throw new Error(
-        `${converged.reason}. ${await rollBackFailedUpdate(id, previousImage)}`,
-      );
     }
 
     await restoreUpdateSettings(id);

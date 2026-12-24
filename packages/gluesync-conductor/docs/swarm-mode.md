@@ -99,7 +99,7 @@ is ignored.
 | restart, no ids | force update every stack service, Conductor last |
 | kill | same as restart |
 | pull | no-op success: Swarm pulls on update |
-| update | a service already on the image of the stack file is not touched (any spec change is a rolling update in Swarm; `compose up` is a no-op there too) and reports `Service <id> is already on <image>.`; otherwise set the new image on the service with `UpdateConfig.FailureAction=rollback`, wait for `UpdateStatus` completed; on failure, roll back to the previous spec; write the new tag to the stack file on success |
+| update | a service already on the image of the stack file is not touched (any spec change is a rolling update in Swarm; `compose up` is a no-op there too) and reports `Service <id> is already on <image>.`; otherwise set the new image on the service with `UpdateConfig.FailureAction=rollback`, wait for `UpdateStatus` completed; on failure, roll back to the previous spec, except a Core Hub that has opened its database (see below); write the new tag to the stack file on success |
 | update of Conductor itself | reply first, then update its own service; Swarm replaces the task and rolls back if the new one fails; refused when it would be a downgrade (see below) |
 | remove / undeploy | remove the service (undeploy also deletes it from the stack file) |
 | removeNetwork | unchanged |
@@ -130,7 +130,8 @@ guard refuses, and the Conductor is not listed in `servicesToUpdate` /
 Restart with no ids and the update of other services never wait on the
 Conductor: its own service is changed after the HTTP reply, without update mode
 or watchdog. A failed update is rolled back with `docker service rollback`
-unless Swarm already rolled it back (rolling back again would undo that). Images
+unless Swarm already rolled it back (rolling back again would undo that), or it
+is a Core Hub that has opened its database on the new version (see below). Images
 are not pruned after an update: the Docker API only reaches the manager.
 
 The stack file receives the Conductor's new image before Swarm replaces its
@@ -159,9 +160,12 @@ converged first: one that ends (`failed`, `rejected`, `complete`) fails the
 update. Not a task moved to another node (`shutdown`), nor one ended by its
 Docker daemon, which Swarm calls `failed` too (exit code 143 or 255, or any code
 when the Conductor's own Docker API did not answer meanwhile): the tasks that
-converge next are followed instead.
+converge next are followed instead. A task that Swarm ends as unhealthy fails
+the update, though it may end with 143 too.
 
-Without an answer before, the service is rolled back. After an answer, or when
+Without an answer before, the service is rolled back, unless Core Hub answers
+when it is asked once more right before the rollback, also after a wait for
+Docker. After an answer, or when
 the log of the ended task says that only its port could not be opened, it is
 not, because its database is open on the new version. That rule is the
 Conductor's: a task that fails inside Swarm's own monitor window
