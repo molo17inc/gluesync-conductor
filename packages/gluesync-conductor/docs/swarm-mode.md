@@ -165,12 +165,11 @@ Swarm ends as unhealthy fails the update, though it may end with 143 too.
 
 Without an answer before, the service is rolled back, unless Core Hub answers
 when it is asked once more right before the rollback, also after a wait for
-Docker. After an answer, or when
-the log of the ended task says that only its port could not be opened, it is
-not, because its database is open on the new version. That rule is the
-Conductor's: a task that fails inside Swarm's own monitor window
-(`UpdateConfig.Monitor`) is rolled back by Swarm by itself, whether Core Hub had
-answered or not.
+Docker. After an answer, or when the log of the ended task says that only its
+port could not be opened, it is not, because its database is open on the new
+version. That rule is the Conductor's: a task that fails inside Swarm's own
+monitor window (`UpdateConfig.Monitor`) is rolled back by Swarm by itself,
+whether Core Hub had answered or not.
 
 Core Hub cannot be asked while a healthcheck you added keeps its task in
 `starting`: the service is not converged then, and one that still is not when

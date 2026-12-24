@@ -339,6 +339,32 @@ const waitForServiceConverged: WaitForServiceConverged = async (
     ...(databaseOpen && { served: true }),
   });
 
+  // Core Hub only: up as far as is known, with nothing but its answer missing.
+  // What Docker says after it stayed converged for the window (`stoodUp`), short
+  // of a crash, is not about its version.
+  const isUp = (stoodUp: boolean, verdict?: Verdict): boolean =>
+    probe !== undefined &&
+    (verdict?.kind === 'converged' ||
+      (stoodUp && heard.answer() !== 'serving'));
+
+  // Docker did not come back
+  const dockerGone = async (
+    reason: string,
+    stoodUp: boolean,
+    waitedMs: number,
+  ): Promise<ConvergeResult> => {
+    if (!isUp(stoodUp)) {
+      return fail(`${fullName}: Docker is not reachable: ${reason}`);
+    }
+
+    logger.warn(
+      { service: fullName, waitedMs, answer: heard.answer() },
+      '[swarm] Docker went away with the service up for longer than the window: not rolled back',
+    );
+
+    return converged(heard);
+  };
+
   // Swarm gave up. Once it rolls back, the service is no longer on the version
   // that answered.
   const failedUpdate = async (
@@ -399,17 +425,8 @@ const waitForServiceConverged: WaitForServiceConverged = async (
 
     const down = await outageFailure(observation);
 
-    if (down && stoodUp && heard.answer() !== 'serving') {
-      logger.warn(
-        { service: fullName, waitedMs: at - started, answer: heard.answer() },
-        '[swarm] Docker went away with the service up for longer than the window: not rolled back',
-      );
-
-      return converged(heard);
-    }
-
     if (down) {
-      return fail(`${fullName}: Docker is not reachable: ${down}`);
+      return dockerGone(down, stoodUp, at - started);
     }
 
     const verdict = verdictOf(fullName, observation);
@@ -451,7 +468,7 @@ const waitForServiceConverged: WaitForServiceConverged = async (
       maxPullMs,
     });
 
-    if (timedOut && probe && verdict.kind === 'converged') {
+    if (timedOut && isUp(stoodUp, verdict)) {
       logger.warn(
         { service: fullName, waitedMs: at - started, answer: heard.answer() },
         '[swarm] the time is up with the service still running: not rolled back',

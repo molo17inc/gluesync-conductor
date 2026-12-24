@@ -743,6 +743,47 @@ describe('waitForServiceConverged', () => {
       assert.equal(t, 40_000);
     });
 
+    // The look at the limit (60 s) says nothing about Core Hub
+    [
+      ['a dropped connection', { code: 'ECONNREFUSED' }],
+      ['a Swarm without a leader', { statusCode: 503 }],
+    ].forEach(([what, details]) => {
+      it(`is not failed for ${what} when the time is up`, async () => {
+        const { result } = await run(
+          t => {
+            if (t >= 60_000) {
+              throw Object.assign(new Error('no answer'), details);
+            }
+
+            return healthy;
+          },
+          () => 'silent',
+          undefined,
+          async () => undefined,
+        );
+
+        assert.deepEqual(result, { ok: true, answer: 'silent' });
+      });
+    });
+
+    it('is not failed for a replacement still starting when the time is up', async () => {
+      const moved = buildTask('core-hub', {
+        taskId: 'task-0',
+        state: 'shutdown',
+        desired: 'shutdown',
+      });
+      const starting = buildTask('core-hub', {
+        taskId: 'task-1',
+        state: 'starting',
+      });
+      const { result } = await run(
+        t => (t < 58_000 ? healthy : { ...healthy, tasks: [moved, starting] }),
+        () => 'silent',
+      );
+
+      assert.deepEqual(result, { ok: true, answer: 'silent' });
+    });
+
     it('fails when Docker goes away before it stayed converged for the window', async () => {
       const { result } = await run(
         goneAt(4_000),
