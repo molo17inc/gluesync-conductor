@@ -36,25 +36,25 @@ type Observation = Readonly<{
   addresses: ReadonlyArray<string>;
 }>;
 
-const describe = (o: Observation): string => {
-  const health = o.health ? `/${o.health}` : '';
-  return `${o.state}${health}, exit code ${o.exitCode}, restarts ${o.restartCount}`;
+const describe = (observation: Observation): string => {
+  const health = observation.health ? `/${observation.health}` : '';
+  return `${observation.state}${health}, exit code ${observation.exitCode}, restarts ${observation.restartCount}`;
 };
 
 // Why the service has failed, whatever time is left. undefined while it has not.
 const failureOf = (
   serviceId: string,
-  o: Observation,
+  observation: Observation,
   baseline: number,
 ): string | undefined => {
   if (
-    o.restartCount > baseline ||
-    ['restarting', 'exited', 'dead'].includes(o.state)
+    observation.restartCount > baseline ||
+    ['restarting', 'exited', 'dead'].includes(observation.state)
   ) {
-    return `${serviceId} is not staying up after the update (${describe(o)})`;
+    return `${serviceId} is not staying up after the update (${describe(observation)})`;
   }
-  return o.health === 'unhealthy'
-    ? `${serviceId} is unhealthy after the update (${describe(o)})`
+  return observation.health === 'unhealthy'
+    ? `${serviceId} is unhealthy after the update (${describe(observation)})`
     : undefined;
 };
 
@@ -78,7 +78,9 @@ const failureOf = (
  * - with the database open, by an answer or by the log, a failure throws
  *   CoreHubKeptError: the previous version cannot open a migrated database;
  * - still running without an answer when the time is up is not a failure, a
- *   migration may take longer than that: it resolves with `silent`.
+ *   migration may take longer than that: it resolves with `silent`. So does a
+ *   Docker that goes away for good once it stayed up for the window, which says
+ *   nothing about Core Hub either: rolling back would stop the migration.
  */
 const verifyServiceStable: VerifyServiceStable = async (
   docker,
@@ -138,16 +140,20 @@ const verifyServiceStable: VerifyServiceStable = async (
 
   const heard = createAnswerMemory();
   // Resolves to true when Core Hub said something new: the window starts over
-  const listen = async (o: Observation): Promise<boolean> => {
+  const listen = async (observation: Observation): Promise<boolean> => {
     const before = heard.answer();
-    if (probe && o.state === 'running') {
-      await heard.ask(() => probe(o.addresses));
+    if (probe && observation.state === 'running') {
+      await heard.ask(() => probe(observation.addresses));
     }
     return heard.answer() !== before;
   };
 
-  const failed = async (o: Observation, reason: string): Promise<Error> =>
-    probe && (await hadOpenedDatabase(docker.getContainer(o.containerId)))
+  const failed = async (
+    observation: Observation,
+    reason: string,
+  ): Promise<Error> =>
+    probe &&
+    (await hadOpenedDatabase(docker.getContainer(observation.containerId)))
       ? new CoreHubKeptError(reason)
       : new Error(reason);
 
@@ -159,26 +165,52 @@ const verifyServiceStable: VerifyServiceStable = async (
   const poll = async (
     baseline: number | null,
     stableSince: number | null,
+    // It stayed up for the window once: only the answer is missing
+    stoodUp = false,
   ): Promise<VerifyOutcome> => {
     const elapsed = Date.now() - started;
-    const o = await observeThroughOutage();
+    const observation = await observeThroughOutage().catch((error: unknown) => {
+      if (
+        stoodUp &&
+        heard.answer() !== 'serving' &&
+        isTransientDockerConnError(error)
+      ) {
+        return error as Error;
+      }
+      throw error;
+    });
 
-    if (!o) {
+    if (observation instanceof Error) {
+      logger.warn(
+        {
+          service: serviceId,
+          waitedMs: elapsed,
+          ...outcome(),
+          error: observation,
+        },
+        '[update-verify] Docker went away with the service up for longer than the window: not rolled back',
+      );
+      return outcome();
+    }
+
+    if (!observation) {
       throw new Error(`no container found for ${serviceId} after the update`);
     }
-    const base = baseline ?? o.restartCount;
-    const failure = failureOf(serviceId, o, base);
+    const base = baseline ?? observation.restartCount;
+    const failure = failureOf(serviceId, observation, base);
     if (failure) {
-      throw await failed(o, failure);
+      throw await failed(observation, failure);
     }
-    const answered = await listen(o);
+    const answered = await listen(observation);
 
     const healthyEnough =
-      o.state === 'running' && (!o.health || o.health === 'healthy');
+      observation.state === 'running' &&
+      (!observation.health || observation.health === 'healthy');
     const stillSince = answered ? null : stableSince;
     const since = healthyEnough ? (stillSince ?? Date.now()) : null;
     const waitingForAnswer = heard.answer() === 'silent';
-    if (since !== null && Date.now() - since >= windowMs && !waitingForAnswer) {
+    const upForWindow = since !== null && Date.now() - since >= windowMs;
+    if (upForWindow && !waitingForAnswer) {
       logger.info(
         { service: serviceId, waitedMs: elapsed, ...outcome() },
         '[update-verify] service is up and stable',
@@ -186,19 +218,19 @@ const verifyServiceStable: VerifyServiceStable = async (
       return outcome();
     }
     if (elapsed >= maxWaitMs) {
-      if (probe && o.state === 'running') {
+      if (probe && observation.state === 'running') {
         logger.warn(
           { service: serviceId, waitedMs: elapsed, ...outcome() },
-          `[update-verify] the time is up with the service still running (${describe(o)}): not rolled back`,
+          `[update-verify] the time is up with the service still running (${describe(observation)}): not rolled back`,
         );
         return outcome();
       }
       throw new Error(
-        `${serviceId} did not become ready within ${Math.round(maxWaitMs / 1000)}s after the update (${describe(o)})`,
+        `${serviceId} did not become ready within ${Math.round(maxWaitMs / 1000)}s after the update (${describe(observation)})`,
       );
     }
     await sleep(pollMs);
-    return poll(base, since);
+    return poll(base, since, stoodUp || upForWindow);
   };
 
   try {

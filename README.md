@@ -327,8 +327,9 @@ Every service has to stay up for `UPDATE_VERIFY_SECONDS`, and be healthy when it
 | Restarts or exits before it ever answered | `ERROR`, rolled back to the previous image, for a migration that failed: the previous version can still open the database. A rollback that has to wait, for the other services of the update or for Docker, asks once more right before it: a Core Hub that came up meanwhile is not rolled back |
 | Restarts or exits before it answered, and its log says `The Gluesync web server could not start on port …` | `ERROR`, **not** rolled back: it had already opened its database, as in the next row |
 | Answers, then restarts or exits before the check is over | `ERROR`, **not** rolled back: it has opened its database, and the previous version cannot open a migrated one. The compose or stack file keeps the new image, also when the two versions happen to have the same database: the Conductor cannot tell. Look at its log, then update to a version that works |
-| Still runs after `UPDATE_VERIFY_MAX_WAIT_SECONDS` without an answer | `OK`, and the message says that it has not answered yet: a long migration is not a failure |
-| Still has a healthcheck (one you added) on `starting` after `UPDATE_VERIFY_MAX_WAIT_SECONDS` | As above: `OK`, with the message only when it has not answered. Not on Swarm, which does not route to a task before it is healthy: `ERROR`, rolled back. |
+| Still runs after `UPDATE_VERIFY_MAX_WAIT_SECONDS` without an answer, or had been up for `UPDATE_VERIFY_SECONDS` when Docker stopped answering for longer than `CONDUCTOR_DOCKER_WAIT_MS` | `OK`, and the message says that it has not answered yet: a long migration is not a failure |
+| Still has a healthcheck (one you added) on `starting` after `UPDATE_VERIFY_MAX_WAIT_SECONDS`, on Compose, Podman or Windows | `OK`, with the message of the row above only when it has not answered |
+| The same on Swarm, which does not route to a task before it is healthy | `ERROR`, rolled back |
 
 A Core Hub that crashes for the first time after the check is over is not noticed by the update. One that is killed after its migration but before it answers looks like one whose migration failed, and is rolled back.
 

@@ -162,10 +162,11 @@ const latestFailure = async (
   }
 };
 
-const ENDED_TASK_STATES: ReadonlySet<string> = new Set([
+// Not `complete`: a task that ends with 0 was asked to stop, by its Docker
+// daemon on Windows, where a stop leaves no signal in the exit code
+const CRASHED_TASK_STATES: ReadonlySet<string> = new Set([
   'failed',
   'rejected',
-  'complete',
 ]);
 
 // databaseOpen: the log of the ended task says that Core Hub had opened its
@@ -179,7 +180,7 @@ type Crash = Readonly<{ reason: string; databaseOpen: boolean }>;
 const ENDED_BY_DAEMON = /non-zero exit \((143|255)\)(?!.*unhealthy)/;
 
 const hasCrashed = (task: SwarmTask): boolean =>
-  ENDED_TASK_STATES.has(task.state) && !ENDED_BY_DAEMON.test(task.err ?? '');
+  CRASHED_TASK_STATES.has(task.state) && !ENDED_BY_DAEMON.test(task.err ?? '');
 
 type CrashWatch = (
   verdict: Verdict,
@@ -265,7 +266,9 @@ const converged = (heard: AnswerMemory): ConvergeResult => {
  * Core Hub answers, and for one more window after that. A task that ends
  * meanwhile is a failure (`served` when Core Hub had answered before, or its log
  * says that its database was open). Converged without an answer when the time is up
- * is not a failure: `answer` is then `silent`.
+ * is not a failure: `answer` is then `silent`. Nor is a Docker that goes away for
+ * good once it stayed converged for the window: rolling back would stop the
+ * migration.
  */
 const waitForServiceConverged: WaitForServiceConverged = async (
   docker,
@@ -379,11 +382,13 @@ const waitForServiceConverged: WaitForServiceConverged = async (
   };
 
   // stableSince: converged since then; pulledMs: time spent pulling so far,
-  // up to lastAt, the time of the previous look
+  // up to lastAt, the time of the previous look; stoodUp: it stayed converged for
+  // the window once, and only Core Hub's answer is missing
   const poll = async (
     stableSince: number | null,
     pulledMs: number,
     lastAt: number,
+    stoodUp = false,
   ): Promise<ConvergeResult> => {
     const observation = await observe();
     const at = now();
@@ -393,6 +398,15 @@ const waitForServiceConverged: WaitForServiceConverged = async (
     }
 
     const down = await outageFailure(observation);
+
+    if (down && stoodUp && heard.answer() !== 'serving') {
+      logger.warn(
+        { service: fullName, waitedMs: at - started, answer: heard.answer() },
+        '[swarm] Docker went away with the service up for longer than the window: not rolled back',
+      );
+
+      return converged(heard);
+    }
 
     if (down) {
       return fail(`${fullName}: Docker is not reachable: ${down}`);
@@ -419,11 +433,9 @@ const waitForServiceConverged: WaitForServiceConverged = async (
       pulledMs +
       (verdict.kind === 'pending' && verdict.pulling ? at - lastAt : 0);
 
-    if (
-      since !== null &&
-      at - since >= windowMs &&
-      heard.answer() !== 'silent'
-    ) {
+    const upForWindow = since !== null && at - since >= windowMs;
+
+    if (upForWindow && heard.answer() !== 'silent') {
       logger.info(
         { service: fullName, waitedMs: at - started, answer: heard.answer() },
         '[swarm] service converged and is stable',
@@ -454,7 +466,7 @@ const waitForServiceConverged: WaitForServiceConverged = async (
 
     await sleep(pollMs);
 
-    return poll(since, pulled, at);
+    return poll(since, pulled, at, stoodUp || upForWindow);
   };
 
   return poll(null, 0, started);

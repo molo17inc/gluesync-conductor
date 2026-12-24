@@ -156,12 +156,12 @@ good"): once it is converged the Conductor asks it by service name until it
 answers, and then it has to stay converged for `UPDATE_VERIFY_SECONDS` more, all
 within `UPDATE_VERIFY_MAX_WAIT_SECONDS`. Swarm replaces a crashed task with a
 new one that converges again, so meanwhile the Conductor follows the tasks that
-converged first: one that ends (`failed`, `rejected`, `complete`) fails the
-update. Not a task moved to another node (`shutdown`), nor one ended by its
-Docker daemon, which Swarm calls `failed` too (exit code 143 or 255, or any code
-when the Conductor's own Docker API did not answer meanwhile): the tasks that
-converge next are followed instead. A task that Swarm ends as unhealthy fails
-the update, though it may end with 143 too.
+converged first: one that ends (`failed`, `rejected`) fails the update. Not a
+task moved to another node (`shutdown`), nor one ended by its Docker daemon,
+which Swarm calls `failed` too (exit code 143 or 255), or `complete` when it ends
+with 0, as on Windows, nor any that ended while the Conductor's own Docker API
+did not answer: the tasks that converge next are followed instead. A task that
+Swarm ends as unhealthy fails the update, though it may end with 143 too.
 
 Without an answer before, the service is rolled back, unless Core Hub answers
 when it is asked once more right before the rollback, also after a wait for

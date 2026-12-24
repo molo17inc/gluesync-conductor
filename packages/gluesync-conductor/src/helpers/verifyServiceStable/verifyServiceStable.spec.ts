@@ -353,6 +353,49 @@ describe('verifyServiceStable', () => {
       );
     });
 
+    // Docker answers the first `looks` looks, then drops for good
+    const goneAfter = (looks: number): Docker => {
+      const seen = new Map([['n', 0]]);
+      return {
+        listContainers: async () => {
+          seen.set('n', (seen.get('n') ?? 0) + 1);
+          if ((seen.get('n') ?? 0) > looks) {
+            throw refused;
+          }
+          return [{ Id: 'c1', State: 'running' }];
+        },
+        getContainer: dockerSeeing([up]).getContainer,
+      } as unknown as Docker;
+    };
+
+    it('is not failed for a Docker that goes away while it still migrates after the window', async () => {
+      const { probe } = answering(['silent']);
+
+      assert.deepEqual(
+        await loadWithDockerWait([])(goneAfter(15), 'gluesync-core-hub', {
+          windowMs: 10,
+          maxWaitMs: 5000,
+          pollMs: 2,
+          probe,
+        }),
+        { answer: 'silent' },
+      );
+    });
+
+    it('fails when Docker goes away before it stayed up for the window', async () => {
+      const { probe } = answering(['silent']);
+
+      await assert.rejects(
+        loadWithDockerWait([])(goneAfter(1), 'gluesync-core-hub', {
+          windowMs: 1000,
+          maxWaitMs: 5000,
+          pollMs: 2,
+          probe,
+        }),
+        /ECONNREFUSED/,
+      );
+    });
+
     it('can be rolled back when it crashes as a standby, which opens no database', async () => {
       const { probe } = answering(['standby']);
 

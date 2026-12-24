@@ -613,6 +613,7 @@ describe('waitForServiceConverged', () => {
       scene: (t: number) => Scene,
       answerAt: (t: number) => Answer,
       taskLog?: string,
+      waitForDocker?: () => Promise<void>,
     ) => {
       const { state, now, sleep } = clock();
       const asked: number[] = [];
@@ -623,6 +624,7 @@ describe('waitForServiceConverged', () => {
           ...options,
           now,
           sleep,
+          waitForDocker,
           probe: async () => {
             asked.push(now());
             return answerAt(now());
@@ -714,6 +716,51 @@ describe('waitForServiceConverged', () => {
 
         assert.deepEqual(result, { ok: true, answer: 'serving' });
       });
+    });
+
+    // `docker service update` in a Docker that goes away at `at` ms for good
+    const goneAt = (at: number) => (t: number) => {
+      if (t >= at) {
+        throw Object.assign(new Error('connect ECONNREFUSED'), {
+          code: 'ECONNREFUSED',
+        });
+      }
+
+      return healthy;
+    };
+    const stillDown = () =>
+      Promise.reject(new Error('Docker daemon not ready within 60000ms'));
+
+    it('is not failed for a Docker that goes away while it still migrates after the window', async () => {
+      const { result, t } = await run(
+        goneAt(40_000),
+        () => 'silent',
+        undefined,
+        stillDown,
+      );
+
+      assert.deepEqual(result, { ok: true, answer: 'silent' });
+      assert.equal(t, 40_000);
+    });
+
+    it('fails when Docker goes away before it stayed converged for the window', async () => {
+      const { result } = await run(
+        goneAt(4_000),
+        () => 'silent',
+        undefined,
+        stillDown,
+      );
+
+      assert.equal(result.ok, false);
+    });
+
+    // A Windows container that its Docker daemon stops ends with 0
+    it('does not take a task that ended with 0 for a crash', async () => {
+      const { result } = await run(crashingAt(10_000, 'complete', ''), t =>
+        t < 30_000 ? 'silent' : 'serving',
+      );
+
+      assert.deepEqual(result, { ok: true, answer: 'serving' });
     });
 
     // Swarm stops it with SIGTERM too, so it ends with the same 143
