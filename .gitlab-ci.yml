@@ -272,7 +272,9 @@ build_windows_nanoserver_artifacts:
 sign-images:
   stage: deploy
   image: alpine:3.22
-  retry: 2   # GitHub, AWS, Docker Hub or the Sigstore log may fail once; signing twice does no harm
+  # GitHub, AWS, Docker Hub or the Sigstore log may fail once, and signing twice does no harm. A wrong setting is
+  # tried again too: that only costs time.
+  retry: 2
   needs:
     - job: docker_images
       artifacts: true
