@@ -650,7 +650,8 @@ supported (Swarm). Docker Swarm stacks are described in
 
 The GA and beta images, Linux and Windows, are signed from the first version whose tag (`release-vX.Y.Z` or
 `beta-vX.Y.Z.N`) has the public key [`cosign.pub`](cosign.pub) in this repository; the versions tagged without it are
-not. Check an image with [cosign](https://docs.sigstore.dev/cosign/) 3 and that key:
+not, nor is one whose signing failed, which the version catalog never offers. Check an image with
+[cosign](https://docs.sigstore.dev/cosign/) 3 and that key:
 
 ```bash
 cosign verify --key cosign.pub molo17/gluesync-conductor:<version>
