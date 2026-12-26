@@ -233,7 +233,7 @@ docker_images:
       echo "[INFO] RELEASE_TYPE=$RELEASE_TYPE"
   artifacts:
     paths: [digests/]
-    expire_in: 1 week
+    expire_in: 1 year
   rules:
     - if: '$CI_COMMIT_TAG'
     - if: '$CI_COMMIT_BRANCH == "develop"'
@@ -260,7 +260,7 @@ build_windows_nanoserver_artifacts:
     - pwsh .\ci\docker-build-win.ps1 -AppName "$APP_NAME" -WindowsTag "$WINDOWS_TAG" -WindowsVersion "$WINDOWS_VERSION" -WindowsYear "$WINDOWS_RUNNER_VERSION"
   artifacts:
     paths: [digests/]
-    expire_in: 1 week
+    expire_in: 1 year
 
 # Signs the images of a release or a beta on Docker Hub, the Linux and the Windows ones, by digest, with a
 # key that never leaves AWS KMS. AWS lets only the release-* and beta-* tags of this project use it, so

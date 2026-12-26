@@ -648,9 +648,9 @@ supported (Swarm). Docker Swarm stacks are described in
 
 ## Verifying an image
 
-The GA images released after 0.14.10 and the beta images after 0.14.11.1 are signed, the Linux and the Windows ones.
-Check one with [cosign](https://docs.sigstore.dev/cosign/) 3 and the public key in this repository,
-[`cosign.pub`](cosign.pub):
+The GA and beta images, Linux and Windows, are signed from the first version whose tag (`release-vX.Y.Z` or
+`beta-vX.Y.Z.N`) has the public key [`cosign.pub`](cosign.pub) in this repository; the versions tagged without it are
+not. Check an image with [cosign](https://docs.sigstore.dev/cosign/) 3 and that key:
 
 ```bash
 cosign verify --key cosign.pub molo17/gluesync-conductor:<version>
