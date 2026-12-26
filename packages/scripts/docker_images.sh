@@ -12,6 +12,9 @@ FTP_BASE_DIR="/releases"
 FTP_TARGET_DIRS=()
 FTP_UPLOAD_ENABLED=false
 
+# Where the digests of the pushed images go, for the sign-images job
+DIGEST_DIR="${CI_PROJECT_DIR:-$PWD}/digests"
+
 sanitize_segment() {
   echo "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/_/g'
 }
@@ -226,6 +229,16 @@ while [ "$#" -gt 0 ]; do
       echo "Build failed for $IMAGE_NAME with tags ${TAGS[*]} after 3 attempts"
       exit 1
     fi
+
+    # The digest of what was pushed, for sign-images: a tag could move before that job runs. The tags of one
+    # build share it. Develop and alpha images are not signed, but write it too, so that they test this step.
+    DIGEST=$(docker buildx imagetools inspect "$CI_REGISTRY_IMAGE/$IMAGE_NAME:${TAGS[0]}" --format '{{.Manifest.Digest}}')
+    if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+      echo "[ERROR] No digest for $IMAGE_NAME:${TAGS[0]}: $DIGEST"
+      exit 1
+    fi
+    mkdir -p "$DIGEST_DIR"
+    echo "$CI_REGISTRY_IMAGE/$IMAGE_NAME@$DIGEST" > "$DIGEST_DIR/linux-$IMAGE_NAME.txt"
 
     for TAG in "${TAGS[@]}"; do
       FULL_IMAGE="$CI_REGISTRY_IMAGE/$IMAGE_NAME:$TAG"

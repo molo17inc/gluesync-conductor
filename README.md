@@ -646,6 +646,19 @@ for the socket matrix, the kit `.env` keys, SELinux options and what is not
 supported (Swarm). Docker Swarm stacks are described in
 [Conductor on Docker Swarm](./packages/gluesync-conductor/docs/swarm-mode.md).
 
+## Verifying an image
+
+The GA images released after 0.14.10 and the beta images after 0.14.11.1 are signed, the Linux and the Windows ones.
+Check one with [cosign](https://docs.sigstore.dev/cosign/) 3 and the public key in this repository,
+[`cosign.pub`](cosign.pub):
+
+```bash
+cosign verify --key cosign.pub molo17/gluesync-conductor:<version>
+```
+
+With cosign 2.6, add `--new-bundle-format`. The command fails when the image has no signature or was not signed by
+MOLO17's key. Alpha and develop images are not signed.
+
 ## Development
 
 ```bash
