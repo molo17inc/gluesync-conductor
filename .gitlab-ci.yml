@@ -272,6 +272,7 @@ build_windows_nanoserver_artifacts:
 sign-images:
   stage: deploy
   image: alpine:3.22
+  retry: 2   # GitHub, AWS, Docker Hub or the Sigstore log may fail once; signing twice does no harm
   needs:
     - job: docker_images
       artifacts: true
@@ -293,7 +294,7 @@ sign-images:
       [ -n "${SIGNING_AWS_ROLE_ARN:-}" ] || { echo "❌ SIGNING_AWS_ROLE_ARN is not set"; exit 1; }
       IMAGES=$(cat digests/*.txt | tr -d '\r')
       [ -n "$IMAGES" ] || { echo "❌ No image digests from the image jobs"; exit 1; }
-      wget -q -O /usr/local/bin/cosign "https://github.com/sigstore/cosign/releases/download/$COSIGN_VERSION/cosign-linux-amd64"
+      wget -q -T 30 -O /usr/local/bin/cosign "https://github.com/sigstore/cosign/releases/download/$COSIGN_VERSION/cosign-linux-amd64"
       echo "$COSIGN_SHA256  /usr/local/bin/cosign" | sha256sum -c -
       chmod +x /usr/local/bin/cosign
       umask 077
