@@ -195,7 +195,8 @@ while [ "$#" -gt 0 ]; do
     echo "Tags: ${TAGS[*]}"
 
     # Build docker buildx command with multiple tags
-    DOCKER_CMD="docker buildx build --platform $PLATFORM --progress=plain --no-cache"
+    METADATA_FILE=$(mktemp)
+    DOCKER_CMD="docker buildx build --platform $PLATFORM --progress=plain --no-cache --metadata-file $METADATA_FILE"
     # A bare --build-arg takes its value from this environment, so no quoting is needed
     if [ -n "${CONDUCTOR_VERSION:-}" ]; then
       DOCKER_CMD="$DOCKER_CMD --build-arg CONDUCTOR_VERSION"
@@ -230,11 +231,12 @@ while [ "$#" -gt 0 ]; do
       exit 1
     fi
 
-    # The digest of what was pushed, for sign-images: a tag could move before that job runs. The tags of one
-    # build share it. Develop and alpha images are not signed, but write it too, so that they test this step.
-    DIGEST=$(docker buildx imagetools inspect "$CI_REGISTRY_IMAGE/$IMAGE_NAME:${TAGS[0]}" --format '{{.Manifest.Digest}}')
-    if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-      echo "[ERROR] No digest for $IMAGE_NAME:${TAGS[0]}: $DIGEST"
+    # The digest of what this build pushed, for sign-images: a tag could move before that job runs. All the
+    # tags share it. Develop and alpha images are not signed, but write it too, so that they test this step.
+    DIGEST=$(sed -nE 's/.*"containerimage\.digest": *"(sha256:[0-9a-f]{64})".*/\1/p' "$METADATA_FILE")
+    rm -f "$METADATA_FILE"
+    if [ -z "$DIGEST" ]; then
+      echo "[ERROR] No digest for $IMAGE_NAME:${TAGS[0]} in the build metadata"
       exit 1
     fi
     mkdir -p "$DIGEST_DIR"

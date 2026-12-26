@@ -371,7 +371,8 @@ these differences:
 ## Releases
 
 A release is a merge request from `develop` to `main` followed by an annotated tag on `main`. The tag pipeline builds
-the Linux and Windows (nanoserver ltsc2019 and ltsc2022) images, signs those of a GA or a beta and moves the agent catalog version:
+the Linux and Windows (nanoserver ltsc2019 and ltsc2022) images, signs those of a GA or a beta and moves the agent
+catalog version:
 
 | Tag | Publishes |
 |---|---|
