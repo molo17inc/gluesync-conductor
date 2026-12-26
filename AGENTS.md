@@ -210,11 +210,13 @@ A hotfix is a branch `release/X.Y.Z` cut from the release tag, merged into `main
 | `quality` | merge requests, every push | `yarn lint` (every workspace with a `lint` script), `yarn type-check`, `sh ci/sandbox-job.test.sh` (the exit status of `ci/sandbox-job.sh`, against stub commands), `yarn workspace gluesync-conductor test:coverage` | an ESLint error (Prettier included; warnings such as `arrow-body-style` and `deprecation` do not fail), a type error, a sandbox job script that exits 0 after a failed phase, a failing spec. Coverage is written for Sonar, not enforced here |
 | `sandbox` (4 shards) | merge requests | `sh ci/sandbox-job.sh`: every non-destructive profile once, spread over the shards, minus `conductor-crash-mid-update`; shard 1 also runs the real-kernel `enospc` test | an iteration that FAILs (a WARN does not), a phase over its time budget, the `enospc` test |
 | `build-sonar` | merge requests, `develop`, `main` | SonarQube, waiting for the quality gate | any new issue, new coverage under 80%, more than 3% duplicated new lines, an unreviewed hotspot. The job has `allow_failure: true`: the pipeline stays green, but the gate is expected green before a release |
-| `docker_images`, `build_windows_nanoserver_artifacts` | `develop` pushes and tags | the multi-arch Linux image and the nanoserver ltsc2019 / ltsc2022 images (`develop` tag on `develop`, the version on a tag) | a build or push error |
+| `docker_images`, `build_windows_nanoserver_artifacts` | `develop` pushes and tags | the multi-arch Linux image and the nanoserver ltsc2019 / ltsc2022 images (`develop` tag on `develop`, the version on a tag) | a build or push error, or no digest for the pushed image |
+| `sign-images` | `release-*` and `beta-*` tags, after the images | signs the three Docker Hub images by digest with cosign 3 and a key in AWS KMS, then verifies each with `cosign.pub`, up to 6 times, 10 s apart: Docker Hub can take some seconds to list a new signature | GitHub, AWS, Docker Hub or the Sigstore log refusing or not answering: the images are out, unsigned, and the catalog is not updated; run the job again. A signature not listed after the last check: run the job again too. A failed image job has the same effect, since the signing waits for all of them: run it again and the signing follows. Running an image job that had succeeded again publishes a new, unsigned image: run `sign-images` again after it. A missing `SIGNING_AWS_ROLE_ARN`: set it, then run the job again. A wrong cosign checksum, or a `cosign.pub` that is not the KMS key: both are in the tagged commit, so fix them and cut a new tag |
 | `update_budibase_version` | tags only | moves the catalog version in Courier (`latestVersionGA`, `Beta`, `Alpha`) | Courier refusing the update |
 
 - No merge request job builds an image: the Dockerfiles and the Windows build are first built on `develop` after the
-  merge, then on an alpha tag. The review reads those files with care.
+  merge, then on an alpha tag. The review reads those files with care. Both also test the digests the image jobs write;
+  the signing itself first runs on a beta.
 - Tests cover `gluesync-conductor` only; `gluesync-sdk-client` and the submodules have no tests in CI.
 - GitLab does not require a green pipeline to merge here: the gates hold because nobody merges a red one.
 
@@ -369,7 +371,8 @@ these differences:
 ## Releases
 
 A release is a merge request from `develop` to `main` followed by an annotated tag on `main`. The tag pipeline builds
-the Linux and Windows (nanoserver ltsc2019 and ltsc2022) images and moves the agent catalog version:
+the Linux and Windows (nanoserver ltsc2019 and ltsc2022) images, signs those of a GA or a beta and moves the agent
+catalog version:
 
 | Tag | Publishes |
 |---|---|
@@ -389,7 +392,9 @@ Steps for a GA release `X.Y.Z`:
 2. MR `develop` → `main`, titled `Release Conductor X.Y.Z`, listing the merge requests it brings and the docs MRs,
    merged once its pipeline is green.
 3. Annotated tag `release-vX.Y.Z` on the merged `main` commit, message `Conductor X.Y.Z: <one-line summary>`.
-4. Check the tag pipeline (`docker_images`, `build_windows_nanoserver_artifacts`, `update_budibase_version`) and that
-   `molo17/gluesync-conductor:X.Y.Z` and its `-win-nanoserver-ltsc2019|2022` tags are on Docker Hub.
+4. Check the tag pipeline (`docker_images`, `build_windows_nanoserver_artifacts`, `sign-images`,
+   `update_budibase_version`) and that `molo17/gluesync-conductor:X.Y.Z` and its `-win-nanoserver-ltsc2019|2022` tags
+   are on Docker Hub. When `sign-images` fails, `latest` already points to images without a signature: what to do is in
+   the [quality gates](#quality-gates).
 
 Beta and alpha tags need no changelog entry.
