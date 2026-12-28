@@ -15,6 +15,7 @@ import conductorUpdateRefusal from '../../../helpers/swarm/conductorUpdateRefusa
 import stackServiceType from '../../../helpers/swarm/stackServiceType/stackServiceType';
 import { THIRD_PARTY_SERVICES } from '../../../helpers/fetchAllServicesInCompose/fetchAllServicesInCompose.model';
 import { getLogger } from '../../../utils/logger';
+import { dockerAnswerLimit } from '../../../helpers/dockerode/dockerAnswer/dockerAnswer';
 import waitForDockerDaemon from '../../../helpers/dockerode/waitForDockerDaemon/waitForDockerDaemon';
 import isTransientDockerConnError from '../../../helpers/dockerode/isTransientDockerConnError/isTransientDockerConnError';
 import fetchChangelogInfo from '../../../helpers/fetchChangelogInfo/fetchChangelogInfo';
@@ -135,7 +136,10 @@ const handler: GetServiceVersionHandler = async (req, reply) => {
       parseImage(image).shortImageName === 'conductor' &&
       conductorUpdateRefusal(running, target) !== null;
 
-    const needsUpdate = async (serviceId: string): Promise<boolean> => {
+    const needsUpdate = async (
+      serviceId: string,
+      dockerAnswers: boolean,
+    ): Promise<boolean> => {
       const svc = composeJson.services?.[serviceId];
       if (!svc) {
         return false;
@@ -158,7 +162,8 @@ const handler: GetServiceVersionHandler = async (req, reply) => {
           req.server.docker,
           composeJson,
           serviceId,
-          dockerReady,
+          dockerAnswers,
+          dockerAnswerLimit(),
         ),
       ]);
 
@@ -203,11 +208,26 @@ const handler: GetServiceVersionHandler = async (req, reply) => {
       serviceTypeOf(id, service) === 'third-party',
     );
 
+    // Docker can answer the ping and hang on the rest: once it used up the
+    // limit here, the sweep of the other services does not wait for it again
+    const ownVersion = async () => {
+      const limit = dockerAnswerLimit();
+      const currentVersion = await getCurrentVersion(
+        req.server.docker,
+        composeJson,
+        id,
+        dockerReady,
+        limit,
+      );
+
+      return { currentVersion, dockerHung: limit.aborted };
+    };
+
     // The service itself first: when the backoffice does not publish its
     // image, that is the answer, and nothing else is asked about it (no
     // sweep of the other services, no changelog).
-    const [currentVersion, serviceInfo] = await Promise.all([
-      getCurrentVersion(req.server.docker, composeJson, id, dockerReady),
+    const [{ currentVersion, dockerHung }, serviceInfo] = await Promise.all([
+      ownVersion(),
       fetchAgentInfo(imageNameToFetch).catch((error: unknown) => {
         if (isImageNotPublished(error)) {
           return error;
@@ -262,7 +282,7 @@ const handler: GetServiceVersionHandler = async (req, reply) => {
       const results = await Promise.all(
         servicesToCheck.map(async svcId => {
           try {
-            const update = await needsUpdate(svcId);
+            const update = await needsUpdate(svcId, dockerReady && !dockerHung);
             return { id: svcId, needsUpdate: update };
           } catch (error) {
             if (isImageNotPublished(error)) {

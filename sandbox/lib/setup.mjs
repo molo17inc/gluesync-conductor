@@ -283,8 +283,10 @@ const buildBases = async () => {
 
 export const imageRef = (service, version) => `${env.registry}/${SERVICES[service].image}:${version}`;
 
-// Builds and pushes one thin image per (service, version). `crash` makes a bad release.
-export const ensureImage = async (service, version, { crash = false } = {}) => {
+// Builds and pushes one thin image per (service, version). `crash` makes a bad release, which exits
+// `crashAfterMs` after it started; `startDelayMs` makes a Core Hub that opens its port that late,
+// `crashOnceMs` one that crashes that long after it opened it, the first time only.
+export const ensureImage = async (service, version, { crash = false, crashAfterMs = 1500, startDelayMs = 0, crashOnceMs = 0 } = {}) => {
   const pushed = loadPushed();
   const ref = imageRef(service, version);
   if (pushed.has(ref)) return ref;
@@ -299,7 +301,9 @@ export const ensureImage = async (service, version, { crash = false } = {}) => {
         ].join('\n')
       : [
           `FROM ${env.fakeBase}`,
-          `ENV FAKE_ROLE=${def.role} FAKE_SERVICE=${service} FAKE_VERSION=${version} FAKE_CRASH=${crash ? 1 : 0}`,
+          `ENV FAKE_ROLE=${def.role} FAKE_SERVICE=${service} FAKE_VERSION=${version} FAKE_CRASH=${crash ? 1 : 0} FAKE_CRASH_AFTER_MS=${crashAfterMs} FAKE_START_DELAY_MS=${startDelayMs} FAKE_CRASH_ONCE_AFTER_MS=${crashOnceMs}`,
+          // The real Core Hub image and the kits have no healthcheck for it
+          ...(def.role === 'corehub' ? ['HEALTHCHECK NONE'] : []),
           `LABEL sandbox.version=${version}`,
         ].join('\n');
   await mustDocker(['build', '-q', '-t', ref, '-'], { input: `${dockerfile}\n`, timeoutMs: 120000 });
@@ -310,7 +314,7 @@ export const ensureImage = async (service, version, { crash = false } = {}) => {
   return ref;
 };
 
-export const ensureImages = async (versions, { skip = [], crash = [] } = {}) => {
+export const ensureImages = async (versions, { skip = [], crash = [], crashAfterMs, startDelayMs = {}, crashOnceMs = {} } = {}) => {
   const jobs = Object.entries(versions).filter(([s]) => !skip.includes(s));
   const queue = [...jobs];
   // Each worker takes the next job until the queue is empty.
@@ -318,7 +322,12 @@ export const ensureImages = async (versions, { skip = [], crash = [] } = {}) => 
     const next = queue.shift();
     if (!next) return;
     const [service, version] = next;
-    await ensureImage(service, version, { crash: crash.includes(service) });
+    await ensureImage(service, version, {
+      crash: crash.includes(service),
+      crashAfterMs,
+      startDelayMs: startDelayMs[service],
+      crashOnceMs: crashOnceMs[service],
+    });
     await drain();
   };
   await Promise.all(Array.from({ length: 4 }, drain));

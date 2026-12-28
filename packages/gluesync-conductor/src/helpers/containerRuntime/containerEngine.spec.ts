@@ -3,6 +3,10 @@ import { beforeEach, describe, it } from 'node:test';
 import type Docker from 'dockerode';
 
 import {
+  shortenAbortTimeouts,
+  startHangingDocker,
+} from '../../testing/hangingDocker';
+import {
   detectContainerEngine,
   getContainerEngine,
   isPodmanEngine,
@@ -131,4 +135,21 @@ describe('getContainerEngine', () => {
 
     assert.equal((await getContainerEngine(withInfo.docker))?.rootless, true);
   });
+
+  it(
+    'answers undefined, without remembering, when the engine never answers',
+    { timeout: 5000 },
+    async t => {
+      shortenAbortTimeouts(t);
+      const hanging = await startHangingDocker();
+      t.after(hanging.close);
+      resetContainerEngineCache();
+
+      assert.equal(await getContainerEngine(hanging.docker), undefined);
+
+      const up = fakeDocker(DOCKER_VERSION, { SecurityOptions: [] });
+
+      assert.equal((await getContainerEngine(up.docker))?.engine, 'docker');
+    },
+  );
 });

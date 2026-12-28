@@ -19,6 +19,10 @@ import {
   conductorServiceTypes,
 } from '../../../models/conductor.model';
 import waitForDockerDaemon from '../../../helpers/dockerode/waitForDockerDaemon/waitForDockerDaemon';
+import answerWithin, {
+  dockerAnswerLimit,
+} from '../../../helpers/dockerode/dockerAnswer/dockerAnswer';
+import isDockerNotAnswering from '../../../helpers/dockerode/isDockerNotAnswering/isDockerNotAnswering';
 import isTransientDockerConnError from '../../../helpers/dockerode/isTransientDockerConnError/isTransientDockerConnError';
 import { getLogger } from '../../../utils/logger';
 import {
@@ -97,10 +101,12 @@ const handler: ListContainersHandler = async (req, reply) => {
 
     const orchestrator = await getOrchestrator(req.server.docker);
 
-    // One attempt, and a second one after a busy pipe (Windows cold boot)
+    // One attempt, and a second one after a busy pipe (Windows cold boot), both
+    // within one limit: Docker can answer a ping and still hang on the list
+    const limit = dockerAnswerLimit();
     const withRetry = async <T>(fetch: () => Promise<T>): Promise<T> => {
       try {
-        return await fetch();
+        return await answerWithin(fetch, limit);
       } catch (error) {
         if (isTransientDockerConnError(error)) {
           req.log.warn('[list-containers] docker pipe busy — retrying');
@@ -110,7 +116,7 @@ const handler: ListContainersHandler = async (req, reply) => {
             perAttemptTimeoutMs: 800,
           });
 
-          return fetch();
+          return answerWithin(fetch, limit);
         }
         throw error;
       }
@@ -127,11 +133,12 @@ const handler: ListContainersHandler = async (req, reply) => {
         // services and their tasks do
         return withRetry(() =>
           Promise.all([
-            getSystemInfo(req.server.docker, logger),
+            getSystemInfo(req.server.docker, logger, limit),
             listSwarmContainers(
               req.server.docker,
               orchestrator.namespace,
               composeJson,
+              limit,
             ),
           ]),
         );
@@ -139,8 +146,8 @@ const handler: ListContainersHandler = async (req, reply) => {
 
       const [info, containerList] = await withRetry(() =>
         Promise.all([
-          getSystemInfo(req.server.docker, logger),
-          req.server.docker.listContainers({ all: true }),
+          getSystemInfo(req.server.docker, logger, limit),
+          req.server.docker.listContainers({ all: true, abortSignal: limit }),
         ]),
       );
 
@@ -197,7 +204,7 @@ const handler: ListContainersHandler = async (req, reply) => {
       return;
     }
 
-    const transient = isTransientDockerConnError(error);
+    const transient = isDockerNotAnswering(error);
 
     reply.code(transient ? 503 : 500).send({
       success: false,

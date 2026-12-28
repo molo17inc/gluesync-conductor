@@ -23,6 +23,10 @@ import { enableUpdateMode } from '../../../plugins/apiBlockerAsUpdating';
 import restartWindowsDependentServices from '../restartWindowsDependentServices/restartWindowsDependentServices';
 import { retryCmd } from '../retryHelper/retryHelper';
 import verifyServiceStable from '../../verifyServiceStable/verifyServiceStable';
+import { CoreHubKeptError } from '../../coreHubAnswer/coreHubAnswer.errors';
+import createCoreHubProbe, {
+  SILENT_CORE_HUB_NOTE,
+} from '../../coreHubAnswer/coreHubAnswer';
 import { getDecidedOrchestrator } from '../../orchestrator/getOrchestrator/getOrchestrator';
 import createSwarmActions from '../../swarm/createSwarmActions/createSwarmActions';
 import waitForDockerOutage, {
@@ -180,6 +184,27 @@ const pullForUpdate = async (
   finishPull(id, { ok: true, sizeBytes: await imageSize(docker, image) });
 };
 
+/**
+ * Core Hub on Windows: Windows NAT keeps the old DNS answer, so the services
+ * that depend on it restart to reach its new container. Does nothing for any
+ * other service, and on Linux.
+ */
+export const restartCoreHubDependents = async (
+  docker: Readonly<Docker>,
+  id: string,
+  filename: string = dkrComposeFile,
+): Promise<string | undefined> =>
+  id === CORE_HUB_SERVICE && isWindows
+    ? restartWindowsDependentServices(
+        docker,
+        runCmd,
+        filename,
+        id,
+        CHRONOS_SERVICE,
+        CONDUCTOR_SERVICE,
+      )
+    : undefined;
+
 const composeActions = ({
   docker,
   filename = dkrComposeFile,
@@ -256,12 +281,10 @@ const composeActions = ({
         return `Conductor ${id} updated and restarted.`;
       }
 
-      // Core Hub on Windows: Windows NAT keeps the old DNS answer, so the
-      // dependent services restart to reach the new container. This
-      // Conductor restarts after the reply: asked for before `up`, because a
-      // rolled-back Core Hub is a new container too.
-      const windowsCoreHub = id === CORE_HUB_SERVICE && isWindows;
-      if (windowsCoreHub) {
+      // Core Hub on Windows (see restartCoreHubDependents): this Conductor
+      // restarts after the reply. Asked for before `up`, because a rolled-back
+      // Core Hub is a new container too.
+      if (id === CORE_HUB_SERVICE && isWindows) {
         requestConductorRestart();
       }
 
@@ -270,19 +293,23 @@ const composeActions = ({
       await runCmd(upAll, id, filename, ['--remove-orphans']);
 
       // "up" succeeds even when the new image crashes right away: only report
-      // success once the container has stayed up.
-      await verifyServiceStable(docker, id);
+      // success once the container has stayed up, and Core Hub once it answers.
+      const probe = await createCoreHubProbe(id);
+      const { answer } = await verifyServiceStable(docker, id, {
+        probe,
+      }).catch(async (error: unknown) => {
+        // It stays on the new container: Chronos has to reach that one once it
+        // is back
+        if (error instanceof CoreHubKeptError) {
+          await restartCoreHubDependents(docker, id, filename);
+        }
+        throw error;
+      });
+      const done =
+        (await restartCoreHubDependents(docker, id, filename)) ??
+        `Agent ${id} updated and restarted.`;
 
-      return windowsCoreHub
-        ? restartWindowsDependentServices(
-            docker,
-            runCmd,
-            filename,
-            id,
-            CHRONOS_SERVICE,
-            CONDUCTOR_SERVICE,
-          )
-        : `Agent ${id} updated and restarted.`;
+      return answer === 'silent' ? `${done}${SILENT_CORE_HUB_NOTE}` : done;
     },
   };
 };

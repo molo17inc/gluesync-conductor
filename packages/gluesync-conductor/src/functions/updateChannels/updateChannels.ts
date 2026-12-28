@@ -4,8 +4,12 @@ import fetchAgentInfo from '../../helpers/agentInfo/agentInfo';
 import { readComposeFile } from '../../helpers/composeFile/readComposeFile/readComposeFile';
 import writeComposeFile from '../../helpers/composeFile/writeComposeFile/writeComposeFile';
 import isCoreHubDevModeOn from '../../helpers/devMode/coreHubDevMode';
+import { dockerAnswerLimit } from '../../helpers/dockerode/dockerAnswer/dockerAnswer';
 import getCurrentVersion from '../../helpers/getCurrentVersion/getCurrentVersion';
-import getOrchestrator from '../../helpers/orchestrator/getOrchestrator/getOrchestrator';
+import buildModeUnknownReply from '../../helpers/orchestrator/buildModeUnknownReply/buildModeUnknownReply';
+import getOrchestrator, {
+  getDecidedOrchestrator,
+} from '../../helpers/orchestrator/getOrchestrator/getOrchestrator';
 import parseImage from '../../helpers/parseImage/parseImage';
 import normalizeReleaseChannel from '../../helpers/normalizeReleaseChannel/normalizeReleaseChannerl';
 import {
@@ -56,6 +60,8 @@ const view = async (
   releaseChannel: ReleaseChannelTypes,
   devMode: boolean,
 ): Promise<UpdateChannelsView> => {
+  // One limit for everything the view asks Docker
+  const limit = dockerAnswerLimit();
   const composeJson = await readComposeFile({ raw: true });
   const swarm = (await getOrchestrator(req.server.docker)).mode === 'swarm';
   const serviceTypeOf = serviceTypeReader(composeJson, swarm);
@@ -65,7 +71,8 @@ const view = async (
     devMode,
     releaseChannel,
     serviceTypeOf,
-    running: id => getCurrentVersion(req.server.docker, composeJson, id, true),
+    running: id =>
+      getCurrentVersion(req.server.docker, composeJson, id, true, limit),
     catalog: id => {
       const { shortImageName } = parseImage(composeJson.services?.[id]?.image);
       const name =
@@ -105,12 +112,18 @@ export const putUpdateChannels: PutUpdateChannelsHandler = async (
     });
   }
 
+  // What is saved depends on the mode: not on a guess
+  const orchestrator = await getDecidedOrchestrator(req.server.docker);
+
+  if (!orchestrator) {
+    return reply.code(503).send(buildModeUnknownReply());
+  }
+
   const composeJson = await readComposeFile({ raw: true });
-  const swarm = (await getOrchestrator(req.server.docker)).mode === 'swarm';
   const result = validateChannelOverrides(
     req.body.overrides,
     composeJson,
-    serviceTypeReader(composeJson, swarm),
+    serviceTypeReader(composeJson, orchestrator.mode === 'swarm'),
   );
 
   if (!result.ok) {

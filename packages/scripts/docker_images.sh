@@ -12,6 +12,9 @@ FTP_BASE_DIR="/releases"
 FTP_TARGET_DIRS=()
 FTP_UPLOAD_ENABLED=false
 
+# Where the digests of the pushed images go, for the sign-images job
+DIGEST_DIR="${CI_PROJECT_DIR:-$PWD}/digests"
+
 sanitize_segment() {
   echo "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/_/g'
 }
@@ -192,7 +195,8 @@ while [ "$#" -gt 0 ]; do
     echo "Tags: ${TAGS[*]}"
 
     # Build docker buildx command with multiple tags
-    DOCKER_CMD="docker buildx build --platform $PLATFORM --progress=plain --no-cache"
+    METADATA_FILE=$(mktemp)
+    DOCKER_CMD="docker buildx build --platform $PLATFORM --progress=plain --no-cache --metadata-file $METADATA_FILE"
     # A bare --build-arg takes its value from this environment, so no quoting is needed
     if [ -n "${CONDUCTOR_VERSION:-}" ]; then
       DOCKER_CMD="$DOCKER_CMD --build-arg CONDUCTOR_VERSION"
@@ -226,6 +230,17 @@ while [ "$#" -gt 0 ]; do
       echo "Build failed for $IMAGE_NAME with tags ${TAGS[*]} after 3 attempts"
       exit 1
     fi
+
+    # The digest of what this build pushed, for sign-images: a tag could move before that job runs. All the
+    # tags share it. Develop and alpha images are not signed, but write it too, so that they test this step.
+    DIGEST=$(sed -nE 's/.*"containerimage\.digest": *"(sha256:[0-9a-f]{64})".*/\1/p' "$METADATA_FILE")
+    rm -f "$METADATA_FILE"
+    if [ -z "$DIGEST" ]; then
+      echo "[ERROR] No digest for $IMAGE_NAME:${TAGS[0]} in the build metadata"
+      exit 1
+    fi
+    mkdir -p "$DIGEST_DIR"
+    echo "$CI_REGISTRY_IMAGE/$IMAGE_NAME@$DIGEST" > "$DIGEST_DIR/linux-$IMAGE_NAME.txt"
 
     for TAG in "${TAGS[@]}"; do
       FULL_IMAGE="$CI_REGISTRY_IMAGE/$IMAGE_NAME:$TAG"

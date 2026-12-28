@@ -14,6 +14,7 @@ import fakeErrorInjectorPlugin from './plugins/fakeErrorInjector';
 
 import httpsRedirectMiddleware from './middleware/httpsRedirect';
 import { authPlugin } from './security';
+import basePathGuardPlugin from './plugins/basePathGuard';
 import swarmManagerGuardPlugin from './plugins/swarmManagerGuard';
 
 import {
@@ -55,6 +56,7 @@ import {
   runAsContainerActionWhenFree,
 } from './functions/container/doContainersAction/doContainersAction';
 import awaitDecidedOrchestrator from './helpers/orchestrator/awaitDecidedOrchestrator/awaitDecidedOrchestrator';
+import awaitLateOrchestrator from './helpers/orchestrator/awaitLateOrchestrator/awaitLateOrchestrator';
 import reconcileSelfImage from './helpers/swarm/reconcileSelfImage/reconcileSelfImage';
 import { restoreSelfUpdateConfig } from './helpers/swarm/restoreUpdateConfig/restoreUpdateConfig';
 import migrateRoutes from './routes/migrate';
@@ -77,7 +79,10 @@ import errorHandlerPlugin from './plugins/errorHandlerPlugin';
 import installShutdownHandlers from './helpers/installShutdownHandlers/installShutdownHandlers';
 import { getContainerEngine } from './helpers/containerRuntime/containerEngine';
 import { HELPER_IMAGE_CLI } from './helpers/containerRuntime/helperImages';
-import resolveHostBasePath from './helpers/resolveHostBasePath/resolveHostBasePath';
+import {
+  ensureHostBasePath,
+  resolveHostBasePathAtStartup,
+} from './helpers/resolveHostBasePath/resolveHostBasePath';
 
 type FastifyServices = {
   docker: Docker;
@@ -227,6 +232,7 @@ type DecidedOrchestrator = Awaited<ReturnType<typeof awaitDecidedOrchestrator>>;
 const prepareForOrchestrator = async (
   docker: Readonly<Docker>,
   orchestrator: DecidedOrchestrator,
+  basePathFinal: boolean,
   logger: Readonly<ReturnType<typeof getLogger>>,
 ): Promise<void> => {
   if (orchestrator?.mode === 'swarm') {
@@ -248,6 +254,10 @@ const prepareForOrchestrator = async (
   } else if (!orchestrator) {
     logger.warn(
       '[orchestrator] Docker did not answer, so compose or swarm is unknown: not adopting services nor healing the Conductor configuration',
+    );
+  } else if (!basePathFinal) {
+    logger.warn(
+      '[base-path] Docker did not answer the inspect of the conductor container, so the host project directory is unknown: not adopting services nor healing the Conductor configuration',
     );
   } else {
     await healComposeAtStartup(docker, logger);
@@ -369,6 +379,20 @@ const resumePipelinesAtStartup = (orchestrator: DecidedOrchestrator): void => {
   watcher.start();
 };
 
+// Docker did not answer in the time startup waits for it. What an interrupted
+// update left paused must not wait for the next start: not awaited, no deadline
+const resumePipelinesOnceDecided = (
+  docker: Readonly<Docker>,
+  logger: Readonly<ReturnType<typeof getLogger>>,
+): void => {
+  awaitLateOrchestrator(docker).then(resumePipelinesAtStartup, error => {
+    logger.warn(
+      { error: error instanceof Error ? error.message : String(error) },
+      '[pipeline-maintenance] could not look for paused pipelines at startup',
+    );
+  });
+};
+
 // What runs once the server listens: adoption and healing depend on the mode
 const runPostListenStartup = async (
   docker: Readonly<Docker>,
@@ -391,11 +415,23 @@ const runPostListenStartup = async (
   // waits (bounded) until the mode is known instead of guessing
   const orchestrator = await awaitDecidedOrchestrator(docker);
 
-  await prepareForOrchestrator(docker, orchestrator, logger);
+  // Adoption and the heals bind host paths from BASE_PATH, so they run only
+  // once it is final. A decided mode does not prove Docker answers
+  // (CONDUCTOR_ORCHESTRATOR forces one): one bounded inspect tells
+  const basePathFinal =
+    orchestrator !== undefined &&
+    (await ensureHostBasePath(docker)) === 'settled';
+
+  await prepareForOrchestrator(docker, orchestrator, basePathFinal, logger);
   resumePipelinesAtStartup(orchestrator);
+
+  if (!orchestrator) {
+    resumePipelinesOnceDecided(docker, logger);
+  }
+
   await syncCollectLogsAtStartup(logger);
 
-  if (orchestrator?.mode === 'compose') {
+  if (orchestrator?.mode === 'compose' && basePathFinal) {
     await healConductorAtStartup(logger);
   }
 };
@@ -442,8 +478,11 @@ const startServer = async (): Promise<void> => {
   await server.register(dockerPlugin);
 
   // Before any route, healer or adoption reads BASE_PATH: a kit started by hand
-  // has `.`, which the daemon would resolve against this container's own cwd
-  await resolveHostBasePath(server.docker);
+  // has `.`, which the daemon would resolve against this container's own cwd.
+  // Docker may not answer yet: it is then tried again in the background, and
+  // whatever reads it later (the startup heals, the operations behind
+  // basePathGuard, the watchdog's recovery) resolves it first
+  await resolveHostBasePathAtStartup(server.docker);
 
   // Register Gluesync plugin
   await server.register(gluesyncPlugin);
@@ -453,6 +492,10 @@ const startServer = async (): Promise<void> => {
 
   // On a swarm worker every route but /health and the docs answers 503
   await server.register(swarmManagerGuardPlugin);
+
+  // An operation that binds host paths waits for BASE_PATH, or answers 503
+  // while Docker cannot be asked for it (after authentication)
+  await server.register(basePathGuardPlugin);
 
   // Register api blocker when updating plugin, routes after this will be blocked when updating
   await server.register(apiBlockerAsUpdatingPlugin, {
@@ -492,6 +535,13 @@ const startServer = async (): Promise<void> => {
         updateModeGraceMs: 45_000,
         recoveryFunction: async (serviceName: string) => {
           try {
+            if ((await ensureHostBasePath(server.docker)) !== 'settled') {
+              getLogger().warn(
+                '[watchdog-recovery] the host project directory is not known yet (Docker does not answer): not rebooting',
+              );
+              return false;
+            }
+
             await autoReboot({
               hostProjectDir: getRootPath({ basePath: process.env.BASE_PATH }),
               serviceName,

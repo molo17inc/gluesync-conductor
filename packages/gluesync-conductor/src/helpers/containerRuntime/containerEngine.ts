@@ -1,6 +1,11 @@
 import type Docker from 'dockerode';
 
 import { getLogger } from '../../utils/logger';
+import {
+  dockerAnswerLimit,
+  dockerInfo,
+  dockerVersion,
+} from '../dockerode/dockerAnswer/dockerAnswer';
 
 export type ContainerEngine = Readonly<{
   engine: 'docker' | 'podman';
@@ -50,10 +55,12 @@ export const resetContainerEngineCache = (): void => {
 
 /**
  * The engine this Conductor talks to, asked once and remembered. `undefined`
- * when the engine cannot be asked (not cached: the next call asks again).
+ * when the engine cannot be asked or does not answer before `abortSignal`,
+ * one limit for both questions (not cached: the next call asks again).
  */
 export const getContainerEngine = async (
   docker: Readonly<Docker>,
+  abortSignal: AbortSignal = dockerAnswerLimit(),
 ): Promise<ContainerEngine | undefined> => {
   const cached = cache.get('value');
 
@@ -62,9 +69,8 @@ export const getContainerEngine = async (
   }
 
   try {
-    const version = (await docker.version()) as VersionLike;
-    const info = await docker
-      .info()
+    const version = (await dockerVersion(docker, abortSignal)) as VersionLike;
+    const info = await dockerInfo(docker, abortSignal)
       .then(answer => answer as InfoLike)
       .catch(() => undefined);
     const engine = detectContainerEngine(version, info);
