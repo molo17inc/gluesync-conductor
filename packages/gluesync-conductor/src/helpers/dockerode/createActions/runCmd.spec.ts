@@ -44,7 +44,7 @@ const load = ({ envFile, childEnv }: ComposeEnv = {}) => {
       '../restartWindowsDependentServices/restartWindowsDependentServices',
     )]: { default: async () => '' },
     [here('../../verifyServiceStable/verifyServiceStable')]: {
-      default: async () => undefined,
+      default: async () => ({}),
     },
     [here('../waitForDockerOutage/waitForDockerOutage')]: {
       default: async (_docker: unknown, budgetMs?: number) => {

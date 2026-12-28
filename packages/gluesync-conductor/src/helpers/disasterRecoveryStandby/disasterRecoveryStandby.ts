@@ -25,9 +25,9 @@ const agent = new https.Agent({ rejectUnauthorized: false }); // NOSONAR
 const controlPort = (): string =>
   process.env.GS_DR_CONTROL_PORT?.trim() || String(CONTROL_PORT);
 
-const roleAt = async (url: string): Promise<string> => {
+const roleAt = async (url: string, timeout: number): Promise<string> => {
   const reply = await axios.get<{ role?: string }>(url, {
-    timeout: PROBE_TIMEOUT_MS,
+    timeout,
     httpsAgent: agent,
     proxy: false,
   });
@@ -35,19 +35,27 @@ const roleAt = async (url: string): Promise<string> => {
 };
 
 /**
- * The disaster-recovery role of this host's Core Hub, from the open
- * `GET /health` of its control port (`{status, role, epoch, serving}`). A
- * standby Core Hub does not serve its main port, but its control port answers.
- * HTTPS first (Core Hub with SSL), then HTTP.
+ * The disaster-recovery role of the Core Hub at `address` (a name or an IP),
+ * from the open `GET /health` of its control port (`{status, role, epoch,
+ * serving}`). A standby Core Hub does not serve its main port, but its control
+ * port answers. HTTPS first (Core Hub with SSL), then HTTP.
  */
-export const readDisasterRecoveryRole: DrRoleReader = async () => {
-  const host = `${coreHubName()}:${controlPort()}`;
+export const readDisasterRecoveryRoleAt = async (
+  address: string,
+  // Of each of the two requests
+  timeoutMs = PROBE_TIMEOUT_MS,
+): Promise<string> => {
+  const host = `${address}:${controlPort()}`;
   try {
-    return await roleAt(`https://${host}/health`);
+    return await roleAt(`https://${host}/health`, timeoutMs);
   } catch {
-    return roleAt(`http://${host}/health`);
+    return roleAt(`http://${host}/health`, timeoutMs);
   }
 };
+
+/** The disaster-recovery role of this host's Core Hub. */
+export const readDisasterRecoveryRole: DrRoleReader = () =>
+  readDisasterRecoveryRoleAt(coreHubName());
 
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);

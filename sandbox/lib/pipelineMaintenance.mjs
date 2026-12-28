@@ -36,7 +36,7 @@ const running = async service => (await containers()).find(c => c.service === se
 const tagOf = async service => (await running(service))?.tag ?? null;
 const pipelinesState = async () => (await corehub.admin('/__sandbox/pipelines')).json ?? { pipelines: [], events: [] };
 
-// mode: updated | refused | rollback | restart, what pipelineChecks expects
+// mode: updated | refused | rollback | kept | restart, what pipelineChecks expects
 // legacyCoreHub: Core Hub answers like one before 2.3.2, without /system/conditions
 export const seedPipelines = async (ctx, it, { mode, chaos = null, legacyCoreHub = false }) => {
   it.pipelines = { mode, coreHubBefore: await tagOf(CORE_HUB) };
@@ -138,6 +138,32 @@ export const killConductorWhilePaused = async (ctx, it) => {
   await sleep(1000);
   const back = await waitConductor({ timeoutMs: 120000 });
   it.notes.push(back.ok ? `conductor back after ${Math.round(back.ms / 1000)}s` : 'conductor did not restart');
+};
+
+// pipelines-docker-back-late: what an update interrupted while it held the running pipelines left
+// behind, both in Core Hub and in the conductor's file
+export const seedInterruptedUpdate = async (ctx, it) => {
+  await seedPipelines(ctx, it, { mode: 'docker-late' });
+  await corehub.admin('/__sandbox/pipelines', {
+    pipelines: SEED.map(p => ({
+      configurationCompleted: true,
+      isInMaintenanceMode: false,
+      ...p,
+      ...(RUNNING.includes(p.id) && { running: false, runningBeforeMaintenance: true, isInMaintenanceMode: true }),
+    })),
+  });
+  fs.mkdirSync(path.dirname(pausedFile()), { recursive: true });
+  fs.writeFileSync(pausedFile(), `${JSON.stringify({ pausedAt: new Date().toISOString(), pipelineIds: RUNNING }, null, 2)}\n`);
+  it.notes.push(`${RUNNING.join(', ')} left in maintenance mode, listed in the paused-pipelines file`);
+};
+
+// Docker answers again: the conductor, not restarted since, must resume them by itself
+export const waitResumedOnceDockerIsBack = async (ctx, it) => {
+  const pm = it.pipelines;
+  const { pipelines } = await pipelinesState();
+  pm.heldWhileDockerHung = RUNNING.every(id => pipelines.some(p => p.id === id && p.isInMaintenanceMode));
+  pm.killedAt = new Date().toISOString();
+  await waitResumedAfterRestart(ctx, it);
 };
 
 // The next click waits until the restarted conductor has resumed the pipelines by itself
@@ -328,6 +354,18 @@ const rolledBackSteps = pm => {
   ];
 };
 
+// Core Hub failed after it had answered: its item says so, and that it was left on the new version
+const keptSteps = pm => {
+  const item = pm.replies.find(r => r.item?.status === 'ERROR')?.item;
+  // A rollback resumes them on the previous version, also when a later round updates it again
+  const exits = eventsOf(pm, 'exited');
+  const resumedOn = [...new Set(exits.map(e => e.version))].join(', ') || 'nothing';
+  return [
+    step('pipelines.never-back-on-old-core-hub', exits.length > 0 && exits.every(e => e.version !== pm.coreHubBefore), `resumed on ${resumedOn}, was ${pm.coreHubBefore}`),
+    step('pipelines.core-hub-kept', /it was not rolled back/.test(item?.message || ''), item ? `failed Core Hub item: ${item.message}` : 'no reply carried a failed Core Hub item'),
+  ];
+};
+
 // The conductor's module token was refused: it must get a new one with a new handshake before it
 // paused anything, then update as usual, and leave one connection to Core Hub, not two
 const tokenExpiredSteps = pm => {
@@ -388,6 +426,11 @@ const restartSteps = pm => {
   ];
 };
 
+const dockerLateSteps = pm => [
+  step('pipelines.docker-late-waited', pm.waitedInBackground === true && pm.heldWhileDockerHung === true, pm.waitedInBackground ? 'startup gave up on Docker and waited for it in the background, the pipelines still paused' : 'the conductor never said it waits for Docker in the background'),
+  step('pipelines.resumed-once-docker-back', pm.resumedAfterRestart === true, pm.resumedAfterRestart ? `resumed after Docker answered again (${pm.killedAt}), with no restart and no click` : 'never resumed after Docker answered again'),
+];
+
 export const pipelineChecks = it => {
   const pm = it.pipelines;
   if (!pm?.events) return [step('pipelines.evidence', false, 'the profile recorded nothing about the pipelines')];
@@ -401,5 +444,7 @@ export const pipelineChecks = it => {
     ...(mode === 'token-expired' ? tokenExpiredSteps(pm) : []),
     ...(mode === 'keepalive' ? keepaliveSteps(pm) : []),
     ...(mode === 'late' ? lateSteps(pm) : []),
+    ...(mode === 'docker-late' ? dockerLateSteps(pm) : []),
+    ...(mode === 'kept' ? keptSteps(pm) : []),
   ];
 };

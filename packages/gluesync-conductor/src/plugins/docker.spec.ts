@@ -5,6 +5,7 @@ import fastify, { type FastifyPluginAsync } from 'fastify';
 import pino from 'pino';
 
 import loadWithStubs from '../testing/loadWithStubs';
+import { createFastifyHttpsOptions } from '../utils/ssl';
 
 type Subject = Readonly<{ default: FastifyPluginAsync }>;
 
@@ -50,9 +51,12 @@ describe('docker plugin', () => {
     await app.ready();
     assert.equal((app as any).docker, docker);
     assert.equal(typeof (app as any).dockerSafeCall, 'function');
+    // On the client the server keeps, not on one rebuilt for the wait
+    assert.equal(waits.length, 1);
+    assert.equal(waits[0][0], docker);
     assert.deepEqual(waits[0][1], { id: 'logger' });
     assert.deepEqual(waits[0][2], {
-      totalTimeoutMs: 15000,
+      totalTimeoutMs: 6000,
       perAttemptTimeoutMs: 1500,
     });
     assert.ok(
@@ -77,5 +81,67 @@ describe('docker plugin', () => {
       false,
     );
     await app.close();
+  });
+
+  // Fastify gives each plugin 10 s (AVV_ERR_PLUGIN_EXEC_TIMEOUT); a startup
+  // wait longer than that crash-looped Conductor instead of starting it anyway
+  it('lets Fastify finish loading it while the daemon never answers', async () => {
+    // A ping that never settles
+    const silent = {
+      ping: () =>
+        new Promise(() => {
+          /* never answers */
+        }),
+    };
+    const quiet = { info: () => 0, warn: () => 0, debug: () => 0 };
+    const subject = loadWithStubs<
+      Readonly<{ default: FastifyPluginAsync<{ startupWaitMs?: number }> }>
+    >(path.resolve(__dirname, './docker'), {
+      [path.resolve(__dirname, '../utils/docker/getDocker')]: {
+        getDocker: () => silent,
+      },
+      [path.resolve(__dirname, '../utils/logger')]: {
+        getLogger: () => quiet,
+      },
+    });
+    const lines: Record<string, unknown>[] = [];
+    const app = fastify({
+      pluginTimeout: 2000,
+      loggerInstance: pino(
+        { level: 'info' },
+        {
+          write: (line: string) => lines.push(JSON.parse(line)),
+        },
+      ),
+    });
+
+    await app.register(subject.default, { startupWaitMs: 300 });
+    await app.ready();
+
+    assert.equal((app as any).docker, silent);
+    assert.ok(
+      lines.some(l => /Docker daemon not ready at startup/.test(String(l.msg))),
+    );
+    await app.close();
+  });
+
+  it("keeps its default wait inside Fastify's plugin timeout", () => {
+    const { DOCKER_STARTUP_WAIT_MS, DOCKER_PING_TIMEOUT_MS } = loadWithStubs<
+      Readonly<{
+        DOCKER_STARTUP_WAIT_MS: number;
+        DOCKER_PING_TIMEOUT_MS: number;
+      }>
+    >(path.resolve(__dirname, './docker'), {
+      [path.resolve(__dirname, '../utils/docker/getDocker')]: {
+        getDocker: () => ({}),
+      },
+    });
+    // The server's own options, so a pluginTimeout set there counts too
+    const pluginTimeout =
+      createFastifyHttpsOptions().pluginTimeout ??
+      fastify().initialConfig.pluginTimeout ??
+      0;
+    // The wait caps each ping by the time left; one ping more is the margin
+    assert.ok(DOCKER_STARTUP_WAIT_MS + DOCKER_PING_TIMEOUT_MS <= pluginTimeout);
   });
 });

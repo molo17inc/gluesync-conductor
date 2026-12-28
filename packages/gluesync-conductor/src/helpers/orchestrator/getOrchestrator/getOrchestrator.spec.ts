@@ -3,9 +3,17 @@ import os from 'node:os';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import type Docker from 'dockerode';
 
+import {
+  pendingDocker,
+  shortenAbortTimeouts,
+  startHangingDocker,
+} from '../../../testing/hangingDocker';
 import { resetContainerEngineCache } from '../../containerRuntime/containerEngine';
+import { DOCKER_ANSWER_TIMEOUT_MS } from '../../dockerode/dockerAnswer/dockerAnswer';
 import getOrchestrator, {
+  ORCHESTRATOR_WAIT_MS,
   getDecidedOrchestrator,
+  inspectSelf,
   isSwarm,
   isSwarmRefusedOnPodman,
   resetOrchestratorCache,
@@ -369,5 +377,101 @@ describe('swarm on Podman', () => {
 
     assert.equal(error.code, 'SWARM_UNSUPPORTED_ON_PODMAN');
     assert.match(error.message, /not supported on Podman/);
+  });
+});
+
+describe('a Docker that never answers', () => {
+  const NEVER = [
+    ['accepts the connection', startHangingDocker],
+    [
+      'keeps the connect pending',
+      async () => ({ docker: pendingDocker(), close: async () => undefined }),
+    ],
+  ] as const;
+
+  NEVER.forEach(([how, start]) => {
+    it(
+      `leaves the mode undecided once the limit is over: ${how}`,
+      { timeout: 4000 },
+      async t => {
+        const asked = shortenAbortTimeouts(t);
+        const { docker, close } = await start();
+        t.after(close);
+
+        assert.equal(await getDecidedOrchestrator(docker), undefined);
+        assert.deepEqual(asked, [DOCKER_ANSWER_TIMEOUT_MS]);
+        assert.deepEqual(await getOrchestrator(docker), { mode: 'compose' });
+
+        // Not remembered: the mode is decided once Docker answers
+        const up = fakeDocker({ labels: SWARM_LABELS });
+
+        assert.equal((await getDecidedOrchestrator(up.docker))?.mode, 'swarm');
+      },
+    );
+
+    it(
+      `spends one limit on a forced swarm: ${how}`,
+      { timeout: 4000 },
+      async t => {
+        process.env.CONDUCTOR_ORCHESTRATOR = 'swarm';
+        const asked = shortenAbortTimeouts(t);
+        const { docker, close } = await start();
+        t.after(close);
+
+        assert.equal(await getDecidedOrchestrator(docker), undefined);
+        assert.deepEqual(asked, [DOCKER_ANSWER_TIMEOUT_MS]);
+      },
+    );
+
+    it(
+      `rejects an inspect that names no limit: ${how}`,
+      { timeout: 4000 },
+      async t => {
+        shortenAbortTimeouts(t);
+        const { docker, close } = await start();
+        t.after(close);
+
+        await assert.rejects(inspectSelf(docker), { name: 'TimeoutError' });
+      },
+    );
+  });
+});
+
+describe('a Docker slower than a caller waits', () => {
+  const slowSwarm = () => {
+    const inspects: Array<() => void> = [];
+    const { docker } = fakeDocker({ labels: SWARM_LABELS });
+    const slow = {
+      ...docker,
+      getContainer: () => ({
+        inspect: () =>
+          new Promise(resolve => {
+            inspects.push(() => resolve({ Config: { Labels: SWARM_LABELS } }));
+          }),
+      }),
+    } as unknown as Docker;
+
+    return { docker: slow, inspects };
+  };
+
+  it('answers the callers in time and keeps what it learns afterwards', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { docker, inspects } = slowSwarm();
+
+    const first = getDecidedOrchestrator(docker);
+    const reader = getOrchestrator(docker);
+    t.mock.timers.tick(ORCHESTRATOR_WAIT_MS);
+
+    assert.equal(await first, undefined);
+    assert.deepEqual(await reader, { mode: 'compose' });
+
+    // The next question joins the detection still running
+    const next = getDecidedOrchestrator(docker);
+    assert.equal(inspects.length, 1);
+    inspects[0]();
+
+    assert.equal((await next)?.mode, 'swarm');
+    assert.equal((await getOrchestrator(docker)).mode, 'swarm');
+    assert.equal(inspects.length, 1);
   });
 });
