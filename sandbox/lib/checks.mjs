@@ -508,11 +508,12 @@ const dockerDownAtStartCheck = (it, conductorLogs) => {
       .forEach(a => problems.push(`${a.request} got HTTP ${a.status} ${a.error || ''} after ${a.ms}ms while Docker hung`));
   }
   if (d.pluginTimedOut) problems.push("a plugin outlived Fastify's plugin timeout (AVV_ERR_PLUGIN_EXEC_TIMEOUT)");
+  const answers = (d.answers || []).map(a => `; ${a.request} ${a.status} in ${a.ms}ms`).join('');
   return result(
     'resilience',
     'resilience.starts-without-docker',
     problems.length === 0,
-    problems.length ? problems.join('; ') : `answered /health ${d.healthWhileDownMs}ms after its restart, the Docker API still out (${d.mode})${(d.answers || []).map(a => `; ${a.request} ${a.status} in ${a.ms}ms`).join('')}`,
+    problems.length ? problems.join('; ') : `answered /health ${d.healthWhileDownMs}ms after its restart, the Docker API still out (${d.mode})${answers}`,
   );
 };
 
