@@ -6,6 +6,7 @@ import {
 } from '../functions/updateChannels/updateChannels';
 import { releaseChannelTypes } from '../models/conductor.model';
 import { requireConfig, requireControl } from '../security';
+import { CONTROL_OPERATION_REPLY_SCHEMA } from '../diagnosis/diagnosisReplySchema';
 
 const ERROR_REPLY = {
   type: 'object',
@@ -105,7 +106,12 @@ const updateChannelsRoutes: FastifyPluginCallback = (fastify, _opts, done) => {
           },
         },
       },
-      response: { 200: VIEW_REPLY, 500: ERROR_REPLY, 502: ERROR_REPLY },
+      response: {
+        200: VIEW_REPLY,
+        500: ERROR_REPLY,
+        502: ERROR_REPLY,
+        503: CONTROL_OPERATION_REPLY_SCHEMA,
+      },
     },
     preHandler: [requireControl()],
     handler: getUpdateChannels,
@@ -138,7 +144,10 @@ const updateChannelsRoutes: FastifyPluginCallback = (fastify, _opts, done) => {
         400: ERROR_REPLY,
         403: ERROR_REPLY,
         500: ERROR_REPLY,
-        503: ERROR_REPLY,
+        503: {
+          ...CONTROL_OPERATION_REPLY_SCHEMA,
+          description: `${CONTROL_OPERATION_REPLY_SCHEMA.description} Or Docker is not answering, so compose cannot be told from swarm yet: \`diagnosis.code\` is DOCKER_NOT_READY.`,
+        },
       },
     },
     preHandler: [requireConfig()],

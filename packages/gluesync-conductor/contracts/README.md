@@ -19,7 +19,9 @@ committed files are out of date.
 - Error replies of Conductor requests that depend on MOLO17 services carry it as `diagnosis`
   next to the existing `success` / `error` / `details`.
 - Error replies of requests that failed on this install's own files carry it too: `DISK_FULL`
-  (HTTP 507, nothing was changed) and `COMPOSE_FILE_CORRUPT` (HTTP 500).
+  (HTTP 507, nothing was changed), `COMPOSE_FILE_CORRUPT` (HTTP 500) and
+  `CONTROL_OPERATION_RUNNING` (HTTP 503: Gluesync Control is updating, restoring or rolling
+  back the stack, nothing was changed, retry once it has finished).
 
 ## Rules for consumers
 

@@ -17,7 +17,7 @@ type RunStartupHeals<Body> = Readonly<{
   // What the gate's outcome carries: nothing reads it, but the gate is typed
   idleBody: () => Body;
   onWait?: (running: RunningAction) => void;
-  pause?: () => Promise<void>;
+  pause?: (running: RunningAction) => Promise<void>;
 }>;
 
 /**

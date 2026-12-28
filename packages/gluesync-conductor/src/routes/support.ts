@@ -3,6 +3,7 @@ import collectLogs from '../functions/utility/collectLogs/collectLogs';
 import { requireManage } from '../security';
 import {
   DIAGNOSIS_REPLY_PROPERTY,
+  CONTROL_OPERATION_REPLY_SCHEMA,
   DISK_FULL_REPLY_SCHEMA,
 } from '../diagnosis/diagnosisReplySchema';
 
@@ -101,6 +102,7 @@ const utilityRoutes = async (fastify: Readonly<FastifyInstance>) => {
         400: UPLOAD_ERROR_REPLY_SCHEMA,
         429: UPLOAD_ERROR_REPLY_SCHEMA,
         502: UPLOAD_ERROR_REPLY_SCHEMA,
+        503: CONTROL_OPERATION_REPLY_SCHEMA,
         507: DISK_FULL_REPLY_SCHEMA,
         500: {
           type: 'object',

@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { isMap } from 'yaml';
 
 import {
@@ -11,6 +11,7 @@ import {
 import { getDocker } from '../../utils/docker/getDocker';
 import { getLogger } from '../../utils/logger';
 import { readComposeFile } from '../composeFile/readComposeFile/readComposeFile';
+import { assertNoControlOperation } from '../controlOperation/controlOperation';
 import safeWriteFile from '../file/safeWriteFile/safeWriteFile';
 import spliceHttpsRedirect from './spliceHttpsRedirect';
 import { parseYamlMapping } from './yamlLikeSource';
@@ -196,6 +197,8 @@ const healTraefikConf = async (
       return null;
     }
 
+    // Control's rollback writes traefik.yml too
+    assertNoControlOperation(basename(confPath));
     // In place: the proxy mounts this file on its own, a new inode would not reach it
     await safeWriteFile(confPath, spliced.text, { mode: 'in-place' });
 

@@ -4,6 +4,7 @@ import {
   DiagnosisParams,
   ResolutionCode,
 } from './diagnosis.model';
+import describeOperation from '../helpers/controlOperation/controlOperation.text';
 
 // Data plus the function that words it for this code: one entry per code, by design.
 // eslint-disable-next-line functional/no-mixed-types
@@ -286,6 +287,19 @@ export const DIAGNOSIS_CATALOG: Readonly<Record<DiagnosisCode, CatalogEntry>> =
       title: 'docker-compose.yml is empty or corrupt',
       summary: params =>
         `${text(params, 'path', 'docker-compose.yml')} is unusable (${text(params, 'problem', 'unreadable')}) and no last-good backup could restore it. Conductor refused to write over it.`,
+    },
+    CONTROL_OPERATION_RUNNING: {
+      owner: 'local',
+      httpStatus: 503,
+      resolutionCodes: ['WAIT_AND_RETRY'],
+      paramKeys: ['operation', 'since'],
+      exampleParams: {
+        operation: 'update',
+        since: '2026-12-21T10:00:00.000Z',
+      },
+      title: 'Gluesync Control is changing this installation',
+      summary: params =>
+        `${describeOperation(text(params, 'operation', 'operation'), text(params, 'since'))}. Nothing was changed.`,
     },
   };
 

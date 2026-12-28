@@ -11,6 +11,7 @@ import normalizeReleaseChannel from '../helpers/normalizeReleaseChannel/normaliz
 import { requireContainerAction } from '../security';
 import {
   DIAGNOSIS_REPLY_PROPERTY,
+  CONTROL_OPERATION_REPLY_SCHEMA,
   DISK_FULL_REPLY_SCHEMA,
 } from '../diagnosis/diagnosisReplySchema';
 
@@ -353,6 +354,7 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
             },
           },
         },
+        503: CONTROL_OPERATION_REPLY_SCHEMA,
       },
     },
     handler: listContainers,
@@ -487,7 +489,7 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
         },
         503: {
           description:
-            'An update including Core Hub, refused because Core Hub did not answer within UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS: no pipeline paused, no image changed (UPDATE_PIPELINE_MAINTENANCE=false updates a Core Hub that is down). Or: the conductor is updating itself (only restart is accepted until it is back), or the MOLO17 update service is down. `diagnosis.owner` tells which.',
+            'An update including Core Hub, refused because Core Hub did not answer within UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS: no pipeline paused, no image changed (UPDATE_PIPELINE_MAINTENANCE=false updates a Core Hub that is down). Or: the conductor is updating itself (only restart is accepted until it is back), or the MOLO17 update service is down, or Gluesync Control is updating, restoring or rolling back the stack and a write of the compose file was refused for it (`diagnosis.code` CONTROL_OPERATION_RUNNING: nothing more is written, try again when it has finished). `diagnosis.owner` tells which.',
           type: 'object',
           properties: {
             success: { type: 'boolean', const: false },

@@ -19,6 +19,11 @@ import {
   findProxyServiceName,
   resolveTraefikConfPath,
 } from '../healTraefikConf/healTraefikConf';
+import {
+  LEFT_TO_CONTROL_OUTCOME,
+  describeControlOperation,
+  readControlOperationAsync,
+} from '../controlOperation/controlOperation';
 import { getDecidedOrchestrator } from '../orchestrator/getOrchestrator/getOrchestrator';
 import { runCmd } from '../dockerode/createActions/createActions';
 import { requestConductorRestart } from '../conductorRestartAfterUpdate/conductorRestartAfterUpdate';
@@ -114,14 +119,25 @@ const recreateCoreHub = async (
     }
   };
 
-  const done =
-    (await attempt(`recreating ${coreHub} failed`)) ||
-    (await attempt(
-      `recreating ${coreHub} failed again; start it with docker compose up -d ${coreHub}`,
-    ));
+  if (!(await attempt(`recreating ${coreHub} failed`))) {
+    // Not once more while Gluesync Control works on the install: a second recreate would cut Core
+    // Hub again under Control's own up, which starts it anyway
+    const held = await readControlOperationAsync();
+    if (held) {
+      logger.error(
+        { service: coreHub },
+        `${LOG} recreating ${coreHub} failed while Gluesync Control works on this install: it is not tried again (${describeControlOperation(held)})`,
+      );
+      return 'failed';
+    }
 
-  if (!done) {
-    return 'failed';
+    if (
+      !(await attempt(
+        `recreating ${coreHub} failed again; start it with docker compose up -d ${coreHub}`,
+      ))
+    ) {
+      return 'failed';
+    }
   }
 
   logger.info(
@@ -276,7 +292,7 @@ const run: HealCourierInbound = async ({ reason: trigger }) => {
       compose.services?.[proxy],
     );
 
-  const { backupDir, restored } = await commitProxyFiles({
+  const { backupDir, restored, leftToControl } = await commitProxyFiles({
     log: LOG,
     action: plan.action,
     reason: plan.reason,
@@ -287,6 +303,10 @@ const run: HealCourierInbound = async ({ reason: trigger }) => {
     next,
     recreate,
   });
+
+  if (leftToControl) {
+    return skipped(LEFT_TO_CONTROL_OUTCOME);
+  }
 
   if (restored) {
     return skipped('recreate failed, files restored');

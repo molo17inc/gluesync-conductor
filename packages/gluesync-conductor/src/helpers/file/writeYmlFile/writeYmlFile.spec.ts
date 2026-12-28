@@ -11,6 +11,8 @@ import {
   makeComposeSandbox,
 } from '../../../testing/composeSandbox';
 import { ComposeFileCorruptError } from '../../composeFile/ensureValidCompose/composeFile.errors';
+import { CONTROL_OPERATION_FILE } from '../../controlOperation/controlOperation';
+import { ControlOperationRunningError } from '../../controlOperation/controlOperation.errors';
 import { UnsafeWriteError } from '../safeWriteFile/safeWriteFile.errors';
 import writeYmlFile from './writeYmlFile';
 
@@ -271,6 +273,32 @@ describe('writeYmlFile safety', () => {
     sandbox = makeComposeSandbox();
     const generated = join(sandbox.dir, 'compose.generated.yml');
     writeFileSync(generated, '');
+    await writeYmlFile(kit(), generated);
+    assert.deepEqual(parse(readFileSync(generated, 'utf8')), kit());
+  });
+
+  it('does not write the compose file while Gluesync Control holds the install', async () => {
+    sandbox = makeComposeSandbox();
+    sandbox.setCompose(KIT);
+    writeFileSync(
+      join(sandbox.dir, CONTROL_OPERATION_FILE),
+      JSON.stringify({
+        operation: 'update',
+        heartbeatAt: new Date().toISOString(),
+      }),
+    );
+    const json = kit();
+    json.services['gluesync-conductor'].image =
+      'molo17/gluesync-conductor:0.13.2';
+
+    await assert.rejects(
+      writeYmlFile(json, sandbox.compose),
+      ControlOperationRunningError,
+    );
+    assert.equal(sandbox.read(sandbox.compose), KIT);
+
+    // another file of the kit is not Control's to write
+    const generated = join(sandbox.dir, 'compose.generated.yml');
     await writeYmlFile(kit(), generated);
     assert.deepEqual(parse(readFileSync(generated, 'utf8')), kit());
   });
