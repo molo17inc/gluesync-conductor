@@ -1,8 +1,10 @@
-import { existsSync } from 'fs';
-import { readFile, writeFile } from 'fs/promises';
+import { basename } from 'node:path';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 
 import { readComposeFile } from '../composeFile/readComposeFile/readComposeFile';
 import getRootPath from '../getRootPath/getRootPath';
+import safeWriteFile from '../file/safeWriteFile/safeWriteFile';
 
 import {
   DisableLegacyUpdate,
@@ -12,6 +14,7 @@ import {
   ReadEnvFile,
   WriteEnvFile,
 } from './envFile.model';
+import { assertNoControlOperation } from '../controlOperation/controlOperation';
 
 const CONDUCTOR_SERVICE = process.env.CONDUCTOR_NAME || 'gluesync-conductor';
 const LEGACY_UPDATE_KEY = 'GS_LEGACY_TLS';
@@ -100,10 +103,15 @@ const readEnvFile: ReadEnvFile = async () => {
 };
 
 const writeEnvFile: WriteEnvFile = async lines => {
+  const path = await getEnvFilePath();
+  // Gluesync Control puts .env back too when it rolls back
+  assertNoControlOperation(basename(path));
   const content = lines.join('\n');
   const normalized = content.endsWith('\n') ? content : `${content}\n`;
 
-  await writeFile(await getEnvFilePath(), normalized, 'utf8');
+  await safeWriteFile(path, normalized, {
+    allowEmpty: true,
+  });
 };
 
 const isLegacyUpdateEnabled: IsLegacyUpdateEnabled = lines =>

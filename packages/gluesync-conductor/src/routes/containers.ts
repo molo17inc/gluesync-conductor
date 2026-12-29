@@ -8,7 +8,49 @@ import {
   ContainerActions,
 } from '../models/conductor.model';
 import normalizeReleaseChannel from '../helpers/normalizeReleaseChannel/normalizeReleaseChannerl';
-import { requireControl } from '../security';
+import { requireContainerAction } from '../security';
+import {
+  DIAGNOSIS_REPLY_PROPERTY,
+  CONTROL_OPERATION_REPLY_SCHEMA,
+  DISK_FULL_REPLY_SCHEMA,
+} from '../diagnosis/diagnosisReplySchema';
+
+// One image of a running update (GET /containers -> data.update)
+const PULL_SCHEMA = {
+  type: 'object',
+  properties: {
+    component: { type: 'string' },
+    image: { type: 'string' },
+    phase: {
+      type: 'string',
+      enum: ['Pulling', 'Pulled', 'Failed'],
+    },
+    since: { type: 'string', format: 'date-time' },
+    detailed: {
+      type: 'boolean',
+      description:
+        'Whether Docker reported the bytes per layer. False when only `docker compose` could pull the image (for example a registry whose credentials only the compose CLI reads): phase and times only.',
+    },
+    downloadedBytes: { type: 'number' },
+    totalBytes: {
+      type: 'number',
+      description:
+        'Compressed size of the new layers; 0 until Docker has given the size of every layer still to download, so no percentage is shown before then.',
+    },
+    layersDone: { type: 'number' },
+    layersTotal: { type: 'number' },
+    message: { type: 'string' },
+    sizeBytes: {
+      type: 'number',
+      description: 'Size of the pulled image on the host',
+    },
+    durationMs: { type: 'number' },
+    summary: {
+      type: 'string',
+      description: 'One line to show as is',
+    },
+  },
+} as const;
 
 const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
   // Register ComposeFile schema
@@ -63,6 +105,27 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
             data: {
               type: 'object',
               properties: {
+                update: {
+                  type: 'object',
+                  description:
+                    'Only while an update runs, for the UI to follow it while its POST /containers/action waits: the step, a status message and how far each new image has got. Same shape as the Kubernetes operator, plus the bytes downloaded.',
+                  properties: {
+                    targets: { type: 'array', items: { type: 'string' } },
+                    step: {
+                      type: 'string',
+                      enum: ['Preparing', 'Draining', 'Updating', 'Finishing'],
+                    },
+                    startedAt: { type: 'string', format: 'date-time' },
+                    message: { type: 'string' },
+                    pulls: {
+                      type: 'array',
+                      description:
+                        'Every image pulled by this update, Core Hub first',
+                      items: PULL_SCHEMA,
+                    },
+                    pull: PULL_SCHEMA,
+                  },
+                },
                 systemInfo: {
                   type: 'object',
                   description: 'Host system information',
@@ -107,6 +170,9 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
                           restart: { type: 'string' },
                           deploy: {
                             type: 'object',
+                            // Swarm stack files carry replicas, placement,
+                            // labels, update_config...
+                            additionalProperties: true,
                             properties: {
                               resources: {
                                 type: 'object',
@@ -252,6 +318,22 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
                               },
                             },
                           },
+                          swarm: {
+                            type: 'object',
+                            description:
+                              'Swarm mode only: the service behind this container',
+                            additionalProperties: true,
+                            properties: {
+                              serviceId: { type: 'string' },
+                              node: { type: 'string' },
+                              replicas: {
+                                type: 'number',
+                                description: 'Tasks running now',
+                              },
+                              desiredReplicas: { type: 'number' },
+                              updateState: { type: 'string' },
+                            },
+                          },
                         },
                         additionalProperties: true,
                       },
@@ -268,9 +350,11 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
               success: { type: 'boolean' },
               error: { type: 'string' },
               details: { type: 'string' },
+              diagnosis: DIAGNOSIS_REPLY_PROPERTY,
             },
           },
         },
+        503: CONTROL_OPERATION_REPLY_SCHEMA,
       },
     },
     handler: listContainers,
@@ -300,6 +384,25 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
             type: 'string',
             enum: releaseChannelTypes,
             description: `Specify release channel between : (${releaseChannelTypes.map(channel => `${channel}`)})`,
+          },
+          drainTimeoutSeconds: {
+            type: 'integer',
+            minimum: 30,
+            description:
+              'Update only: how long, in seconds, the pipelines may take to enter maintenance mode before Core Hub changes. Shortens UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS for this update, never lengthens it.',
+          },
+          pairRunId: {
+            type: 'string',
+            minLength: 1,
+            maxLength: 128,
+            description:
+              'Update only: the ID of a disaster-recovery pair update cycle. With it, Core Hub and Chronos are updated on a host whose Core Hub reports STANDBY on its control port, without draining pipelines (a standby runs none and serves no REST API); the active site is still refused with 409.',
+          },
+          allowDowngrade: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              "Update only: services that may move to an older version than the one they run. A channel offering an older version (a beta catalog row behind GA) is otherwise refused for that service, with the reason in its item, and the rest of the update goes on. Core Hub's id also covers the agents.",
           },
         },
       },
@@ -336,6 +439,18 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
                         type: 'string',
                         description: 'Result message or error description',
                       },
+                      pausedPipelines: {
+                        type: 'array',
+                        items: { type: 'string' },
+                        description:
+                          "Core Hub's item of an update: the pipelines put in maintenance mode before its image changed (only those that were running)",
+                      },
+                      resumedPipelines: {
+                        type: 'array',
+                        items: { type: 'string' },
+                        description:
+                          "Core Hub's item of an update: the pipelines taken out of maintenance mode once Core Hub was stable again, or rolled back",
+                      },
                     },
                   },
                 },
@@ -343,6 +458,51 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
             },
           },
         },
+        409: {
+          description:
+            'A different container action is already running (one at a time). A retry of the same action on the same ids joins the running one instead. The Retry-After header says when to ask again. Also the answer to an update of Core Hub or Chronos (or "update all") on a host whose Core Hub runs in a disaster-recovery pair, unless the request carries pairRunId and that Core Hub reports STANDBY: nothing is pulled or written, `details` points to the upgrade procedure, with the reason in front when a pairRunId was refused. Also an update including Core Hub whose running pipelines did not enter maintenance mode within UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS: no image changed, the pipelines paused for it resumed, `details` names them.',
+          type: 'object',
+          properties: {
+            success: { type: 'boolean', const: false },
+            error: { type: 'string', description: 'Error message' },
+            details: {
+              type: 'string',
+              description:
+                'Which action is running and since when, or the disaster-recovery upgrade procedure to follow',
+            },
+          },
+          additionalProperties: false,
+        },
+        502: {
+          description:
+            'An update including Core Hub, refused because Core Hub could not list its pipelines or put a running one in maintenance mode: no image changed, the pipelines paused for it resumed.',
+          type: 'object',
+          properties: {
+            success: { type: 'boolean', const: false },
+            error: { type: 'string', description: 'Error message' },
+            details: {
+              type: 'string',
+              description: "Core Hub's answer, and what was resumed",
+            },
+          },
+          additionalProperties: true,
+        },
+        503: {
+          description:
+            'An update including Core Hub, refused because Core Hub did not answer within UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS: no pipeline paused, no image changed (UPDATE_PIPELINE_MAINTENANCE=false updates a Core Hub that is down). Or: the conductor is updating itself (only restart is accepted until it is back), or the MOLO17 update service is down, or Gluesync Control is updating, restoring or rolling back the stack and a write of the compose file was refused for it (`diagnosis.code` CONTROL_OPERATION_RUNNING: nothing more is written, try again when it has finished). `diagnosis.owner` tells which.',
+          type: 'object',
+          properties: {
+            success: { type: 'boolean', const: false },
+            error: { type: 'string', description: 'Error message' },
+            details: {
+              type: 'string',
+              description: 'Additional error details',
+            },
+            diagnosis: { type: 'object', additionalProperties: true },
+          },
+          additionalProperties: true,
+        },
+        507: DISK_FULL_REPLY_SCHEMA,
         500: {
           type: 'object',
           properties: {
@@ -358,17 +518,19 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
               type: 'string',
               description: 'Additional error details',
             },
+            diagnosis: DIAGNOSIS_REPLY_PROPERTY,
           },
           additionalProperties: false,
         },
       },
     },
-    preHandler: [requireControl()],
-    preValidation: async (request, reply) => {
+    preHandler: [requireContainerAction()],
+    preValidation: (request, reply, done) => {
       const body = request.body as {
         action: ContainerActions;
         ids: ReadonlyArray<string>;
         releaseChannel?: string;
+        allowDowngrade?: ReadonlyArray<string>;
       };
 
       const normalizedReleaseChannel = normalizeReleaseChannel(
@@ -382,6 +544,7 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
           details: `Allowed values: ${releaseChannelTypes.join(', ')}`,
         });
 
+        // Answering from the hook ends the request: no done
         return;
       }
 
@@ -390,6 +553,8 @@ const containerRoutes = async (fastify: Readonly<FastifyInstance>) => {
         ...body,
         releaseChannel: normalizedReleaseChannel,
       };
+
+      done();
     },
     handler: doContainersAction,
   });

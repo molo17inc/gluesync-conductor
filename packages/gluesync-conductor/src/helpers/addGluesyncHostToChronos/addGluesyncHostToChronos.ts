@@ -1,5 +1,6 @@
 import { composeServiceFieldConfig } from '../../models/composeFile.model';
 import extractKeyValue from '../composeFile/extractKeyValue/extractKeyValue';
+import { withEntry } from '../composeFile/composeEntries/composeEntries';
 import { AddGluesyncHostToChronos } from './AddGluesyncHostToChronos.model';
 
 /**
@@ -28,10 +29,10 @@ const addGluesyncHostToChronos: AddGluesyncHostToChronos = (
     return { services, updatedIds: [] };
   }
 
-  const nextEnv = { ...normalizedEnv, GLUESYNC_HOST: gluesyncHost };
-  const envArray = Object.entries(nextEnv).map(([k, v]) => `${k}=${v}`);
-
-  const updatedService = { ...service, environment: envArray };
+  const updatedService = {
+    ...service,
+    environment: withEntry(service.environment, 'GLUESYNC_HOST', gluesyncHost),
+  };
 
   return {
     services: { ...services, [chronosServiceName]: updatedService },

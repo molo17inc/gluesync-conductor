@@ -9,6 +9,7 @@ import prepareComposeUpdate from '../prepareComposeUpdate/prepareComposeUpdate';
 import { LabelPrefix } from '../../../../models/composeFile.model';
 import { markMigrationCompleted } from '../../../../helpers/migrationNeeded/migrationNeeded';
 import createActions from '../../../../helpers/dockerode/createActions/createActions';
+import { HELPER_IMAGE_28 } from '../../../../helpers/containerRuntime/helperImages';
 
 const migrationWithUpdate: MigrationWithUpdate = async (
   requestIds,
@@ -67,7 +68,17 @@ const migrationWithUpdate: MigrationWithUpdate = async (
   );
 
   // Update compose images (without touching containers)
-  await prepareComposeUpdate(cleanedComposeJson, requestIds, releaseChannel);
+  const { skipped } = await prepareComposeUpdate(
+    cleanedComposeJson,
+    requestIds,
+    releaseChannel,
+  );
+  // The migration has no per-service reply: what was left out (an older
+  // version nobody asked for, a version the catalog does not have) is logged
+  if (skipped.length > 0) {
+    const notUpdated = skipped.map(s => `${s.id} (${s.reason})`).join('; ');
+    logger.warn({ skipped }, `[migration] not updated: ${notUpdated}`);
+  }
   logger.info('[migration] docker-compose updated');
 
   // Mark complete AFTER successful migration
@@ -82,7 +93,7 @@ const migrationWithUpdate: MigrationWithUpdate = async (
 
     restartFn({
       hostProjectDir,
-      helperImage: isWindows ? helperImageWindows : 'docker:28',
+      helperImage: isWindows ? helperImageWindows : HELPER_IMAGE_28,
     }).catch(error => {
       logger.error({ error }, '[migration] restart failed');
     });

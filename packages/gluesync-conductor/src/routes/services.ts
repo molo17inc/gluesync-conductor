@@ -4,6 +4,11 @@ import editServices from '../functions/service/editServices/editServices';
 import getServices from '../functions/service/getServices/getServices';
 import getAgentVersion from '../functions/service/getServiceVersion/getServiceVersion';
 import { requireManage } from '../security';
+import {
+  DIAGNOSIS_REPLY_PROPERTY,
+  CONTROL_OPERATION_REPLY_SCHEMA,
+  DISK_FULL_REPLY_SCHEMA,
+} from '../diagnosis/diagnosisReplySchema';
 
 const serviceRoutes = async (fastify: Readonly<FastifyInstance>) => {
   fastify.post('/services', {
@@ -143,12 +148,15 @@ const serviceRoutes = async (fastify: Readonly<FastifyInstance>) => {
           required: ['success', 'error'],
           additionalProperties: false,
         },
+        503: CONTROL_OPERATION_REPLY_SCHEMA,
+        507: DISK_FULL_REPLY_SCHEMA,
         500: {
           type: 'object',
           properties: {
             success: { type: 'boolean', const: false },
             error: { type: 'string' },
             details: { type: 'string', nullable: true },
+            diagnosis: DIAGNOSIS_REPLY_PROPERTY,
           },
           required: ['success', 'error'],
           additionalProperties: false,
@@ -295,12 +303,15 @@ const serviceRoutes = async (fastify: Readonly<FastifyInstance>) => {
           required: ['success', 'error'],
           additionalProperties: false,
         },
+        503: CONTROL_OPERATION_REPLY_SCHEMA,
+        507: DISK_FULL_REPLY_SCHEMA,
         500: {
           type: 'object',
           properties: {
             success: { type: 'boolean', const: false },
             error: { type: 'string' },
             details: { type: 'string', nullable: true },
+            diagnosis: DIAGNOSIS_REPLY_PROPERTY,
           },
           required: ['success', 'error'],
           additionalProperties: false,
@@ -352,12 +363,14 @@ const serviceRoutes = async (fastify: Readonly<FastifyInstance>) => {
           required: ['success', 'error'],
           additionalProperties: false,
         },
+        503: CONTROL_OPERATION_REPLY_SCHEMA,
         500: {
           type: 'object',
           properties: {
             success: { type: 'boolean', const: false },
             error: { type: 'string' },
             details: { type: 'string', nullable: true },
+            diagnosis: DIAGNOSIS_REPLY_PROPERTY,
           },
           required: ['success', 'error'],
           additionalProperties: false,
@@ -414,12 +427,14 @@ const serviceRoutes = async (fastify: Readonly<FastifyInstance>) => {
           required: ['success', 'error'],
           additionalProperties: false,
         },
+        503: CONTROL_OPERATION_REPLY_SCHEMA,
         500: {
           type: 'object',
           properties: {
             success: { type: 'boolean', const: false },
             error: { type: 'string' },
             details: { type: 'string', nullable: true },
+            diagnosis: DIAGNOSIS_REPLY_PROPERTY,
           },
           required: ['success', 'error'],
           additionalProperties: false,
@@ -467,7 +482,35 @@ const serviceRoutes = async (fastify: Readonly<FastifyInstance>) => {
                     type: 'string',
                   },
                 },
-                releaseChannel: { type: 'string' },
+                updateBlocked: {
+                  type: 'boolean',
+                  description:
+                    'True when this service must not be updated from the Conductor: Core Hub and Chronos on a host whose Core Hub runs in a disaster-recovery pair',
+                },
+                reason: {
+                  type: 'string',
+                  description:
+                    'Why the update is blocked (only with updateBlocked)',
+                },
+                releaseChannel: {
+                  type: 'string',
+                  description:
+                    "The channel this service's version is read from: the requested one, or the service's own override while Core Hub's dev mode is on",
+                },
+                channelSource: {
+                  type: 'string',
+                  enum: ['deployment', 'override', 'core-hub'],
+                },
+                downgrade: {
+                  type: 'object',
+                  description:
+                    'The channel offers an older version than the running one. It is left out of latestVersion*, and an update installs it only with allowDowngrade',
+                  properties: {
+                    version: { type: 'string' },
+                    channel: { type: 'string' },
+                    reason: { type: 'string' },
+                  },
+                },
                 changelog: { type: 'string' },
               },
             },
@@ -484,10 +527,26 @@ const serviceRoutes = async (fastify: Readonly<FastifyInstance>) => {
         },
         502: {
           type: 'object',
+          description:
+            'The update service could not be reached or answered unexpectedly. `diagnosis` explains who is at fault and what to do.',
           properties: {
             success: { type: 'boolean', const: false },
             error: { type: 'string' },
             details: { type: 'string', nullable: true },
+            diagnosis: { type: 'object', additionalProperties: true },
+          },
+          required: ['success', 'error'],
+          additionalProperties: true,
+        },
+        503: {
+          type: 'object',
+          description:
+            'The MOLO17 update service is down, or Conductor itself is not ready (updating, Docker starting), or Gluesync Control is updating, restoring or rolling back the stack and the compose file could not be read (`diagnosis.code` CONTROL_OPERATION_RUNNING: try again when it has finished). `diagnosis.owner` tells which.',
+          properties: {
+            success: { type: 'boolean', const: false },
+            error: { type: 'string' },
+            details: { type: 'string', nullable: true },
+            diagnosis: { type: 'object', additionalProperties: true },
           },
           required: ['success', 'error'],
           additionalProperties: true,
@@ -498,6 +557,7 @@ const serviceRoutes = async (fastify: Readonly<FastifyInstance>) => {
             success: { type: 'boolean', const: false },
             error: { type: 'string' },
             details: { type: 'string', nullable: true },
+            diagnosis: DIAGNOSIS_REPLY_PROPERTY,
           },
           required: ['success', 'error'],
           additionalProperties: true,

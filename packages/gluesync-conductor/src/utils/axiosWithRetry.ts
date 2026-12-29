@@ -1,52 +1,32 @@
-import axios, { AxiosError, AxiosRequestConfig } from 'axios';
+import { randomInt } from 'node:crypto';
+
+import axios, { AxiosRequestConfig } from 'axios';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { getLogger } from './logger';
 import { AxiosWithRetry, AxiosRequestOptions } from './axisWithRetry.model';
+import { describeProxyUrl, redactSecrets, RedactedProxy } from './redact';
 
 const logger = getLogger();
 
 const getProxyConfig = (): string | undefined => {
   const proxyUrl = process.env.PROXY_HTTPS || process.env.PROXY_HTTP;
 
-  logger.info({ proxyUrl }, 'Proxy URL from env');
-
   if (!proxyUrl) {
     logger.info('No proxy URL found, using direct connection');
     return undefined;
   }
 
-  try {
-    const url = new URL(proxyUrl);
+  // Never log the raw URL: it may carry user:password.
+  const proxyInfo = describeProxyUrl(proxyUrl);
 
-    const proxyObj = {
-      host: url.hostname,
-      port: parseInt(url.port, 10) || (url.protocol === 'https:' ? 443 : 80),
-      auth: url.username
-        ? {
-            username: decodeURIComponent(url.username),
-            password: decodeURIComponent(url.password),
-          }
-        : undefined,
-    };
-
-    logger.info({ proxyObj }, 'Parsed proxy config');
-
-    return proxyUrl;
-  } catch (error: unknown) {
-    if (error instanceof AxiosError || error instanceof Error) {
-      logger.error(
-        { proxyUrl, error: error.message },
-        'Failed to parse proxy URL - falling back to direct',
-      );
-    } else {
-      logger.error(
-        { proxyUrl, error },
-        'Failed to parse proxy URL - falling back to direct (non-Error thrown)',
-      );
-    }
-
+  if (!proxyInfo) {
+    logger.error('Failed to parse proxy URL - falling back to direct');
     return undefined;
   }
+
+  logger.info({ proxy: proxyInfo }, 'Parsed proxy config');
+
+  return proxyUrl;
 };
 
 const proxyUrl = getProxyConfig();
@@ -78,6 +58,26 @@ const createHttpsAgent = (
   }
   return new HttpsProxyAgent(proxy);
 };
+
+/**
+ * The agent OTA calls use for `url` (proxy-aware, honours NO_PROXY).
+ * Exposed so connectivity probes travel exactly the same path as real requests.
+ */
+export const getHttpsAgentFor = (url: string): HttpsProxyAgent | undefined =>
+  createHttpsAgent(shouldSkipProxy(url), proxyUrl);
+
+/** Proxy host/port with credentials stripped, or undefined when no proxy is set. */
+export const getProxyInfo = (): RedactedProxy | undefined =>
+  proxyUrl ? describeProxyUrl(proxyUrl) : undefined;
+
+const RETRIABLE_CLIENT_STATUSES: ReadonlySet<number> = new Set([408, 429]);
+
+/** A 4xx other than a timeout or a throttle: retrying returns the same answer. */
+export const isDefinitiveAnswer = (status: number | undefined): boolean =>
+  status !== undefined &&
+  status >= 400 &&
+  status < 500 &&
+  !RETRIABLE_CLIENT_STATUSES.has(status);
 
 const sleep = (ms: number): Promise<void> =>
   new Promise(resolve => {
@@ -135,11 +135,23 @@ export const axiosWithRetry: AxiosWithRetry = async <T>(
           {
             url,
             attempt,
-            message: axiosError.message,
+            message: redactSecrets(axiosError.message),
             status: axiosError.response?.status,
           },
           '[axiosWithRetry] request failed',
         );
+
+        // The server answered: a 4xx is its verdict on this request, and
+        // asking again returns the same one (a 404 for an image it does not
+        // publish, a 403). Only a timeout (408) and a throttle (429) are
+        // worth another attempt, like a network error or a 5xx.
+        if (isDefinitiveAnswer(axiosError.response?.status)) {
+          logger.info(
+            { url, attempt, status: axiosError.response?.status },
+            '[axiosWithRetry] not retrying, the server answered',
+          );
+          throw axiosError;
+        }
 
         if (attempt > retries) {
           logger.error(
@@ -149,7 +161,7 @@ export const axiosWithRetry: AxiosWithRetry = async <T>(
           throw axiosError;
         }
 
-        const jitter = Math.floor(Math.random() * 100);
+        const jitter = randomInt(100);
         const delay = Math.min(15_000, backoffMs * 2 ** (attempt - 1) + jitter);
 
         logger.info(

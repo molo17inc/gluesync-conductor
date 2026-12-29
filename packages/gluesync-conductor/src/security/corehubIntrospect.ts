@@ -1,10 +1,11 @@
 import axios, { type AxiosInstance, AxiosError } from 'axios';
-import * as https from 'https';
+import * as https from 'node:https';
 
 import { type CurrentUser } from './types';
 import { UserRole, parseRole } from './userRole';
 import { getGluesyncSdkClient } from '../gluesyncSdkClient';
 import { getLogger } from '../utils/logger';
+import stripTrailingSlashes from '../utils/stripTrailingSlashes';
 
 interface IntrospectOptions {
   readonly cookieHeader: string | undefined;
@@ -33,11 +34,11 @@ const envInt = (name: string, defaultValue: number): number => {
   if (!raw) {
     return defaultValue;
   }
-  const parsed = parseInt(raw, 10);
+  const parsed = Number.parseInt(raw, 10);
   return Number.isNaN(parsed) ? defaultValue : parsed;
 };
 
-const shouldVerifySsl = (): boolean => {
+export const shouldVerifySsl = (): boolean => {
   const skip =
     process.env.SSL_SKIP_VERIFY?.toLowerCase() === 'true' ||
     process.env.SKIP_TLS_VERIFICATION?.toLowerCase() === 'true';
@@ -84,7 +85,9 @@ const createCacheKey = (opts: Readonly<IntrospectOptions>): string | null => {
 
 export const createIntrospector = (config: Readonly<IntrospectorConfig>) => {
   const cacheTtl =
-    config.cacheTtlSeconds ?? envInt('CONDUCTOR_AUTH_CACHE_TTL', 30);
+    // Short on purpose: a logout or role change at CoreHub must take effect
+    // within seconds, not half a minute.
+    config.cacheTtlSeconds ?? envInt('CONDUCTOR_AUTH_CACHE_TTL', 5);
   const timeoutMs =
     config.timeoutMs ?? envInt('CONDUCTOR_AUTH_TIMEOUT_MS', 5000);
   const verifySsl = config.verifySsl ?? shouldVerifySsl();
@@ -152,7 +155,7 @@ export const createIntrospector = (config: Readonly<IntrospectorConfig>) => {
       );
     }
 
-    const url = base.replace(/\/+$/, '') + AUTH_ME_PATH;
+    const url = stripTrailingSlashes(base) + AUTH_ME_PATH;
     const headers: Readonly<Record<string, string>> = {
       ...(opts.authorizationHeader
         ? { Authorization: opts.authorizationHeader }
@@ -217,24 +220,44 @@ export const createIntrospector = (config: Readonly<IntrospectorConfig>) => {
 
 export type Introspector = ReturnType<typeof createIntrospector>;
 
-const buildDefaultIntrospector = (): Introspector => {
-  const urlProvider = (): string | null => {
-    const override = process.env.CONDUCTOR_COREHUB_URL_OVERRIDE;
-    if (override) {
-      return override;
+/**
+ * Where Core Hub's REST API answers: the override, else the address the SDK
+ * discovered, else the configured host. Also used by the update to reach the
+ * pipeline endpoints.
+ */
+export const resolveCoreHubUrl = (): string | null => {
+  const override = process.env.CONDUCTOR_COREHUB_URL_OVERRIDE;
+  if (override) {
+    return override;
+  }
+  try {
+    const discovered = getGluesyncSdkClient(getLogger()).coreHubUrl;
+    if (discovered) {
+      return discovered;
     }
-    try {
-      return getGluesyncSdkClient(getLogger()).coreHubUrl;
-    } catch {
-      return null;
-    }
-  };
+  } catch {
+    /* fall through to the configured address */
+  }
+  // While the SDK is (re)connecting, the configured address is still where
+  // CoreHub lives; without it every request failed during a reconnect.
+  const configured =
+    process.env.GLUESYNC_HOST?.trim() || process.env.CORE_HUB_ADDRESS?.trim();
+  if (!configured) {
+    return null;
+  }
+  if (/^https?:\/\//.test(configured)) {
+    return configured;
+  }
+  const scheme =
+    process.env.SSL_ENABLED?.toLowerCase() === 'true' ? 'https' : 'http';
+  return `${scheme}://${configured}:1717`;
+};
 
-  return createIntrospector({
-    corehubUrlProvider: urlProvider,
+const buildDefaultIntrospector = (): Introspector =>
+  createIntrospector({
+    corehubUrlProvider: resolveCoreHubUrl,
     verifySsl: shouldVerifySsl(),
   });
-};
 
 const SINGLETON_KEY = 'default';
 const singletonMap = new Map<string, Introspector>();

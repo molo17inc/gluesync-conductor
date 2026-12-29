@@ -294,6 +294,12 @@ $VERSION_TAG_WINDOWS = "${IMAGE_NAME}:${TAG_PART}-win-${WindowsVersion}-${Window
 Write-Host "Image name: $IMAGE_NAME"
 Write-Host "Version tag: $VERSION_TAG_WINDOWS"
 
+# The version Conductor reports to the support portal (CONDUCTOR_VERSION):
+# the release version for a tag (alpha already carries the commit), or the
+# branch plus the commit for develop.
+$ConductorVersion = if ($CI_COMMIT_TAG) { $TAG_PART } else { "$TAG_PART.$CI_COMMIT_SHORT_SHA" }
+Write-Host "CONDUCTOR_VERSION: $ConductorVersion"
+
 # --- Create VERSION file ---
 Set-Content -Path "VERSION" -Value $TAG_PART
 Write-Host "✅ VERSION file created with content: $(Get-Content VERSION)"
@@ -310,10 +316,14 @@ docker build --file ${DOCKER_FILE} `
   --build-arg WINDOWS_TAG="$($WindowsTag)" `
   --build-arg WINDOWS_VERSION="$($WindowsVersion)" `
   --build-arg WINDOWS_YEAR="$($WindowsYear)" `
+  --build-arg CONDUCTOR_VERSION="$($ConductorVersion)" `
   --tag "$VERSION_TAG_WINDOWS" .
 
 if ($LASTEXITCODE -ne 0) { throw "❌ Docker build failed" }
 Write-Host "✅ Docker build completed successfully for $($WindowsTag)"
+
+# --- Smoke test: the image must reach the Docker Engine before it ships ---
+& (Join-Path $PSScriptRoot "smoke-test-win.ps1") -Image "$VERSION_TAG_WINDOWS"
 
 $tarDirectory = Join-Path (Get-Location) "docker-images-windows"
 New-Item -ItemType Directory -Force -Path $tarDirectory | Out-Null
@@ -351,6 +361,16 @@ Remove-Item -Path $gzFilePath -Force -ErrorAction SilentlyContinue
 docker push "$VERSION_TAG_WINDOWS"
 if ($LASTEXITCODE -ne 0) { throw "❌ Docker push failed" }
 Write-Host "✅ Pushed $VERSION_TAG_WINDOWS"
+
+# --- The digest of what was pushed, for the sign-images job ---
+# Develop and alpha images are not signed, but write it too, so that they test this step.
+$repoDigest = docker image inspect --format '{{index .RepoDigests 0}}' "$VERSION_TAG_WINDOWS"
+if ($LASTEXITCODE -ne 0 -or $repoDigest -notmatch "^$([regex]::Escape($IMAGE_NAME))@sha256:[0-9a-f]{64}$") {
+  throw "❌ No digest for ${VERSION_TAG_WINDOWS}: $repoDigest"
+}
+$digestDir = Join-Path $env:CI_PROJECT_DIR "digests"
+$null = New-Item -ItemType Directory -Path $digestDir -Force
+Set-Content -Path (Join-Path $digestDir "windows-$WindowsTag.txt") -Value $repoDigest -Encoding ascii
 
 # --- Tag and push latest-windows for release branches ---
 if ($CI_COMMIT_TAG -match '^release-') {

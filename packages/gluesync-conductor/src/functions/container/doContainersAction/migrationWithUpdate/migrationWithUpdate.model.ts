@@ -1,9 +1,9 @@
 import { FastifyInstance } from 'fastify';
-import { ReleaseChannelTypes } from '../../../../models/conductor.model';
+import { ReleaseChannelChoice } from '../../../../models/conductor.model';
 
 export type MigrationWithUpdate = (
   requestIds: readonly string[],
-  releaseChannel: ReleaseChannelTypes,
+  releaseChannel: ReleaseChannelChoice,
   isWindows: boolean,
   helperImageWindows: string,
   docker: Readonly<FastifyInstance['docker']>,
