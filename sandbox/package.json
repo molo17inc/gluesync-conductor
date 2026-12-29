@@ -4,6 +4,7 @@
   "type": "module",
   "description": "Isolated sandbox that runs the real conductor against fake Gluesync services and stresses its update flow",
   "scripts": {
+    "test": "node --test 'lib/**/*.spec.mjs'",
     "up": "node run.mjs up",
     "iterate": "node run.mjs iterate",
     "status": "node run.mjs status",

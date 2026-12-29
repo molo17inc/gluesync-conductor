@@ -16,6 +16,7 @@ node run.mjs iterate --iterations 17 --seed 4242
 node run.mjs iterate --profiles all --shard 2/4   # every profile once, a quarter of them (what a CI job runs)
 node run.mjs disk-check             # inject each disk fault, verify it from the conductor's side, release it (sandbox must be up)
 node run.mjs enospc                 # real-kernel ENOSPC test of safeWriteFile (sandbox must be up)
+npm test                            # unit specs of the sandbox's own helpers (lib/*.spec.mjs), no sandbox needed
 node run.mjs status
 node run.mjs down --purge           # remove everything except reports/
 ```

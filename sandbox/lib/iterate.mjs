@@ -395,6 +395,7 @@ const runIteration = async (ctx, i, profile, k) => {
         corehubBefore,
         corehubAfter,
         conductorLogs,
+        conductorHistory: ctx.collector.since('gluesync-conductor', ''),
         pushedRefs: pushedRefs(),
         composeConfig,
         fileLog,

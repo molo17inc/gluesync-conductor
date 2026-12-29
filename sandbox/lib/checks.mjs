@@ -11,6 +11,7 @@ import { pipelineChecks } from './pipelineMaintenance.mjs';
 import { courierChecks } from './courierInbound.mjs';
 import { imagePruneChecks } from './imagePrune.mjs';
 import { cpuChecks } from './cpuWithoutAvx2.mjs';
+import { restartLastWords } from './restartLastWords.mjs';
 
 // severity is what a failure means; it defaults to 'fail'.
 const result = (area, id, ok, detail, severity, evidence) => ({
@@ -570,15 +571,7 @@ const resilienceChecks = x => {
   const cPost = post.byService['gluesync-conductor'];
   const restarts = conductorRestarts(cPre, cPost);
   const expected = plan.expectConductorRestarts || 0;
-  // The lines right before each restart of the same container: what it was doing when it died.
-  // stdout and stderr of the startup banner can arrive out of order, so banner lines
-  // are ignored when looking back.
-  const banner = /^(SSL is enabled|SSL certificate verification|For Chrome|For Firefox|- Certificate file|- Key file)/;
-  const logs = x.conductorLogs.filter(l => !banner.test(l.line) || l.line.startsWith('SSL is enabled'));
-  const lastWords = logs
-    .map((l, i) => ({ l, i }))
-    .filter(({ l, i }) => i > 0 && l.line.startsWith('SSL is enabled') && logs[i - 1].incarnation === l.incarnation)
-    .map(({ i }) => logs.slice(Math.max(0, i - 3), i).map(p => p.line.slice(0, 300)));
+  const lastWords = restartLastWords(x.conductorHistory, it.startedAt);
   out.push(
     result(
       'resilience',
@@ -589,7 +582,7 @@ const resilienceChecks = x => {
       lastWords.length ? lastWords : undefined,
     ),
   );
-  // Only real restarts count: startup lines on stdout/stderr can interleave.
+  // Checked only when Docker restarted it: with no Docker restart, every new start here is the profile's own.
   if (lastWords.length && restarts > 0) {
     // A SIGKILL the profile delivers on purpose cannot be logged; anything beyond that should be.
     const silent = lastWords.filter(w => !w.some(line => /"level":(50|60)/.test(line))).slice(expected);

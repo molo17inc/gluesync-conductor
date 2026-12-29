@@ -71,6 +71,9 @@ quality:
     - echo "Running type-check..."
     - yarn type-check
 
+    - echo "Running the sandbox's own unit tests..."
+    - npm --prefix sandbox test
+
     - echo "Running unit tests with coverage..."
     - yarn workspace gluesync-conductor test:coverage
     # Sonar reads lcov paths from the repository root

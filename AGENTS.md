@@ -46,9 +46,9 @@ this project.
 
 From the repository root: `git submodule update --init`, then `yarn install`, `yarn build`, `yarn lint`,
 `yarn type-check`, `yarn workspace gluesync-conductor test:coverage` (or `yarn test` inside
-`packages/gluesync-conductor`). The sandbox (`sandbox/`, see its README) runs the real Conductor against a fake Docker
-kit: `node run.mjs up`, `node run.mjs iterate --profiles <profile>`, `node run.mjs down --purge`;
-`sh ci/sandbox-job.sh` reproduces a CI shard.
+`packages/gluesync-conductor`), and `npm --prefix sandbox test` for the sandbox's own specs. The sandbox (`sandbox/`,
+see its README) runs the real Conductor against a fake Docker kit: `node run.mjs up`,
+`node run.mjs iterate --profiles <profile>`, `node run.mjs down --purge`; `sh ci/sandbox-job.sh` reproduces a CI shard.
 
 ## TypeScript coding rules
 
@@ -207,7 +207,7 @@ A hotfix is a branch `release/X.Y.Z` cut from the release tag, merged into `main
 | Job (`.gitlab-ci.yml`) | When | What runs | Fails on |
 |---|---|---|---|
 | `build_artifacts` | merge requests, every push | `yarn install --immutable --immutable-cache`, `yarn build` | a build error; a `yarn.lock` or cache that `install` would change |
-| `quality` | merge requests, every push | `yarn lint` (every workspace with a `lint` script), `yarn type-check`, `yarn workspace gluesync-conductor test:coverage` | an ESLint error (Prettier included; warnings such as `arrow-body-style` and `deprecation` do not fail), a type error, a failing spec. Coverage is written for Sonar, not enforced here |
+| `quality` | merge requests, every push | `yarn lint` (every workspace with a `lint` script), `yarn type-check`, `npm --prefix sandbox test`, `yarn workspace gluesync-conductor test:coverage` | an ESLint error (Prettier included; warnings such as `arrow-body-style` and `deprecation` do not fail), a type error, a failing spec. Coverage is written for Sonar, not enforced here |
 | `sandbox` (4 shards) | merge requests | `sh ci/sandbox-job.sh`: every non-destructive profile once, spread over the shards, minus `conductor-crash-mid-update`; shard 1 also runs the real-kernel `enospc` test | an iteration that FAILs (a WARN does not), a phase over its time budget, the `enospc` test |
 | `build-sonar` | merge requests, `develop`, `main` | SonarQube, waiting for the quality gate | any new issue, new coverage under 80%, more than 3% duplicated new lines, an unreviewed hotspot. The job has `allow_failure: true`: the pipeline stays green, but the gate is expected green before a release |
 | `docker_images`, `build_windows_nanoserver_artifacts` | `develop` pushes and tags | the multi-arch Linux image and the nanoserver ltsc2019 / ltsc2022 images (`develop` tag on `develop`, the version on a tag); each Windows image is first started on its runner's Docker Engine through the named pipe (`ci/smoke-test-win.ps1`) | a build or push error; a Windows image that does not pass its startup Docker ping or answer `/health`, before it is pushed; no digest for the pushed image |
@@ -217,7 +217,8 @@ A hotfix is a branch `release/X.Y.Z` cut from the release tag, merged into `main
 - No merge request job builds an image: the Dockerfiles and the Windows build are first built on `develop` after the
   merge, then on an alpha tag. The review reads those files with care. Both also test the digests the image jobs write;
   the signing itself first runs on a beta.
-- Tests cover `gluesync-conductor` only; `gluesync-sdk-client` and the submodules have no tests in CI.
+- Tests cover `gluesync-conductor` and the sandbox's own helpers (`sandbox/lib/*.spec.mjs`); `gluesync-sdk-client` and
+  the submodules have no tests in CI.
 - GitLab does not require a green pipeline to merge here: the gates hold because nobody merges a red one.
 
 ## Reviewing a merge request
