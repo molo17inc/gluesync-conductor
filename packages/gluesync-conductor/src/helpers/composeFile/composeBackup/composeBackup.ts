@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import getRootPath from '../../getRootPath/getRootPath';
@@ -48,6 +49,12 @@ const findMountedFolder = async (): Promise<string | undefined> =>
     )
   ).find(folder => folder !== undefined);
 
+const kitFolderOf = (isRootFolder: (path: string) => boolean): string => {
+  const [rootFolder] = mountedFolders();
+
+  return isRootFolder(rootFolder) ? rootFolder : dirname(composeFilePath());
+};
+
 /**
  * The folder of the kit as the Conductor sees it: the root-folder mount, else the folder of
  * the compose file. Files that belong next to the compose file (and survive the recreation
@@ -55,11 +62,21 @@ const findMountedFolder = async (): Promise<string | undefined> =>
  */
 export const getKitFolder = async (): Promise<string> => {
   const [rootFolder] = mountedFolders();
+  const rootIsFolder = await isDirectory(rootFolder);
 
-  return (await isDirectory(rootFolder))
-    ? rootFolder
-    : dirname(composeFilePath());
+  return kitFolderOf(() => rootIsFolder);
 };
+
+const isDirectorySync = (path: string): boolean => {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+/** getKitFolder without awaiting: for a check made on every entry to the action gate. */
+export const getKitFolderSync = (): string => kitFolderOf(isDirectorySync);
 
 /**
  * Where the last-good copy lives. In the root-folder mount it is on the host

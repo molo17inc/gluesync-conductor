@@ -18,6 +18,7 @@ import { enterContainerAction } from '../../container/doContainersAction/doConta
 import type { DoContainersActionResponse } from '../../container/doContainersAction/doContainersAction.model';
 import type { DisasterRecoveryReplyBody } from '../disasterRecovery.model';
 import type { RunDisasterRecoveryChange } from './runDisasterRecoveryChange.model';
+import describeBusy from '../../../helpers/actionGate/describeBusy';
 
 type Reply = Readonly<{ statusCode: number; body: DisasterRecoveryReplyBody }>;
 
@@ -182,7 +183,7 @@ const runDisasterRecoveryChange: RunDisasterRecoveryChange = async (
     reply.send({
       success: false,
       error: 'Another container action is in progress',
-      details: `"${running.action}" started at ${running.since}; try again when it has finished`,
+      details: describeBusy(running),
     });
     return;
   }

@@ -43,6 +43,7 @@
         "UNKNOWN",
         "DISK_FULL",
         "COMPOSE_FILE_CORRUPT",
+        "CONTROL_OPERATION_RUNNING",
         "SWARM_NOT_MANAGER",
         "SWARM_UNSUPPORTED",
         "SWARM_UNSUPPORTED_ON_PODMAN"
@@ -360,6 +361,16 @@
       "params": [
         "path",
         "problem"
+      ]
+    },
+    "CONTROL_OPERATION_RUNNING": {
+      "owner": "local",
+      "resolutionCodes": [
+        "WAIT_AND_RETRY"
+      ],
+      "params": [
+        "operation",
+        "since"
       ]
     },
     "SWARM_NOT_MANAGER": {

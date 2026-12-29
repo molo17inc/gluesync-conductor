@@ -8,6 +8,7 @@ import setupFirstSite from '../functions/disasterRecovery/setupFirstSite/setupFi
 import { requireConfig } from '../security';
 import {
   DIAGNOSIS_REPLY_PROPERTY,
+  CONTROL_OPERATION_REPLY_SCHEMA,
   DISK_FULL_REPLY_SCHEMA,
 } from '../diagnosis/diagnosisReplySchema';
 
@@ -70,7 +71,7 @@ const REFUSED_STATES = {
     'Disaster recovery is already enabled, cannot be set up on this installation, or another container action is running. A join in witness mode is also refused when the witness does not answer, is not a witness, or rejects the shared secret: `details` names the witness URL.',
   ),
   503: errorReply(
-    'Docker is not answering, so compose cannot be told from swarm yet.',
+    'Docker is not answering, so compose cannot be told from swarm yet. Or Gluesync Control is updating, restoring or rolling back the stack, so the compose file is left to it (`diagnosis.code` CONTROL_OPERATION_RUNNING): try again when it has finished.',
   ),
   507: DISK_FULL_REPLY_SCHEMA,
   500: errorReply('A file could not be written, or the services failed.'),
@@ -128,6 +129,7 @@ const disasterRecoveryRoutes: FastifyPluginCallback = (
         }),
         403: REFUSED_STATES[403],
         500: errorReply('The compose file could not be read.'),
+        503: CONTROL_OPERATION_REPLY_SCHEMA,
       },
     },
     preHandler: [requireConfig()],

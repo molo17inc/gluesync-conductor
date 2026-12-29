@@ -16,6 +16,12 @@ export type FindDisasterRecoveryBlocker = (
   targets: DisasterRecoveryTargets,
 ) => string | null;
 
+/** Whether the compose file still carries any of the wiring that needs the DR env file. */
+export type HasDisasterRecoveryWiring = (
+  compose: Readonly<Partial<RawComposeFile>>,
+  targets: Readonly<Pick<DisasterRecoveryTargets, 'coreHub' | 'chronos'>>,
+) => boolean;
+
 export type EditDisasterRecoveryCompose = (
   compose: Readonly<Partial<RawComposeFile>>,
   targets: DisasterRecoveryTargets,

@@ -4,12 +4,16 @@ import {
   GateEntry,
   RunningAction,
 } from './actionGate.model';
+import {
+  isControlOperation,
+  waitWhileControlOperation,
+} from '../controlOperation/controlOperation';
 
 type EnterWhenFreeOptions = Readonly<{
   // Said once, the first time the gate is found busy
   onWait?: (running: RunningAction) => void;
-  // Pause between two looks at the gate
-  pause?: () => Promise<void>;
+  // Pause between two looks at the gate, given what holds it
+  pause?: (running: RunningAction) => Promise<void>;
 }>;
 
 const POLL_MS = 1000;
@@ -18,6 +22,12 @@ const pollPause = (): Promise<void> =>
   new Promise(resolve => {
     setTimeout(resolve, POLL_MS);
   });
+
+// A hold of Gluesync Control can last many minutes: it is waited out with reads
+// of its marker that do not block, and the gate, whose entry reads the marker
+// synchronously, is tried again only once the marker is gone
+const pauseFor = (running: RunningAction): Promise<void> =>
+  isControlOperation(running) ? waitWhileControlOperation() : pollPause();
 
 /**
  * Runs `perform` under the action gate, waiting for it when another action
@@ -33,7 +43,7 @@ const enterWhenFree = async <Body>(
   ) => GateEntry<Body>,
   key: ActionKey,
   perform: () => Promise<ActionOutcome<Body>>,
-  { onWait, pause = pollPause }: EnterWhenFreeOptions = {},
+  { onWait, pause = pauseFor }: EnterWhenFreeOptions = {},
 ): Promise<ActionOutcome<Body>> => {
   const attempt = async (waited: boolean): Promise<ActionOutcome<Body>> => {
     const entry = enter(key, perform);
@@ -46,7 +56,7 @@ const enterWhenFree = async <Body>(
       onWait?.(entry.running);
     }
 
-    await pause();
+    await pause(entry.running);
     return attempt(true);
   };
 

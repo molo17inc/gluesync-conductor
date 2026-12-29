@@ -83,6 +83,10 @@ import {
   ensureHostBasePath,
   resolveHostBasePathAtStartup,
 } from './helpers/resolveHostBasePath/resolveHostBasePath';
+import {
+  waitWhileControlOperation,
+  watchControlOperation,
+} from './helpers/controlOperation/controlOperation';
 
 type FastifyServices = {
   docker: Docker;
@@ -379,6 +383,9 @@ const resumePipelinesAtStartup = (orchestrator: DecidedOrchestrator): void => {
   watcher.start();
 };
 
+// Longer than the 15 s between two heartbeats of Gluesync Control's marker
+const STARTUP_BEAT_WATCH_MS = 20_000;
+
 // Docker did not answer in the time startup waits for it. What an interrupted
 // update left paused must not wait for the next start: not awaited, no deadline
 const resumePipelinesOnceDecided = (
@@ -405,6 +412,26 @@ const runPostListenStartup = async (
   if (engine) {
     logger.info({ engine }, '[container-engine] container engine detected');
   }
+
+  // A Conductor that starts while Gluesync Control updates, restores or rolls
+  // back the stack (Control's own `compose up` recreates it) touches nothing
+  // until Control ends: the steps below that do not go through the action gate
+  // (the compose guard, the Swarm self-image reconcile, the Conductor heal and
+  // its self-restart) would recreate services or rewrite the file under it
+  // From here on the marker is looked at in the background, so that its
+  // heartbeat has been seen move by the time anything asks
+  watchControlOperation();
+
+  await waitWhileControlOperation({
+    // A marker that the clocks call stale may still beat (a clock that
+    // drifted): Control rewrites it every 15 s
+    watchForBeatMs: STARTUP_BEAT_WATCH_MS,
+    onWait: running =>
+      logger.info(
+        { running },
+        '[startup] Gluesync Control is working on this install: the startup checks wait for it',
+      ),
+  });
 
   // Both modes: DKR_COMPOSE_FILE is the compose file or the stack file, and
   // either is read and rewritten below (and on every request), so a damaged one

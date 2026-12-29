@@ -23,9 +23,22 @@ const sameIds = (
   return sortedIds(a).every((id, index) => id === sortedB[index]);
 };
 
+// eslint-disable-next-line functional/no-mixed-types -- callbacks only
+type ActionGateOptions<Body> = Readonly<{
+  onThrow?: (error: unknown) => ActionOutcome<Body>;
+  // An operation outside this process that holds the stack (Gluesync Control's
+  // update): while it runs the gate refuses entry, as with an action of its own.
+  // Read only at entry, which must check and take the gate without yielding;
+  // current() does not read it, so that a status look does not block
+  externalHold?: () => RunningAction | undefined;
+}>;
+
 const createActionGate = <Body>(
-  options?: Readonly<{ onThrow: (error: unknown) => ActionOutcome<Body> }>,
+  options?: ActionGateOptions<Body>,
 ): ActionGate<Body> => {
+  const externalHold = (): RunningAction | undefined =>
+    options?.externalHold?.();
+
   const state = new Map<
     'current',
     RunningAction & Readonly<{ outcome: Promise<ActionOutcome<Body>> }>
@@ -49,6 +62,11 @@ const createActionGate = <Body>(
         return running.action === key.action && sameIds(running.ids, key.ids)
           ? { kind: 'joined', running: info, outcome: running.outcome }
           : { kind: 'busy', running: info };
+      }
+
+      const held = externalHold();
+      if (held) {
+        return { kind: 'busy', running: held };
       }
 
       const outcome = perform()

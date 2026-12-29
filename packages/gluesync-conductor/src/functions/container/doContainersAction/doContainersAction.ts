@@ -27,7 +27,6 @@ import {
   fullRestartRunningSince,
 } from '../../../helpers/restartAllServices/fullRestartInProgress';
 import reconcileRunningImages from '../../../helpers/composeFile/reconcileRunningImages/reconcileRunningImages';
-import { STARTUP_HEAL_ACTION } from '../../../helpers/startupHeals/runStartupHeals';
 import pinRunningImages from '../../../helpers/pinRunningImages/pinRunningImages';
 import { PinnedImage } from '../../../helpers/pinRunningImages/pinRunningImages.model';
 import migrationWithUpdate from './migrationWithUpdate/migrationWithUpdate';
@@ -55,6 +54,7 @@ import buildLocalErrorReply from '../../../diagnosis/buildLocalErrorReply';
 import buildOutboundErrorReply from '../../../diagnosis/buildOutboundErrorReply';
 import createActionGate from '../../../helpers/actionGate/actionGate';
 import enterWhenFree from '../../../helpers/actionGate/enterWhenFree';
+import describeBusy from '../../../helpers/actionGate/describeBusy';
 import { ActionOutcome } from '../../../helpers/actionGate/actionGate.model';
 import { RawComposeFile } from '../../../models/composeFile.model';
 import {
@@ -103,6 +103,10 @@ import {
   PruneOutcome,
 } from '../../../helpers/pruneStackImages/pruneStackImages.model';
 import ownComposeProject from '../../../helpers/ownComposeProject/ownComposeProject';
+import {
+  readControlOperation,
+  readControlOperationAsync,
+} from '../../../helpers/controlOperation/controlOperation';
 
 const isWindows = process.env.IS_WINDOWS?.toLowerCase() === 'true' || false;
 const helperImageWindows = process.env.HELPER_IMAGE_BASE || '';
@@ -143,16 +147,25 @@ const failed = (
 // One container action at a time (see actionGate). A retry of the same action
 // on the same ids joins the running one and gets its result, so a request that
 // lost its connection mid-update (the reverse proxy it travels through was just
-// recreated) ends with the real outcome instead of a refusal.
+// recreated) ends with the real outcome instead of a refusal. While Gluesync
+// Control updates, restores or rolls back the stack the gate is busy with it:
+// requests are refused, and the startup heals and the other work that waits
+// for the gate wait for Control too.
 const gate = createActionGate<DoContainersActionResponse>({
   onThrow: error =>
     buildLocalErrorReply(error, ACTION_FAILED) ??
     failed(500, ACTION_FAILED, errorMessage(error)),
+  externalHold: () => readControlOperation(),
 });
 
-/** True while an update, restart or other container action is running. */
-export const isContainerActionRunning = (): boolean =>
-  gate.current() !== undefined;
+/**
+ * True while an update, restart or other container action is running, Gluesync
+ * Control's included. Reads Control's marker without blocking: only the gate's
+ * entry needs the synchronous read.
+ */
+export const isContainerActionRunning = async (): Promise<boolean> =>
+  gate.current() !== undefined ||
+  (await readControlOperationAsync()) !== undefined;
 
 /**
  * Runs `perform` as a container action of its own: it holds the same lock as an
@@ -1334,10 +1347,7 @@ const handler: DoContainersActionHandler = async (req, reply) => {
     reply.send({
       success: false,
       error: 'Another container action is in progress',
-      details:
-        running.action === STARTUP_HEAL_ACTION
-          ? `Conductor is finishing its startup checks (started at ${running.since}); try again shortly`
-          : `"${running.action}" started at ${running.since}; try again when it has finished`,
+      details: describeBusy(running),
     });
     return;
   }

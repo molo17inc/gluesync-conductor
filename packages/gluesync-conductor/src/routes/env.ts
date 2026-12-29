@@ -5,6 +5,7 @@ import setLegacyUpdate from '../functions/env/legacyUpdate/setLegacyUpdate';
 import { requireConfig } from '../security';
 import {
   DIAGNOSIS_REPLY_PROPERTY,
+  CONTROL_OPERATION_REPLY_SCHEMA,
   DISK_FULL_REPLY_SCHEMA,
 } from '../diagnosis/diagnosisReplySchema';
 
@@ -80,6 +81,7 @@ const envRoutes: FastifyPluginCallback = (fastify, _opts, done) => {
             details: { type: 'string', nullable: true },
           },
         },
+        503: CONTROL_OPERATION_REPLY_SCHEMA,
         507: DISK_FULL_REPLY_SCHEMA,
         500: {
           type: 'object',
