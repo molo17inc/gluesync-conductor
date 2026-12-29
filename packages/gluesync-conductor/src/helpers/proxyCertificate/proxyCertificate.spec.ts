@@ -134,8 +134,8 @@ describe('paths of the proxy', () => {
     assert.deepEqual(
       bindMounts({
         volumes: [
-          './proxy:C:\\etc\\traefik:ro',
-          '\\\\.\\pipe\\docker_engine:\\\\.\\pipe\\docker_engine',
+          String.raw`./proxy:C:\etc\traefik:ro`,
+          String.raw`\\.\pipe\docker_engine:\\.\pipe\docker_engine`,
           { type: 'bind', source: './shared', target: '/opt/gluesync/shared' },
           'named-volume',
           'certs:/etc/traefik/certs',
@@ -174,11 +174,11 @@ describe('paths of the proxy', () => {
     ];
 
     assert.equal(
-      hostPathOf('C:\\opt\\gluesync\\shared\\gluesync-cert.pem', mounts),
+      hostPathOf(String.raw`C:\opt\gluesync\shared\gluesync-cert.pem`, mounts),
       './shared/gluesync-cert.pem',
     );
     assert.equal(
-      hostPathOf('c:\\etc\\traefik\\certs.yml', mounts),
+      hostPathOf(String.raw`c:\etc\traefik\certs.yml`, mounts),
       './proxy/certs.yml',
     );
     assert.equal(

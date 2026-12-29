@@ -5,6 +5,7 @@ import { isMap, parseDocument } from 'yaml';
 
 import type { RawComposeFile } from '../../models/composeFile.model';
 import { getLogger } from '../../utils/logger';
+import stripTrailingSlashes from '../../utils/stripTrailingSlashes';
 import { getBackupDir } from '../composeFile/composeBackup/composeBackup';
 import safeWriteFile from '../file/safeWriteFile/safeWriteFile';
 import {
@@ -104,7 +105,7 @@ export const hostPathOf = (
         samePath(mount.target, path) ||
         samePath(path.slice(0, mount.target.length + 1), `${mount.target}/`),
     )
-    .sort((left, right) => right.target.length - left.target.length);
+    .toSorted((left, right) => right.target.length - left.target.length);
 
   return holding.length === 0
     ? null
@@ -116,7 +117,9 @@ export const hostPathOf = (
  * kit folder the Conductor mounts; any other is used as it is.
  */
 export const conductorPathOf = (hostPath: string): string => {
-  const base = slashes(process.env.BASE_PATH?.trim() ?? '').replace(/\/+$/, '');
+  const base = stripTrailingSlashes(
+    slashes(process.env.BASE_PATH?.trim() ?? ''),
+  );
 
   if (hostPath.startsWith('.')) {
     return join(ROOT_FOLDER_PATH, hostPath.replace(/^\.\/?/, ''));

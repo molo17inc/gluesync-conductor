@@ -132,7 +132,7 @@ const ipv6Groups = (part: string): ReadonlyArray<number> => {
       return [(a << 8) | b, (c << 8) | d];
     }
 
-    return [parseInt(group, 16)];
+    return [Number.parseInt(group, 16)];
   });
 };
 
@@ -142,9 +142,9 @@ export const ipAddressBytes = (address: string): Buffer => {
     return Buffer.from(ipv4Bytes(address));
   }
 
-  const [head, tail] = address.split('::');
+  const [head, tail = ''] = address.split('::');
   const headGroups = ipv6Groups(head);
-  const tailGroups = tail === undefined ? [] : ipv6Groups(tail);
+  const tailGroups = ipv6Groups(tail);
   const groups = [
     ...headGroups,
     ...Array.from<number>({
