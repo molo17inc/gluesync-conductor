@@ -2,6 +2,9 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { getLogger } from '../../../utils/logger';
+import answerWithin, {
+  dockerAnswerLimit,
+} from '../../dockerode/dockerAnswer/dockerAnswer';
 import listStackServices from '../listStackServices/listStackServices';
 import serviceLogs from '../serviceLogs/serviceLogs';
 import { SwarmService } from '../swarm.model';
@@ -40,7 +43,11 @@ const exportSwarmServiceLogs: ExportSwarmServiceLogs = async (
 ) => {
   await mkdir(outputDirectory, { recursive: true });
 
-  const services = await listStackServices(docker, namespace);
+  const limit = dockerAnswerLimit();
+  const services = await answerWithin(
+    () => listStackServices(docker, namespace, limit),
+    limit,
+  );
   const tail =
     typeof tailLines === 'number' && Number.isFinite(tailLines) && tailLines > 0
       ? tailLines

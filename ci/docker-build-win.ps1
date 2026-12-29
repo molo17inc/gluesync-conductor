@@ -322,6 +322,9 @@ docker build --file ${DOCKER_FILE} `
 if ($LASTEXITCODE -ne 0) { throw "❌ Docker build failed" }
 Write-Host "✅ Docker build completed successfully for $($WindowsTag)"
 
+# --- Smoke test: the image must reach the Docker Engine before it ships ---
+& (Join-Path $PSScriptRoot "smoke-test-win.ps1") -Image "$VERSION_TAG_WINDOWS"
+
 $tarDirectory = Join-Path (Get-Location) "docker-images-windows"
 New-Item -ItemType Directory -Force -Path $tarDirectory | Out-Null
 $tarBaseName = "gluesync-conductor-${WindowsVersion}-${WindowsTag}"
@@ -358,6 +361,16 @@ Remove-Item -Path $gzFilePath -Force -ErrorAction SilentlyContinue
 docker push "$VERSION_TAG_WINDOWS"
 if ($LASTEXITCODE -ne 0) { throw "❌ Docker push failed" }
 Write-Host "✅ Pushed $VERSION_TAG_WINDOWS"
+
+# --- The digest of what was pushed, for the sign-images job ---
+# Develop and alpha images are not signed, but write it too, so that they test this step.
+$repoDigest = docker image inspect --format '{{index .RepoDigests 0}}' "$VERSION_TAG_WINDOWS"
+if ($LASTEXITCODE -ne 0 -or $repoDigest -notmatch "^$([regex]::Escape($IMAGE_NAME))@sha256:[0-9a-f]{64}$") {
+  throw "❌ No digest for ${VERSION_TAG_WINDOWS}: $repoDigest"
+}
+$digestDir = Join-Path $env:CI_PROJECT_DIR "digests"
+$null = New-Item -ItemType Directory -Path $digestDir -Force
+Set-Content -Path (Join-Path $digestDir "windows-$WindowsTag.txt") -Value $repoDigest -Encoding ascii
 
 # --- Tag and push latest-windows for release branches ---
 if ($CI_COMMIT_TAG -match '^release-') {

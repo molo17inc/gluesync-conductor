@@ -294,8 +294,12 @@ describe('GET /containers in compose mode', () => {
   it('reads the containers of the node, not the swarm', async () => {
     const asked: unknown[] = [];
     const docker = {
-      listContainers: async (options: unknown) => {
+      listContainers: async ({
+        abortSignal,
+        ...options
+      }: Readonly<{ abortSignal?: unknown }>) => {
         asked.push(options);
+        assert.ok(abortSignal instanceof AbortSignal);
 
         return [
           {

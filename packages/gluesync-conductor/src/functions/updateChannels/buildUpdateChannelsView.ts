@@ -8,7 +8,7 @@ import {
 
 // What an "update all" would do with these channels; the Conductor is listed
 // too (it updates itself first)
-const MANAGED_TYPES = ['core-hub', 'agent', 'module', 'third-party'];
+const MANAGED_TYPES = new Set(['core-hub', 'agent', 'module', 'third-party']);
 
 const reasonOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
@@ -35,7 +35,7 @@ const buildUpdateChannelsView = async ({
   };
 
   const ids = Object.keys(composeJson.services ?? {}).filter(id =>
-    MANAGED_TYPES.includes(serviceTypeOf(id) ?? ''),
+    MANAGED_TYPES.has(serviceTypeOf(id) ?? ''),
   );
 
   const components = await Promise.all(

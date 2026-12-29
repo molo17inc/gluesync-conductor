@@ -1,6 +1,7 @@
 import type { FastifyReply } from 'fastify';
 
 import type { RunningAction } from '../../../helpers/actionGate/actionGate.model';
+import describeBusy from '../../../helpers/actionGate/describeBusy';
 import { getLogger } from '../../../utils/logger';
 
 // Seconds a refused caller should wait before asking again: a recreate and the stability window of Core Hub
@@ -20,7 +21,7 @@ const refuseBusy = (
   reply.code(409).send({
     success: false,
     error: 'Another container action is in progress',
-    details: `"${running.action}" started at ${running.since}; try again when it has finished`,
+    details: describeBusy(running),
   });
 };
 

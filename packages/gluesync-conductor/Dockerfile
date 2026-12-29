@@ -1,4 +1,4 @@
-FROM node:24.22.1-alpine
+FROM node:24.24.0-alpine
 
 # ALPINE_MIRROR (optional, set by CI): an Alpine package mirror (for example a Nexus proxy of
 # https://dl-cdn.alpinelinux.org/alpine) to download from instead of the Alpine CDN. Only this

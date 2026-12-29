@@ -1,8 +1,14 @@
 import { copyFile, mkdir, readFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import { getDocker } from '../../utils/docker/getDocker';
 import { getLogger } from '../../utils/logger';
+import {
+  assertNoControlOperation,
+  LEFT_TO_CONTROL_OUTCOME,
+  leftToControl,
+  restoreUnlessControlHolds,
+} from '../controlOperation/controlOperation';
 import {
   composeFilePath,
   getBackupDir,
@@ -55,6 +61,7 @@ const backupCompose = async (): Promise<string> => {
 // Byte for byte from the backup (writeComposeFile may reformat), then the
 // last-good copy follows
 const restoreCompose = async (backupDir: string): Promise<void> => {
+  assertNoControlOperation(basename(composeFilePath()));
   await safeWriteFile(
     composeFilePath(),
     await readFile(join(backupDir, 'docker-compose.yml')),
@@ -129,10 +136,14 @@ const rollBack = async (
   backupDir: string,
   services: ReadonlyArray<string>,
   error: unknown,
-): Promise<void> => {
+): Promise<'restored' | 'left-to-control'> => {
   const logger = getLogger();
   logger.error({ error }, `${LOG} recreating ${services.join(', ')} failed`);
-  await restoreCompose(backupDir);
+  const held = await restoreUnlessControlHolds(() => restoreCompose(backupDir));
+  if (held) {
+    logger.error({ backupDir }, `${LOG} ${leftToControl(held)}`);
+    return 'left-to-control';
+  }
   logger.error({ backupDir }, `${LOG} compose file restored from ${backupDir}`);
   try {
     await recreateAll(services);
@@ -142,6 +153,7 @@ const rollBack = async (
       `${LOG} recreating ${services.join(', ')} with the restored compose file failed too; start them with docker compose up -d`,
     );
   }
+  return 'restored';
 };
 
 const run: HealMonitoringGate = async ({ reason: trigger }) => {
@@ -223,8 +235,9 @@ const run: HealMonitoringGate = async ({ reason: trigger }) => {
   try {
     await recreateAll(services);
   } catch (error) {
-    await rollBack(backupDir, services, error);
-    return skipped('recreate failed, compose file restored');
+    return (await rollBack(backupDir, services, error)) === 'left-to-control'
+      ? skipped(LEFT_TO_CONTROL_OUTCOME)
+      : skipped('recreate failed, compose file restored');
   }
 
   logger.info(

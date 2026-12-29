@@ -2,6 +2,7 @@ import type { RawComposeFile } from '../../models/composeFile.model';
 import {
   EditDisasterRecoveryCompose,
   FindDisasterRecoveryBlocker,
+  HasDisasterRecoveryWiring,
   RenderDisasterRecoveryEnvFile,
 } from './disasterRecoveryCompose.model';
 
@@ -151,6 +152,26 @@ const envFilePath = (entry: unknown): string =>
 const isDrEnvFileEntry = (entry: unknown): boolean =>
   envFilePath(entry).replaceAll('\\', '/').split('/').at(-1)?.trim() ===
   DR_ENV_FILE_NAME;
+
+/**
+ * Whether the compose file carries the wiring of the setup, in whole or in
+ * part: Core Hub reads the DR env file, or Chronos waits on the control URL.
+ * Either one needs the env file to be there.
+ */
+export const hasDisasterRecoveryWiring: HasDisasterRecoveryWiring = (
+  compose,
+  { coreHub, chronos },
+) => {
+  const services = (compose.services ?? {}) as Loose;
+
+  return (
+    asList(asService(services[coreHub]).env_file).some(isDrEnvFileEntry) ||
+    environmentValue(
+      asService(services[chronos]).environment,
+      CONTROL_URL_KEY,
+    ) !== undefined
+  );
+};
 
 // ---------------------------------------------------------------------- ports
 

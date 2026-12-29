@@ -2,6 +2,7 @@ import {
   releaseChannelTypes,
   ReleaseChannelTypes,
 } from '../../../models/conductor.model';
+import scalarText from '../../scalarText/scalarText';
 import {
   ReadChannelOverrides,
   ValidateChannelOverrides,
@@ -80,11 +81,13 @@ export const validateChannelOverrides: ValidateChannelOverrides = (
     if (value === null || value === 'default') {
       return [];
     }
-    return isChannel(typeof value === 'string' ? value.toLowerCase() : value)
-      ? []
-      : [
-          `${id}: ${String(value)} is not one of ${releaseChannelTypes.join(', ')}`,
-        ];
+    const channel = typeof value === 'string' ? value.toLowerCase() : value;
+    if (isChannel(channel)) {
+      return [];
+    }
+    return [
+      `${id}: ${scalarText(value)} is not one of ${releaseChannelTypes.join(', ')}`,
+    ];
   });
 
   if (errors.length > 0) {

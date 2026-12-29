@@ -3,6 +3,7 @@ import prepareComposeUpdate from '../prepareComposeUpdate/prepareComposeUpdate';
 import rollbackServiceImages from '../../../../helpers/rollbackServiceImages/rollbackServiceImages';
 import { RollbackOutcome } from '../../../../helpers/rollbackServiceImages/rollbackServiceImages.model';
 import describeFailure from '../../../../helpers/describeFailure/describeFailure';
+import { CoreHubKeptError } from '../../../../helpers/coreHubAnswer/coreHubAnswer.errors';
 import isTransientDockerConnError from '../../../../helpers/dockerode/isTransientDockerConnError/isTransientDockerConnError';
 import { fingerprintServices } from '../../../../helpers/serviceContainers/serviceContainers';
 import fingerprintSwarmServices from '../../../../helpers/swarm/fingerprintSwarmServices/fingerprintSwarmServices';
@@ -49,6 +50,9 @@ const snapshotBefore = async (
 const isDockerOutage = (reason: unknown): boolean =>
   isTransientDockerConnError(reason) ||
   isTransientDockerConnError({ message: describeFailure(reason) });
+
+const isKept = (result: Readonly<PromiseSettledResult<unknown>>): boolean =>
+  result.status === 'rejected' && result.reason instanceof CoreHubKeptError;
 
 const outcomeNote = (outcome: RollbackOutcome, outage: boolean): string => {
   if (!outcome.ok) {
@@ -175,8 +179,14 @@ const runUpdate = async ({
   // service of the update set is checked to be running. On Swarm the update
   // action has already used Swarm's own rollback: what is left is the outage
   // case, and the final check of every service.
+  // A Core Hub that failed with its database open stays on the new version, in
+  // the compose file too: the previous version cannot open a migrated one. It
+  // was up, so Docker's restart policy starts it again, also after an outage of
+  // Docker: no final check for it.
+  const kept = new Set(orderedIds.filter((_, index) => isKept(results[index])));
   const rollbacks = orderedIds
     .filter((_, index) => results[index].status === 'rejected')
+    .filter(id => !kept.has(id))
     .map(id => ({ id, image: composeJson.services?.[id]?.image ?? '' }))
     .filter(r => r.image !== '');
   const outcomes = await rollbackServiceImages(
@@ -186,7 +196,7 @@ const runUpdate = async ({
           recreate: true,
           docker,
           before,
-          services: orderedIds,
+          services: orderedIds.filter(id => !kept.has(id)),
           ...(swarm && namespace && { swarm: { namespace } }),
         }
       : { recreate: false },
@@ -200,6 +210,14 @@ const runUpdate = async ({
       return outcome?.ok === false
         ? rejected(`${String(result.value)} But now: ${outcome.error}`)
         : result;
+    }
+    if (outcome?.kept) {
+      const failure = new CoreHubKeptError(describeFailure(result.reason));
+      return rejected(
+        outcome.ok
+          ? failure.message
+          : `${failure.message}. But now: ${outcome.error}`,
+      );
     }
     const note = outcome
       ? outcomeNote(outcome, isDockerOutage(result.reason))

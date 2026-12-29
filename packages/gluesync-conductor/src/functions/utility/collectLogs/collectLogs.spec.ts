@@ -27,6 +27,8 @@ type Reply = Readonly<{
   stderr?: string;
   error?: Error;
   streamError?: unknown;
+  // Never ends by itself
+  hangs?: boolean;
 }>;
 
 type Script = (command: string, args: ReadonlyArray<string>) => Reply;
@@ -40,6 +42,7 @@ type AxiosCall = Readonly<{ url: string; method?: string }>;
 type Doubles = {
   script: Script;
   calls: Call[];
+  killed: Array<Call & Readonly<{ signal: string }>>;
   axios: (call: AxiosCall) => Promise<unknown>;
   axiosCalls: AxiosCall[];
   legacy: () => Promise<LegacyResult>;
@@ -50,6 +53,7 @@ type Doubles = {
 const doubles: Doubles = {
   script: () => ({ code: 0 }),
   calls: [],
+  killed: [],
   axios: async () => undefined,
   axiosCalls: [],
   legacy: async () => ({ success: true, output: 'legacy ok' }),
@@ -64,7 +68,16 @@ const fakeSpawn = (command: string, args: ReadonlyArray<string>) => {
     stdout: new PassThrough(),
     stderr: new PassThrough(),
     stdin: new PassThrough(),
+    kill: (signal: string) => {
+      doubles.killed.push({ command, args: [...args], signal });
+      setImmediate(() => child.emit('close', null));
+      return true;
+    },
   });
+
+  if (reply.hangs) {
+    return child;
+  }
 
   setImmediate(() => {
     if (reply.streamError !== undefined) {
@@ -215,6 +228,7 @@ beforeEach(() => {
   });
   doubles.script = () => ({ code: 0 });
   doubles.calls.length = 0;
+  doubles.killed.length = 0;
   doubles.axios = async () => undefined;
   doubles.axiosCalls.length = 0;
   doubles.legacy = async () => ({ success: true, output: 'legacy ok' });
@@ -285,6 +299,76 @@ describe('runCommandCapture', () => {
 
     assert.equal(result.exitCode, 1);
     assert.match(result.stderr, /plain failure/);
+  });
+});
+
+describe('docker commands while Docker hangs', () => {
+  const turn = () =>
+    new Promise(resolve => {
+      setImmediate(resolve);
+    });
+
+  it('stops a command that takes longer than its limit', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    doubles.script = () => ({ hangs: true });
+
+    const result = internals.runCommandCapture('docker', ['info'], {
+      timeoutMs: 30_000,
+    });
+    t.mock.timers.tick(30_000);
+
+    assert.deepEqual(await result, {
+      exitCode: 1,
+      stdout: '',
+      stderr: 'no answer within 30 s: stopped',
+    });
+    assert.deepEqual(doubles.killed, [
+      { command: 'docker', args: ['info'], signal: 'SIGKILL' },
+    ]);
+    // Its broken streams must not surface as an unhandled rejection
+    await turn();
+  });
+
+  it('writes the docker report with what did not answer noted', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    doubles.script = (_command, args) =>
+      args.includes('--version') || args.includes('version')
+        ? { stdout: 'v1' }
+        : { hangs: true };
+    const file = path.join(makeTmp(), 'docker.txt');
+
+    const written = internals.writeDockerReport(file);
+    // The commands that answer do so first
+    await turn();
+    await turn();
+    t.mock.timers.tick(30_000);
+    await written;
+
+    const report = readFileSync(file, 'utf8');
+    assert.match(report, /### docker --version\nv1/);
+    assert.match(report, /### docker info\nno answer within 30 s: stopped/);
+    assert.match(report, /### docker ps -a\nno answer within 30 s: stopped/);
+  });
+});
+
+describe('container logs while Docker hangs', () => {
+  it('stops a docker logs that says nothing, and keeps the file', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    doubles.script = () => ({ hangs: true });
+
+    const exported = internals.streamDockerLogsToFile(
+      { ID: 'abc', Names: 'grafana' },
+      makeTmp(),
+      24,
+    );
+    t.mock.timers.tick(120_000);
+
+    const file = await exported;
+    assert.match(
+      readFileSync(String(file), 'utf8'),
+      /no output for 120 s: stopped[\s\S]*exit code: 1/,
+    );
+    assert.equal(doubles.killed.length, 1);
   });
 });
 

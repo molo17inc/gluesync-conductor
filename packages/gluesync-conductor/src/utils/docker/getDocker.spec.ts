@@ -27,14 +27,22 @@ afterEach(() => {
   });
 });
 
+// docker-modem's request step, as the fake client starts with it
+const sendRequest = () => undefined;
+
 // getDocker, loaded on `platform` with `existing` sockets on disk
 const load = (platform: string, existing: ReadonlyArray<string> = []) => {
   const built: unknown[] = [];
+  const clients: Array<{ modem: { buildRequest: unknown } }> = [];
   // eslint-disable-next-line functional/no-classes -- dockerode is built with `new`
   class FakeDocker {
+    readonly modem = { buildRequest: sendRequest };
+
     constructor(options?: unknown) {
       // eslint-disable-next-line functional/immutable-data -- spy
       built.push(options);
+      // eslint-disable-next-line functional/immutable-data -- spy
+      clients.push(this);
     }
   }
   const subject = loadWithStubs<Subject>(here('./getDocker'), {
@@ -45,8 +53,15 @@ const load = (platform: string, existing: ReadonlyArray<string> = []) => {
       getLogger: () => ({ info: () => 0, warn: () => 0 }),
     },
   });
-  return { subject, built };
+  return { subject, built, clients };
 };
+
+// Whether the Docker client sends a request again when the pipe is busy
+const retriesBusyPipe = (
+  platform: string,
+  existing: ReadonlyArray<string> = [],
+): boolean =>
+  load(platform, existing).clients[0].modem.buildRequest !== sendRequest;
 
 // The options the Docker client was built with
 const clientOptions = (
@@ -118,6 +133,7 @@ describe('getDocker on a Windows named pipe', () => {
 
     assert.ok(options.agent);
     assert.equal(options.socketPath, undefined);
+    assert.equal(retriesBusyPipe('win32'), true);
   });
 
   it('retries a busy pipe on the Windows default pipe', () => {
@@ -125,6 +141,7 @@ describe('getDocker on a Windows named pipe', () => {
 
     assert.equal(options.socketPath, '\\\\.\\pipe\\docker_engine');
     assert.ok(options.agent);
+    assert.equal(retriesBusyPipe('win32'), true);
   });
 
   it('gives a unix socket no agent', () => {
@@ -136,6 +153,7 @@ describe('getDocker on a Windows named pipe', () => {
       (clientOptions('linux', ['/var/run/docker.sock']) as Built).agent,
       undefined,
     );
+    assert.equal(retriesBusyPipe('linux', ['/var/run/docker.sock']), false);
   });
 });
 

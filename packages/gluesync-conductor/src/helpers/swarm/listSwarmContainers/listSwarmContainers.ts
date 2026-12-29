@@ -15,9 +15,10 @@ const TYPE_LABEL = `${LabelPrefix.CONDUCTOR}.type`;
 
 const nodeNames = async (
   docker: Readonly<Docker>,
+  abortSignal?: Readonly<AbortSignal>,
 ): Promise<ReadonlyMap<string, string>> => {
   try {
-    const nodes = await docker.listNodes();
+    const nodes = await docker.listNodes({ abortSignal });
 
     return new Map(
       nodes.map(node => [node.ID, node.Description?.Hostname ?? '']),
@@ -42,10 +43,11 @@ const listSwarmContainers: ListSwarmContainers = async (
   docker,
   namespace,
   composeJson,
+  abortSignal,
 ) => {
   const [swarmServices, nodes] = await Promise.all([
-    listStackServices(docker, namespace),
-    nodeNames(docker),
+    listStackServices(docker, namespace, abortSignal),
+    nodeNames(docker, abortSignal),
   ]);
 
   const byId = new Map(swarmServices.map(service => [service.id, service]));
@@ -68,6 +70,7 @@ const listSwarmContainers: ListSwarmContainers = async (
         ? await getServiceTasks(docker, swarmService.name, {
             includeStopped: true,
             resolveNodes: false,
+            abortSignal,
           })
         : [];
       const running = tasks.filter(({ state }) => state === 'running');

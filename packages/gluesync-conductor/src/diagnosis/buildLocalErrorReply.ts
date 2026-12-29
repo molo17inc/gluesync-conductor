@@ -1,4 +1,5 @@
 import { ComposeFileCorruptError } from '../helpers/composeFile/ensureValidCompose/composeFile.errors';
+import { ControlOperationRunningError } from '../helpers/controlOperation/controlOperation.errors';
 import describeFailure from '../helpers/describeFailure/describeFailure';
 import {
   DiskFullError,
@@ -37,6 +38,12 @@ const diskFullParams = (error: unknown): DiagnosisParams => {
 };
 
 const classify = (error: unknown): LocalCause | undefined => {
+  if (error instanceof ControlOperationRunningError) {
+    return {
+      code: 'CONTROL_OPERATION_RUNNING',
+      params: { operation: error.operation, since: error.since },
+    };
+  }
   if (error instanceof ComposeFileCorruptError) {
     return {
       code: 'COMPOSE_FILE_CORRUPT',

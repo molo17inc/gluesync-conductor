@@ -103,6 +103,21 @@ describe('channel overrides in the compose file', () => {
     assert.match(errors[2], /nightly is not one of alpha, beta, ga/);
   });
 
+  it('names a map given as a channel as JSON, not [object Object]', () => {
+    const result = validateChannelOverrides(
+      { 'gluesync-chronos': { channel: 'beta' } },
+      compose,
+      typeOf,
+    );
+
+    assert.equal(result.ok, false);
+    const errors = result.ok ? [] : result.errors;
+    assert.match(
+      errors[0],
+      /\{"channel":"beta"\} is not one of alpha, beta, ga/,
+    );
+  });
+
   it('refuses a body that is not an object', () => {
     assert.equal(validateChannelOverrides(['beta'], compose, typeOf).ok, false);
     assert.equal(validateChannelOverrides(null, compose, typeOf).ok, false);

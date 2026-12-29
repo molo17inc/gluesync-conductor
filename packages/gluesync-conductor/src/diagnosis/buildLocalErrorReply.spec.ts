@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { ControlOperationRunningError } from '../helpers/controlOperation/controlOperation.errors';
 import { ComposeFileCorruptError } from '../helpers/composeFile/ensureValidCompose/composeFile.errors';
 import { DiskFullError } from '../helpers/file/safeWriteFile/safeWriteFile.errors';
 import buildLocalErrorReply from './buildLocalErrorReply';
@@ -86,6 +87,30 @@ describe('buildLocalErrorReply', () => {
       reply?.body.diagnosis.fallback.summary ?? '',
       /no last-good backup could restore it/,
     );
+  });
+
+  it('answers a write refused while Gluesync Control works with 503, to wait and retry', () => {
+    const reply = buildLocalErrorReply(
+      new ControlOperationRunningError(
+        'docker-compose.yml',
+        'rollback',
+        '2026-12-21T10:00:00.000Z',
+      ),
+    );
+
+    assert.equal(reply?.statusCode, 503);
+    assert.equal(reply?.body.diagnosis.code, 'CONTROL_OPERATION_RUNNING');
+    assert.equal(reply?.body.diagnosis.owner, 'local');
+    assert.deepEqual(reply?.body.diagnosis.resolutionCodes, ['WAIT_AND_RETRY']);
+    assert.deepEqual(reply?.body.diagnosis.params, {
+      operation: 'rollback',
+      since: '2026-12-21T10:00:00.000Z',
+    });
+    assert.match(
+      reply?.body.diagnosis.fallback.summary ?? '',
+      /Gluesync Control is running a rollback/,
+    );
+    assert.match(reply?.body.details ?? '', /Gluesync Control/);
   });
 
   it('keeps the error title a route already used', () => {

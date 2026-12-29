@@ -125,4 +125,60 @@ describe('actionGate', () => {
       'started',
     );
   });
+
+  it('is busy while an operation outside the Conductor holds the stack, and runs once it ends', async () => {
+    const control = {
+      action: 'gluesync-control-update',
+      ids: [],
+      since: '2026-12-21T10:00:00.000Z',
+    };
+    const held = new Map([['now', true]]);
+    const gate = createActionGate<string>({
+      externalHold: () => (held.get('now') ? control : undefined),
+    });
+    const performed = new Map([['count', 0]]);
+    const perform = async () => {
+      performed.set('count', (performed.get('count') ?? 0) + 1);
+      return { statusCode: 200, body: 'done' };
+    };
+
+    // current() is the gate's own action: the hold is read only at entry,
+    // where it must be checked and taken without yielding
+    assert.equal(gate.current(), undefined);
+    assert.deepEqual(gate.enter(update(['grafana']), perform), {
+      kind: 'busy',
+      running: control,
+    });
+    assert.equal(performed.get('count'), 0);
+
+    held.set('now', false);
+    assert.equal(gate.current(), undefined);
+    const entry = gate.enter(update(['grafana']), perform);
+    assert.equal(entry.kind, 'started');
+    assert.deepEqual(entry.kind === 'started' && (await entry.outcome), {
+      statusCode: 200,
+      body: 'done',
+    });
+    assert.equal(performed.get('count'), 1);
+  });
+
+  it('lets a retry join its own running action even when an outside hold appears meanwhile', async () => {
+    const held = new Map([['now', false]]);
+    const gate = createActionGate<string>({
+      externalHold: () =>
+        held.get('now')
+          ? { action: 'gluesync-control-update', ids: [], since: '' }
+          : undefined,
+    });
+    const first = deferred();
+    gate.enter(update(['grafana']), () => first.promise);
+    held.set('now', true);
+
+    assert.equal(
+      gate.enter(update(['grafana']), () => first.promise).kind,
+      'joined',
+    );
+    assert.equal(gate.current()?.action, 'update');
+    first.settle.resolve({ statusCode: 200, body: '' });
+  });
 });

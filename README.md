@@ -315,13 +315,37 @@ archive was kept (local-only mode, or an upload the portal could not verify).
 | 502 | `portal_unreachable` | The portal or its storage could not be reached; check the proxy and the firewall (the portal API and `*.s3.eu-central-1.amazonaws.com`) |
 | 500 | none | Collection or archive failure |
 
+## Updates: when an updated service counts as good
+
+After an update recreated a service, the Conductor watches it before it reports success, on Compose, Podman, Windows and Swarm (what Swarm does is in [`docs/swarm-mode.md`](packages/gluesync-conductor/docs/swarm-mode.md)). A service that restarts, exits or becomes unhealthy fails its update and goes back to the previous image.
+
+Every service has to stay up for `UPDATE_VERIFY_SECONDS`, and be healthy when it has a healthcheck. **Core Hub also has to answer**, because it has no healthcheck and staying up says little about it: it migrates its database before it opens its port, and a migration that fails can take it down a minute after its start. The Conductor waits until it answers, and then for it to stay up for `UPDATE_VERIFY_SECONDS` from there. It asks the new container, at its own address, for `GET /health` on Core Hub's port (`GLUESYNC_PORT`, default 1717). Any answer below 500 counts, a redirect or a 401 too, since older versions have no `/health`. For the standby site of a disaster-recovery pair, which does not open that port, the control port answering `STANDBY` counts.
+
+| What Core Hub does | Outcome |
+|---|---|
+| Answers, and stays up for `UPDATE_VERIFY_SECONDS` after that, or until `UPDATE_VERIFY_MAX_WAIT_SECONDS` are over | `OK` |
+| Restarts or exits before it ever answered | `ERROR`, rolled back to the previous image, for a migration that failed: the previous version can still open the database. A rollback that has to wait, for the other services of the update or for Docker, asks once more right before it: a Core Hub that came up meanwhile is not rolled back |
+| Restarts or exits before it answered, and its log says `The Gluesync web server could not start on port …` | `ERROR`, **not** rolled back: it had already opened its database, as in the next row |
+| Answers, then restarts or exits before the check is over | `ERROR`, **not** rolled back: it has opened its database, and the previous version cannot open a migrated one. The compose or stack file keeps the new image, also when the two versions happen to have the same database: the Conductor cannot tell. Look at its log, then update to a version that works |
+| Still runs after `UPDATE_VERIFY_MAX_WAIT_SECONDS` without an answer, or had been up for `UPDATE_VERIFY_SECONDS` when Docker stopped answering for longer than `CONDUCTOR_DOCKER_WAIT_MS` | `OK`, and the message says that it has not answered yet: a long migration is not a failure |
+| Still has a healthcheck (one you added) on `starting` after `UPDATE_VERIFY_MAX_WAIT_SECONDS`, on Compose, Podman or Windows | `OK`, with the message of the row above only when it has not answered |
+| The same on Swarm, which does not route to a task before it is healthy | `ERROR`, rolled back |
+
+A Core Hub that crashes for the first time after the check is over is not noticed by the update. One that is killed after its migration but before it answers looks like one whose migration failed, and is rolled back.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `UPDATE_VERIFY_SECONDS` | `20` | How long an updated service has to stay up. On Compose, `0` turns the whole check off, Core Hub's answer included |
+| `UPDATE_VERIFY_MAX_WAIT_SECONDS` | `180` | Longest check of one service: the wait for a healthcheck to report healthy, and for Core Hub to answer. The update request stays open meanwhile |
+| `UPDATE_VERIFY_CORE_HUB_ANSWER` | `true` | `false` does not ask Core Hub for an answer: it counts as good once it stayed up for `UPDATE_VERIFY_SECONDS`, like the other services |
+
 ## Updates: running pipelines go into maintenance mode
 
 When an update (`POST /containers {"action": "update"}`) changes Core Hub's image, on Compose or on Swarm, the Conductor first puts every **running** pipeline into Core Hub's maintenance mode, which drains and stops sync gracefully, and takes the same pipelines out of it afterwards:
 
 1. Once the services to update are known and before the compose/stack file is written, the Conductor lists the pipelines and pauses those that are configured, not already in maintenance mode, and have an entity syncing or migrating. Stopped pipelines, drafts and pipelines a user put in maintenance mode are left alone, and stay as they are after the update.
 2. It waits until every paused pipeline reports maintenance mode. If that takes longer than `UPDATE_MAINTENANCE_DRAIN_TIMEOUT_SECONDS`, the update is refused with **409**, no image changes, and the pipelines paused so far are resumed (a pipeline still draining is resumed as soon as it gets there). If Core Hub refuses a command or cannot list the pipelines, the update is refused with **502**, with the same clean-up. A **401** is not a refusal yet: Core Hub ends the session of the Conductor's module token once it goes unused for its session duration (72 hours by default), even with the module connection up, so the Conductor gets a new token with a new handshake and sends the request once more; only a second 401 refuses the update. If no new token comes within 30 seconds, Core Hub counts as not answering (see below). If Core Hub does not answer at all (stopped, restarting, or the Conductor's module connection still reconnecting), the Conductor keeps trying until the same timeout, then refuses the update with **503** `Update refused: Core Hub did not answer`: nothing is paused and no image changes, so Core Hub's image never changes while a pipeline may still be syncing. The timeout bounds the whole pause, from the first request to Core Hub to the last pipeline in maintenance mode.
-3. The pipelines are resumed as soon as Core Hub passes the stability check of the update (`UPDATE_VERIFY_SECONDS`), without waiting for the modules (Chronos, Grafana, Prometheus, the proxy), which carry no sync. If Core Hub fails and is rolled back, they are resumed on the previous version after the rollback.
+3. The pipelines are resumed as soon as Core Hub passes the check of its update (it stayed up and it answers, see above), without waiting for the modules (Chronos, Grafana, Prometheus, the proxy), which carry no sync. If Core Hub fails and is rolled back, they are resumed on the previous version after the rollback; if it fails with its database already open, it is not rolled back and they are resumed once it is back.
    On Windows the Conductor cannot reach a recreated Core Hub until it restarts (Windows NAT keeps the old DNS answer), so it restarts itself once the whole update (stability check, rollback, reply) is done, and the restarted Conductor resumes the pipelines from the file below. The reply says `Resumed once the Conductor has restarted: …`.
 
 The list of paused pipelines is written to `.conductor/update-paused-pipelines.json` next to the compose/stack file before the first pipeline is paused, and removed once all are resumed. Pipelines still in the file are resumed as soon as Core Hub is back, however long that takes: the Conductor tries at its start, every time its module connection makes a new handshake with Core Hub (Core Hub restarted, updated, or reachable again), and when an update ends. Waiting for Core Hub has no deadline: a Core Hub that takes longer than `UPDATE_MAINTENANCE_RESUME_TIMEOUT_SECONDS` to answer after an update (GS-1567) gets its pipelines back at its next handshake instead of keeping them in maintenance mode until someone takes them out by hand. Each attempt waits for the lock of container actions, so it runs after an update or restart in progress, and holds it for at most 30 seconds. While Core Hub is connected but does not take a pipeline out, the Conductor tries again after 10 seconds, doubling, up to 6 attempts (about 5 minutes); then it waits for the next handshake, update or start. A pipeline that is gone is dropped from the file. `UPDATE_MAINTENANCE_RESUME_ON_RECONNECT=false` stops the attempts on handshakes: the pipelines are then tried only at the Conductor's start and when an update ends.
@@ -486,6 +510,101 @@ deleted, Gluesync's or not.
 |---|---|---|
 | `UPDATE_IMAGE_PRUNE` | `stack` | `stack`: the clean-up above. `all`: every unused image on the host, as before this change. `off`: no clean-up. Any other value is read as `stack`, with a warning in the log |
 
+## Updates, restores and rollbacks made by Gluesync Control
+
+Gluesync Control (the `gluesync` command on Linux, `gluesync.exe` / `gluesync.com`
+on Windows) updates, restores and rolls back the stack on its own: it stops
+Core Hub, rewrites the compose file and runs `compose up`. While it does, it
+keeps `.gluesync-control-operation.json` in the install folder (the folder
+Conductor mounts as `root-folder`), refreshes its `heartbeatAt` every 15 s and
+removes it at the end. While that file is there:
+
+- every container action is refused with 409 and `Retry-After`, the details
+  naming the operation and how to release it (`Gluesync Control is running an
+  update on this server (started at …); try again when it has finished (if
+  Gluesync Control no longer runs, remove .gluesync-control-operation.json
+  from the install folder)`);
+- the work that waits for the container-action lock (the startup heals, the
+  proxy error pages heal after a proxy start, the Chronos scrape heal, the
+  resume of paused pipelines) waits for Control too;
+- a Conductor that starts meanwhile, as Control's own `compose up` makes it
+  do, waits before its startup checks (the compose guard, the Swarm
+  self-image reconcile, the Conductor heal and its self-restart);
+- the compose file and `.env` are not written, whatever asks for it (a
+  container action already running, the legacy-update switch, the release
+  channels, a service change, the disaster-recovery setup): the request
+  fails with 503 and the `CONTROL_OPERATION_RUNNING` diagnosis, to retry
+  once Control has finished;
+- a heal or a disaster-recovery change whose recreate fails while Control
+  holds the install does not put the compose file back and recreates nothing
+  again: the compose file is Control's then. The other file of the change
+  (`traefik.yml`, which the proxy heals edit and Control's rollback puts back
+  too, or `gluesync-dr.env`) is matched to the compose file found on disk: it
+  stays as the change wrote it while that compose file carries the change
+  (its labels and ports, or the disaster-recovery wiring), and goes back to
+  what it was when it does not. A `traefik.yml` that is no longer the one the
+  heal wrote is Control's, and is left alone; a compose file that cannot be
+  read leaves the other file as it is;
+- `traefik.yml` is not written by a heal that finds the marker right before
+  the write;
+- a compose file that looks broken is not restored from its last-good copy:
+  Control may be in the middle of writing it.
+
+The marker only stops what starts, or writes, after Control wrote it: a
+container action that was already running goes on, its writes of the compose
+file fail as above, and what it does after a failed write (an update rolls
+its services back with `compose up`) can still recreate services. Control's
+own documentation says the same from its side: do not start an update from
+the UI and from Control at once.
+
+On Docker Swarm the file Control and the Conductor write is the kit's stack
+file (`DKR_COMPOSE_FILE`), in the same folder as the marker: everything above
+applies to it.
+
+A marker whose heartbeat has stopped for `CONTROL_OPERATION_STALE_SECONDS`
+belongs to a Control that was killed or a host that rebooted: it is logged as
+stale and ignored. Control writes `heartbeatAt` with the host's clock, which
+the clock of a WSL2 or Docker Desktop VM can drift away from after a sleep, so
+the Conductor judges by its own clock once it has seen the heartbeat move: the
+marker is held while the heartbeat moved forward within the stale age, however
+far apart the two clocks are. Until it has seen a beat, only the clocks can
+tell: a heartbeat older than the stale age, or that far in the future (a clock
+that was wrong while Control ran), is stale. So that a beat has been seen by
+the time something asks, the Conductor looks at the marker every 5 s in the
+background, and at startup it watches a marker that the clocks call stale for
+20 s (longer than the 15 s between two heartbeats) before its startup checks
+go on.
+
+A marker held for longer than `CONTROL_OPERATION_MAX_HOLD_SECONDS` since its
+`startedAt` is ignored too, with a warning in the log: a Control that hangs
+while its heartbeat still runs would otherwise hold the install for good. The
+default is a day, since the data copy of a rollback or restore of a very large
+Core Hub can take hours. A marker caught half written has no `startedAt`, so
+the limit does not apply to that read; it still goes stale once Control stops
+writing. To release a hold earlier, check that no `gluesync` command or
+Control window is still working on this server, then remove
+`.gluesync-control-operation.json` from the install folder.
+
+A marker that is there but cannot be read is judged by its modification time,
+which Control's heartbeat keeps recent. When the install folder itself cannot
+be looked at (an error other than "not found" on the marker's path, such as a
+permission denied), whether there is a marker cannot be told: it is taken as
+absent, so the Conductor does not wait, and the log warns once until the
+folder can be read again. Conductor never writes or removes the file.
+
+The loops that wait for Control, the background look and the check whether a
+container action is running (which the proxy error pages heal asks after a
+proxy start) read the marker without blocking. The entry to the
+container-action lock and the guard before a write of the compose file or
+`.env` read it synchronously, so that no action can start between the check
+and the write.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `CONTROL_OPERATION_WAIT` | `true` | `false`: the marker is ignored, as before this change |
+| `CONTROL_OPERATION_STALE_SECONDS` | `120` | how long the heartbeat may stand still before the marker is ignored; any value that is not a positive number is read as `120` |
+| `CONTROL_OPERATION_MAX_HOLD_SECONDS` | `86400` | how long after its `startedAt` a marker is still waited for, whatever its heartbeat (a day: the data copy of a very large Core Hub can take hours); any value that is not a positive number is read as `86400` |
+
 ## Docker Labels
 
 Gluesync Conductor uses Docker labels to identify and track containers. The following labels are used:
@@ -603,6 +722,20 @@ through its Docker-compatible socket: see [Conductor on Podman](./packages/glues
 for the socket matrix, the kit `.env` keys, SELinux options and what is not
 supported (Swarm). Docker Swarm stacks are described in
 [Conductor on Docker Swarm](./packages/gluesync-conductor/docs/swarm-mode.md).
+
+## Verifying an image
+
+The GA and beta images, Linux and Windows, are signed from the first version whose tag (`release-vX.Y.Z` or
+`beta-vX.Y.Z.N`) has the public key [`cosign.pub`](cosign.pub) in this repository; the versions tagged without it are
+not, nor is one whose signing failed, which the version catalog never offers. Check an image with
+[cosign](https://docs.sigstore.dev/cosign/) 3 and that key:
+
+```bash
+cosign verify --key cosign.pub molo17/gluesync-conductor:<version>
+```
+
+With cosign 2.6, add `--new-bundle-format`. The command fails when the image has no signature or was not signed by
+MOLO17's key. Alpha and develop images are not signed.
 
 ## Development
 

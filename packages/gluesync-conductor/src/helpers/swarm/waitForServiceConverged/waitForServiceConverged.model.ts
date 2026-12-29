@@ -1,5 +1,7 @@
 import type Docker from 'dockerode';
 
+import type { CoreHubAnswer } from '../../coreHubAnswer/coreHubAnswer.model';
+
 // Data plus the clock and the sleep the specs replace
 // eslint-disable-next-line functional/no-mixed-types
 export type WaitForServiceConvergedOptions = Readonly<{
@@ -14,11 +16,19 @@ export type WaitForServiceConvergedOptions = Readonly<{
   now?: () => number;
   // Waits for a Docker API that dropped (default: waitForDockerOutage)
   waitForDocker?: (docker: Readonly<Docker>) => Promise<void>;
+  // Core Hub only: asked while the service is converged, until it says
+  // `serving`. The service is good once it answered, on top of having stayed
+  // converged.
+  probe?: () => Promise<CoreHubAnswer>;
 }>;
 
 export type ConvergeResult =
-  | Readonly<{ ok: true }>
-  | Readonly<{ ok: false; reason: string }>;
+  // answer: what the probe last heard; `silent` is a Core Hub that runs without
+  // having answered when the time was up
+  | Readonly<{ ok: true; answer?: CoreHubAnswer }>
+  // served: Core Hub had opened its database on the new version before it failed,
+  // and Swarm did not roll it back: it must not be rolled back
+  | Readonly<{ ok: false; reason: string; served?: true }>;
 
 export type WaitForServiceConverged = (
   docker: Readonly<Docker>,

@@ -92,17 +92,19 @@ ENOSPC_BUDGET=${SANDBOX_ENOSPC_BUDGET:-420}
 TEARDOWN_BUDGET=${SANDBOX_TEARDOWN_BUDGET:-90}
 
 # phase NAME SECONDS COMMAND...: runs the command under `timeout` and says why it failed.
+# POSIX sh has no function-local variables: the status is kept in `phase_rc`, never in `rc`, which
+# belongs to the caller. A phase that passed would otherwise reset the failure of an earlier one.
 phase() {
-  name=$1; budget=$2; shift 2
-  log "$name (budget ${budget}s)"
-  rc=0
-  timeout -k 15 "$budget" "$@" || rc=$?
-  if [ "$rc" -eq 124 ] || [ "$rc" -eq 143 ] || [ "$rc" -eq 137 ]; then
-    log "$name HUNG: killed after ${budget}s (exit $rc)"
-  elif [ "$rc" -ne 0 ]; then
-    log "$name failed (exit $rc)"
+  phase_name=$1; phase_budget=$2; shift 2
+  log "$phase_name (budget ${phase_budget}s)"
+  phase_rc=0
+  timeout -k 15 "$phase_budget" "$@" || phase_rc=$?
+  if [ "$phase_rc" -eq 124 ] || [ "$phase_rc" -eq 143 ] || [ "$phase_rc" -eq 137 ]; then
+    log "$phase_name HUNG: killed after ${phase_budget}s (exit $phase_rc)"
+  elif [ "$phase_rc" -ne 0 ]; then
+    log "$phase_name failed (exit $phase_rc)"
   fi
-  return "$rc"
+  return "$phase_rc"
 }
 
 # Leaves nothing in the daemon behind, whatever the outcome (the daemon dies with the job anyway;

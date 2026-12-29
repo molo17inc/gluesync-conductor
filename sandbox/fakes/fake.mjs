@@ -32,12 +32,27 @@ const log = (level, msg, extra = {}) =>
 const READY_FILE = '/fake/ready';
 const markReady = () => fs.writeFileSync(READY_FILE, VERSION);
 
-// A "bad release" image is built with FAKE_CRASH=1: it exits shortly after start,
-// so the conductor sees a crash-looping container after an update.
-if (process.env.FAKE_CRASH === '1') {
-  log('error', 'bad release: crashing on purpose');
-  setTimeout(() => process.exit(3), 1500);
+// A "bad release" image is built with FAKE_CRASH=1: it exits shortly after start
+// (FAKE_CRASH_AFTER_MS), so the conductor sees a crash-looping container after an update.
+const CRASHES = process.env.FAKE_CRASH === '1';
+if (CRASHES) {
+  const afterMs = Number(process.env.FAKE_CRASH_AFTER_MS || 1500);
+  log('error', 'bad release: crashing on purpose', { afterMs });
+  setTimeout(() => process.exit(3), afterMs);
 }
+
+// A release that answers and then crashes, the first time it runs only (FAKE_CRASH_ONCE_AFTER_MS): the
+// marker sits next to the state file, which survives the container.
+const crashOnce = () => {
+  const afterMs = Number(process.env.FAKE_CRASH_ONCE_AFTER_MS || 0);
+  const marker = `/opt/gluesync/data/fake-crashed-once-${VERSION}`;
+  if (!afterMs || fs.existsSync(marker)) return;
+  setTimeout(() => {
+    fs.writeFileSync(marker, '');
+    log('error', 'crashing once on purpose, after answering', { afterMs });
+    process.exit(3);
+  }, afterMs);
+};
 
 const readJson = (file, fallback) => {
   try {
@@ -330,6 +345,56 @@ const startCoreHub = async () => {
   };
 
   // ---- sandbox admin API (runner only)
+  const adminPostRoutes = new Map([
+    [
+      '/__sandbox/chaos',
+      async (req, res) => {
+        const body = await readBody(req);
+        state.chaos = { ...state.chaos, ...body };
+        Object.keys(state.chaos).forEach(k => state.chaos[k] === null && delete state.chaos[k]);
+        persist();
+        log('warn', 'chaos updated', { chaos: state.chaos });
+        return send(res, 200, { chaos: state.chaos });
+      },
+    ],
+    [
+      '/__sandbox/revoke',
+      async (req, res) => {
+        const body = await readBody(req);
+        const s = state.sessions[body.token];
+        if (s) s.revoked = true;
+        persist();
+        return send(res, 200, { revoked: !!s });
+      },
+    ],
+    ['/__sandbox/ws-drop', dropModuleSockets],
+    // Core Hub ends a module's session once it goes unused for its session duration (72 h by
+    // default) while the module WebSocket stays up: the tokens stop working, the sockets stay
+    [
+      '/__sandbox/expire-module-tokens',
+      async (req, res) => {
+        const expired = Object.keys(state.moduleTokens).length;
+        state.moduleTokens = {};
+        persist();
+        log('warn', 'module tokens expired', { expired, sockets: wss.clients.size });
+        return send(res, 200, { expired, sockets: wss.clients.size });
+      },
+    ],
+    // { pipelines: [{ id, name, running, isInMaintenanceMode, configurationCompleted }] } replaces them
+    // and clears the events; { events: [] } only clears the events
+    [
+      '/__sandbox/pipelines',
+      async (req, res) => {
+        const body = await readBody(req);
+        if (Array.isArray(body.pipelines)) state.pipelines = body.pipelines;
+        state.legacyCoreHub = body.legacyCoreHub === true;
+        state.pipelineEvents = [];
+        persist();
+        return send(res, 200, { pipelines: state.pipelines });
+      },
+    ],
+  ]);
+
   const sandboxAdmin = async (req, res, p) => {
     if (!isAdmin(req)) return send(res, 403, { error: 'admin token required' });
     if (p === '/__sandbox/state') {
@@ -343,41 +408,8 @@ const startCoreHub = async () => {
         pipelineEvents: state.pipelineEvents.length,
       });
     }
-    if (p === '/__sandbox/chaos' && req.method === 'POST') {
-      const body = await readBody(req);
-      state.chaos = { ...state.chaos, ...body };
-      Object.keys(state.chaos).forEach(k => state.chaos[k] === null && delete state.chaos[k]);
-      persist();
-      log('warn', 'chaos updated', { chaos: state.chaos });
-      return send(res, 200, { chaos: state.chaos });
-    }
-    if (p === '/__sandbox/revoke' && req.method === 'POST') {
-      const body = await readBody(req);
-      const s = state.sessions[body.token];
-      if (s) s.revoked = true;
-      persist();
-      return send(res, 200, { revoked: !!s });
-    }
-    if (p === '/__sandbox/ws-drop' && req.method === 'POST') return dropModuleSockets(req, res);
-    // Core Hub ends a module's session once it goes unused for its session duration (72 h by
-    // default) while the module WebSocket stays up: the tokens stop working, the sockets stay
-    if (p === '/__sandbox/expire-module-tokens' && req.method === 'POST') {
-      const expired = Object.keys(state.moduleTokens).length;
-      state.moduleTokens = {};
-      persist();
-      log('warn', 'module tokens expired', { expired, sockets: wss.clients.size });
-      return send(res, 200, { expired, sockets: wss.clients.size });
-    }
-    // { pipelines: [{ id, name, running, isInMaintenanceMode, configurationCompleted }] } replaces them
-    // and clears the events; { events: [] } only clears the events
-    if (p === '/__sandbox/pipelines' && req.method === 'POST') {
-      const body = await readBody(req);
-      if (Array.isArray(body.pipelines)) state.pipelines = body.pipelines;
-      state.legacyCoreHub = body.legacyCoreHub === true;
-      state.pipelineEvents = [];
-      persist();
-      return send(res, 200, { pipelines: state.pipelines });
-    }
+    const post = req.method === 'POST' ? adminPostRoutes.get(p) : undefined;
+    if (post) return post(req, res);
     if (p === '/__sandbox/pipelines') return send(res, 200, { pipelines: state.pipelines, events: state.pipelineEvents });
     return noRoute(req, res, p);
   };
@@ -456,9 +488,14 @@ const startCoreHub = async () => {
     });
   });
 
+  // The real Core Hub migrates its database before it opens its port: a release whose migration
+  // fails crashes without ever listening, and a long migration (FAKE_START_DELAY_MS) listens late.
+  if (CRASHES) return;
+  await sleep(Number(process.env.FAKE_START_DELAY_MS || 0));
   server.listen(1717, () => {
     log('info', 'fake corehub listening', { port: 1717 });
     markReady();
+    crashOnce();
   });
 };
 
@@ -863,7 +900,7 @@ const startBackoffice = () => {
 const startDockerProxy = () => {
   const upstreamPath = process.env.DOCKER_UPSTREAM || '/var/run/docker.sock';
   const listenPath = process.env.DOCKER_PROXY_SOCKET || '/sockproxy/docker.sock';
-  // mode: pass | delay | refuse | reset
+  // mode: pass | delay | refuse | reset | hang (accepts and never answers, not even once it is over)
   const chaos = { mode: 'pass', delayMs: 0, until: 0 };
   const current = () => (chaos.until && Date.now() > chaos.until ? 'pass' : chaos.mode);
 
@@ -876,6 +913,11 @@ const startDockerProxy = () => {
     const mode = current();
     if (mode === 'refuse') {
       client.destroy();
+      return;
+    }
+    if (mode === 'hang') {
+      client.on('error', () => client.destroy());
+      client.resume();
       return;
     }
     const connect = () => {

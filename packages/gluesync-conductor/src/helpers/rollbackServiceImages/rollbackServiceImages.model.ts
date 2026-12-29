@@ -12,6 +12,9 @@ export type RollbackOutcome = Readonly<{
   // The compose file went back, but the running container was never touched
   // by the failed update, so it was not recreated.
   untouched?: boolean;
+  // Core Hub had opened its database on the new version by the time of the
+  // rollback: it stays there, in the compose file too.
+  kept?: true;
 }>;
 
 export type RollbackOptions =
@@ -40,6 +43,16 @@ export type RestoreStrategy = Readonly<{
   // The state of the services before and after the update, to tell the ones it
   // touched.
   fingerprint: FingerprintServices;
+  // Whether the service is a Core Hub that must not go back any more, because
+  // it has opened its database on the new version since.
+  hasRecovered: (
+    docker: Readonly<Docker>,
+    id: string,
+    previousImage: string,
+    before?: Fingerprints,
+  ) => Promise<boolean>;
+  // What is left to do for a service that stays on the new version.
+  settleKept: (docker: Readonly<Docker>, id: string) => Promise<unknown>;
   // Brings a service to the image the file names; resolves to the failure.
   bringUp: (
     docker: Readonly<Docker>,

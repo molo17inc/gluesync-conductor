@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, it } from 'node:test';
 
+import * as controlOperation from '../controlOperation/controlOperation';
+import { ControlOperationRunningError } from '../controlOperation/controlOperation.errors';
 import loadWithStubs from '../../testing/loadWithStubs';
 import { KIT_TRAEFIK } from '../../testing/proxyErrorPagesFixtures';
 
@@ -16,8 +18,21 @@ type Subject = Readonly<{
 }>;
 
 const restarted: string[] = [];
+const control = { held: false };
 
 const subject = loadWithStubs<Subject>(here('./healTraefikConf'), {
+  [here('../controlOperation/controlOperation')]: {
+    ...controlOperation,
+    assertNoControlOperation: (file: string) => {
+      if (control.held) {
+        throw new ControlOperationRunningError(
+          file,
+          'rollback',
+          '2026-12-21T10:00:00.000Z',
+        );
+      }
+    },
+  },
   [here('../../utils/docker/getDocker')]: {
     getDocker: () => ({
       listContainers: async () => [
@@ -78,6 +93,18 @@ describe('healTraefikConf', () => {
       ),
     );
     assert.deepEqual(restarted, ['proxy-1']);
+  });
+
+  it('does not write traefik.yml, nor restart the proxy, while Gluesync Control holds the install', async () => {
+    control.held = true;
+
+    try {
+      assert.equal(await heal(KIT_TRAEFIK), null);
+      assert.equal(readFileSync(file, 'utf8'), KIT_TRAEFIK);
+      assert.deepEqual(restarted, []);
+    } finally {
+      control.held = false;
+    }
   });
 
   it('leaves the ACME resolver, the log level and every comment of a customer file alone', async () => {
