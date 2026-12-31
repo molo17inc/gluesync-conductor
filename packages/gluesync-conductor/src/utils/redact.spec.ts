@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import assertLinear from '../testing/assertLinear';
 import { describeProxyUrl, redactSecrets } from './redact';
 
 describe('redactSecrets', () => {
@@ -56,11 +57,7 @@ describe('redactSecrets', () => {
       'a://'.repeat(50_000),
       `${'a:'.repeat(100_000)}@`,
     ];
-    const startedAt = Date.now();
-
-    inputs.forEach(redactSecrets);
-
-    assert.ok(Date.now() - startedAt < 2000);
+    inputs.forEach(input => assertLinear(() => redactSecrets(input)));
   });
 
   it('leaves text without credentials untouched', () => {

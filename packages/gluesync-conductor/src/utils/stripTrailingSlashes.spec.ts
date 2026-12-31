@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import assertLinear from '../testing/assertLinear';
 import stripTrailingSlashes from './stripTrailingSlashes';
 
 describe('stripTrailingSlashes', () => {
@@ -17,12 +18,13 @@ describe('stripTrailingSlashes', () => {
   });
 
   it('stays linear on a long run of slashes', () => {
-    const startedAt = Date.now();
-    assert.equal(stripTrailingSlashes(`x${'/'.repeat(500_000)}`), 'x');
-    assert.equal(
-      stripTrailingSlashes(`${'/'.repeat(500_000)}x`),
-      `${'/'.repeat(500_000)}x`,
+    const slashes = '/'.repeat(300_000);
+
+    assert.deepEqual(
+      assertLinear(() =>
+        [`x${slashes}`, `${slashes}x`].map(stripTrailingSlashes),
+      ),
+      ['x', `${slashes}x`],
     );
-    assert.ok(Date.now() - startedAt < 1000);
   });
 });
