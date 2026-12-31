@@ -541,13 +541,35 @@ const recordDone = (record: GeneratedRecord): Promise<void> =>
     },
   );
 
+const restoreKey = async (
+  path: string,
+  snapshot: Readonly<Snapshot>,
+): Promise<void> => {
+  if ((await readIfExists(path)) !== snapshot.key) {
+    await writeKey(path, snapshot.key, snapshot.keyMode);
+  } else if (
+    !isWindows() &&
+    (await stat(path)).mode % 0o1000 !== snapshot.keyMode
+  ) {
+    await chmod(path, snapshot.keyMode);
+  }
+};
+
 // A new certificate is recorded before its files are written, and the previous files are put
 // back before their record: a Conductor stopped half-way still takes the files on disk as its own.
+// A file that still has its previous content is not written: the one that could not be written is
+// often one that never can (read-only), and a record left pending would replace the certificate at
+// the next start.
 const restoreFiles = async (
   files: ProxyCertificateFiles,
   snapshot: Readonly<Snapshot>,
 ): Promise<void> => {
-  await writeCertificateFiles(files, snapshot);
+  await restoreKey(files.keyPath, snapshot);
+  if ((await readIfExists(files.certificatePath)) !== snapshot.certificate) {
+    await safeWriteFile(files.certificatePath, snapshot.certificate, {
+      mode: 'in-place',
+    });
+  }
   await writeRecord(snapshot.record);
 };
 

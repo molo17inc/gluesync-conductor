@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {
+import fsp, {
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
@@ -11,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSecureContext } from 'node:tls';
-import { after, afterEach, beforeEach, describe, it } from 'node:test';
+import { after, afterEach, beforeEach, describe, it, mock } from 'node:test';
 
 import KIT_CERTIFICATE_PEM from '../../testing/kitCertificateFixture';
 import { generateProxyCertificate } from '../proxyCertificateMaterial/proxyCertificateMaterial';
@@ -496,6 +497,64 @@ describe('replaceProxyCertificate', () => {
       stat(join(kit(), '.conductor', 'proxy-certificate.json')),
       /ENOENT/,
     );
+  });
+
+  // A file with the read-only attribute on Windows, an immutable one on Linux: it is read, never opened to write
+  const refuseWritesTo = (path: string): void => {
+    const { open } = fsp;
+    mock.method(fsp, 'open', (...args: Parameters<typeof open>) =>
+      args[0] === path && args[1] !== 'r'
+        ? Promise.reject(
+            Object.assign(new Error('EPERM: operation not permitted'), {
+              code: 'EPERM',
+            }),
+          )
+        : open(...args),
+    );
+  };
+
+  it('leaves nothing for the next start when a file cannot be written', async () => {
+    const recordFile = join(kit(), '.conductor', 'proxy-certificate.json');
+    const { calls, dependencies } = restarts();
+    const refused = async (path: string): Promise<void> => {
+      const before = await Promise.all(
+        [certificatePath(), keyPath()].map(file => readFile(file, 'utf8')),
+      );
+      const record = await readFile(recordFile, 'utf8').catch(() => null);
+      refuseWritesTo(path);
+      try {
+        await assert.rejects(
+          replaceProxyCertificate(compose(), ['b.example.com'], dependencies),
+          /EPERM/,
+        );
+      } finally {
+        mock.restoreAll();
+      }
+
+      assert.deepEqual(
+        await Promise.all(
+          [certificatePath(), keyPath()].map(file => readFile(file, 'utf8')),
+        ),
+        before,
+      );
+      assert.equal((await stat(keyPath())).mode % 0o1000, 0o644);
+      // A record left pending would replace the certificate at the next start, for a request answered with an error
+      assert.equal(
+        await readFile(recordFile, 'utf8').catch(() => null),
+        record,
+      );
+    };
+
+    await refused(keyPath());
+    await refused(certificatePath());
+    await (
+      await replaceProxyCertificate(compose(), ['a.example.com'], dependencies)
+    ).restart();
+    await chmod(keyPath(), 0o644);
+    await refused(keyPath());
+    await refused(certificatePath());
+
+    assert.deepEqual(calls, ['reverse-proxy']);
   });
 });
 
