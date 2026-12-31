@@ -10,6 +10,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createSecureContext } from 'node:tls';
 import { after, afterEach, beforeEach, describe, it } from 'node:test';
 
 import KIT_CERTIFICATE_PEM from '../../testing/kitCertificateFixture';
@@ -20,6 +21,7 @@ import {
   certificateFilesOf,
   conductorPathOf,
   finishInterruptedReplacement,
+  repairInterruptedFiles,
   planSiteProxyCertificate,
   hostPathOf,
   inspectProxyCertificate,
@@ -826,6 +828,97 @@ describe('finishInterruptedReplacement', () => {
     assert.equal(
       JSON.parse(await readFile(recordFile(), 'utf8')).pending,
       undefined,
+    );
+  });
+});
+
+describe('repairInterruptedFiles', () => {
+  const readCompose = () => Promise.resolve(compose());
+  // What the HTTPS server of the Conductor does with the two files at its start
+  const loadPair = async () =>
+    createSecureContext({
+      cert: await readFile(certificatePath(), 'utf8'),
+      key: await readFile(keyPath(), 'utf8'),
+    });
+  const stopBetweenTheFiles = async (): Promise<void> => {
+    const { dependencies } = restarts();
+    const first = await replaceProxyCertificate(
+      compose(),
+      ['a.example.com'],
+      dependencies,
+    );
+    await first.restart();
+    const previous = await readFile(certificatePath(), 'utf8');
+    await replaceProxyCertificate(
+      compose(),
+      ['a.example.com', '10.0.0.5'],
+      dependencies,
+    );
+    await writeFile(certificatePath(), previous);
+  };
+
+  it('leaves a pair the Conductor can start with, and the proxy to restart later', async () => {
+    await stopBetweenTheFiles();
+    await assert.rejects(loadPair(), /key values mismatch/);
+    const { calls, dependencies } = restarts();
+
+    assert.equal(await repairInterruptedFiles(readCompose, dependencies), true);
+
+    await loadPair();
+    assert.deepEqual(calls, []);
+    const state = await inspectProxyCertificate(
+      compose(),
+      'compose',
+      dependencies.now(),
+    );
+    assert.deepEqual(state.certificate?.names, ['a.example.com', '10.0.0.5']);
+
+    assert.equal(
+      await finishInterruptedReplacement(readCompose, dependencies),
+      true,
+    );
+    assert.deepEqual(calls, ['reverse-proxy']);
+    const finished = await inspectProxyCertificate(compose(), 'compose');
+    assert.equal(finished.certificate?.sha256, state.certificate?.sha256);
+  });
+
+  it('writes nothing when no replacement was interrupted, or only the restart is missing', async () => {
+    const { dependencies } = restarts();
+    assert.equal(
+      await repairInterruptedFiles(readCompose, dependencies),
+      false,
+    );
+    await replaceProxyCertificate(compose(), ['a.example.com'], dependencies);
+    const written = await readFile(certificatePath(), 'utf8');
+
+    assert.equal(
+      await repairInterruptedFiles(readCompose, dependencies),
+      false,
+    );
+    assert.equal(await readFile(certificatePath(), 'utf8'), written);
+  });
+
+  it('leaves a certificate the customer put there meanwhile', async () => {
+    await stopBetweenTheFiles();
+    const own = generateProxyCertificate(['own.example.com']);
+    await writeFile(certificatePath(), own.certificatePem);
+
+    assert.equal(
+      await repairInterruptedFiles(readCompose, restarts().dependencies),
+      false,
+    );
+    assert.equal(await readFile(certificatePath(), 'utf8'), own.certificatePem);
+  });
+
+  it('lets the Conductor start when the compose file cannot be read', async () => {
+    await stopBetweenTheFiles();
+
+    assert.equal(
+      await repairInterruptedFiles(
+        () => Promise.reject(new Error('damaged')),
+        restarts().dependencies,
+      ),
+      false,
     );
   });
 });

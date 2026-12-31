@@ -48,7 +48,10 @@ import healCourierInbound from './helpers/healCourierInbound/healCourierInbound'
 import healMonitoringGate from './helpers/healMonitoringGate/healMonitoringGate';
 import { takeConductorRestart } from './helpers/conductorRestartAfterUpdate/conductorRestartAfterUpdate';
 import { findProxyServiceName } from './helpers/healTraefikConf/healTraefikConf';
-import { finishInterruptedReplacement } from './helpers/proxyCertificate/proxyCertificate';
+import {
+  finishInterruptedReplacement,
+  repairInterruptedFiles,
+} from './helpers/proxyCertificate/proxyCertificate';
 import { readComposeFile } from './helpers/composeFile/readComposeFile/readComposeFile';
 import {
   enterContainerAction,
@@ -473,6 +476,9 @@ const runPostListenStartup = async (
 };
 
 const startServer = async (): Promise<void> => {
+  // Before anything reads the certificate: the server below and the link to Core Hub load it once
+  await repairInterruptedFiles(() => readComposeFile({ raw: true }));
+
   const serverOptions = createFastifyHttpsOptions();
   const server = fastify(serverOptions);
 

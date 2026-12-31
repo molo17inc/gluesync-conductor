@@ -455,8 +455,10 @@ Conductor records the fingerprint it generated, and the one of the generated cer
 `.conductor/proxy-certificate.json`, before it writes the files: a Conductor stopped between the two still takes the
 files left on disk as its own. The record stays `pending` until the proxy has restarted: a Conductor that finds it so at
 its start finishes the replacement (it restarts the proxy, or generates the certificate again for the same hosts when
-only one of the two files was written, which would leave the site without HTTPS). Disabling DR leaves the certificate
-in place: it is the site's identity, and the peer may still trust it.
+only one of the two files was written, which would leave the site without HTTPS). In the kits Conductor serves its own API
+with the same two files, so it generates them again before its server starts: with a key that is not the one of the
+certificate it could not start at all. Disabling DR leaves the certificate in place: it is the site's identity, and the
+peer may still trust it.
 
 | Variable | Default | Meaning |
 |---|---|---|

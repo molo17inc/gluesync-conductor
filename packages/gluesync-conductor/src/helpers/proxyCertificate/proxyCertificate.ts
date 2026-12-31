@@ -670,11 +670,87 @@ export const replaceProxyCertificate = async (
   };
 };
 
+type InterruptedReplacement = Readonly<{
+  located: LocatedFiles;
+  current: ProxyCertificate | null;
+  /** Both files are the ones of the record: only the restart of the proxy is missing. */
+  filesInPlace: boolean;
+}>;
+
+const interruptedReplacement = async (
+  compose: Readonly<Partial<RawComposeFile>>,
+  record: GeneratedRecord,
+): Promise<InterruptedReplacement> => {
+  const located = await locateProxyCertificate(compose);
+  const current =
+    located.kind === 'found' ? await describeFile(located.files, record) : null;
+
+  return {
+    located,
+    current,
+    filesInPlace:
+      located.kind === 'found' &&
+      current?.sha256 === record.sha256 &&
+      (await hasItsKey(located.files, current)),
+  };
+};
+
+/**
+ * Before the server of the Conductor starts: when the previous one was stopped between the key and the certificate, both
+ * are generated again for the same hosts. The Conductor serves its API, and reaches Core Hub, with these very files, read
+ * once at its start: with a key that is not the one of the certificate it does not start, or answers no request until it
+ * is restarted. The record stays `pending`: `finishInterruptedReplacement` restarts the proxy once Docker can be asked.
+ * Never rejects; resolves true when it wrote the files.
+ */
+export const repairInterruptedFiles = async (
+  readCompose: () => Promise<Readonly<Partial<RawComposeFile>>>,
+  dependencies: ReplaceDependencies = defaultDependencies,
+): Promise<boolean> => {
+  const logger = getLogger();
+
+  try {
+    const record = await readGeneratedRecord();
+
+    if (!record?.pending) {
+      return false;
+    }
+
+    const compose = await readCompose();
+    const { located, current, filesInPlace } = await interruptedReplacement(
+      compose,
+      record,
+    );
+    const check = validateHosts(record.hosts);
+
+    if (
+      filesInPlace ||
+      located.kind !== 'found' ||
+      refusalOf(current) !== null ||
+      !check.valid
+    ) {
+      return false;
+    }
+
+    logger.warn(
+      `${LOG} the Conductor stopped while it wrote the certificate: generating it again before the server starts`,
+    );
+    await replaceProxyCertificate(compose, check.hosts, dependencies);
+    return true;
+  } catch (error) {
+    logger.error(
+      { error },
+      `${LOG} the certificate the Conductor was stopped in cannot be generated again now`,
+    );
+    return false;
+  }
+};
+
 /**
  * Finishes, at startup, a replacement the previous Conductor was stopped in (its record is still `pending`): the proxy
- * restarts when both files are in place, else a certificate is generated again for the same hosts, since a key without its
- * certificate leaves the site without HTTPS from the next start of the proxy. Resolves true when it did something;
- * rejects when the proxy does not restart, and the next start tries again. Callers hold the lock of the container actions.
+ * restarts when both files are in place, as `repairInterruptedFiles` leaves them, else a certificate is generated again for
+ * the same hosts, since a key without its certificate leaves the site without HTTPS from the next start of the proxy.
+ * Resolves true when it did something; rejects when the proxy does not restart, and the next start tries again. Callers
+ * hold the lock of the container actions.
  */
 export const finishInterruptedReplacement = async (
   readCompose: () => Promise<Readonly<Partial<RawComposeFile>>>,
@@ -688,15 +764,12 @@ export const finishInterruptedReplacement = async (
 
   const logger = getLogger();
   const compose = await readCompose();
-  const located = await locateProxyCertificate(compose);
-  const current =
-    located.kind === 'found' ? await describeFile(located.files, record) : null;
+  const { located, current, filesInPlace } = await interruptedReplacement(
+    compose,
+    record,
+  );
 
-  if (
-    located.kind === 'found' &&
-    current?.sha256 === record.sha256 &&
-    (await hasItsKey(located.files, current))
-  ) {
+  if (located.kind === 'found' && filesInPlace) {
     logger.warn(
       `${LOG} the Conductor stopped before the restart of ${located.files.proxyService}: restarting it to serve ${record.sha256}`,
     );
