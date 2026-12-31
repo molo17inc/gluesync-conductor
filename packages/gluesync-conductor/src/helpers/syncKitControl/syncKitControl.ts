@@ -67,17 +67,28 @@ export const parseVersion = (text: string): string | null =>
     .find(parts => parts.length >= 2)
     ?.join('.') ?? null;
 
-/** Numeric, part by part, any number of parts (semver cannot do 4). Negative, 0 or positive like a - b. */
+// The 4th number is the pipeline of an alpha or a beta; a release has none, or 0
+const RELEASE_BUILD = Number.MAX_SAFE_INTEGER;
+
+const versionParts = (version: string): ReadonlyArray<number> => {
+  const [major = 0, minor = 0, patch = 0, build = 0] = version
+    .split('.')
+    .map(Number);
+
+  return [major, minor, patch, build || RELEASE_BUILD];
+};
+
+/**
+ * The order of Gluesync Control itself: an alpha or a beta is `<next version>.<pipeline>` and comes before the release of
+ * that version (1.4.29 < 1.4.30.650 < 1.4.30.651 < 1.4.30). Negative, 0 or positive like a - b.
+ */
 export const compareVersions = (a: string, b: string): number => {
-  const left = a.split('.').map(Number);
-  const right = b.split('.').map(Number);
-  const length = Math.max(left.length, right.length);
+  const right = versionParts(b);
 
   return (
-    Array.from(
-      { length },
-      (_, index) => (left[index] ?? 0) - (right[index] ?? 0),
-    ).find(diff => diff !== 0) ?? 0
+    versionParts(a)
+      .map((part, index) => part - right[index])
+      .find(diff => diff !== 0) ?? 0
   );
 };
 
@@ -88,7 +99,8 @@ const shellQuote = (value: string): string =>
 
 /**
  * POSIX sh that runs on the Docker host (in its namespaces). Mirrors gs_install_control of the Linux installer:
- * gluesync on the PATH, sudo's secure_path case, and the daily self-update when systemd is there.
+ * gluesync on the PATH (over a link, never over a file or a folder), sudo's secure_path case, and the daily self-update
+ * when systemd is there.
  */
 export const buildHostSetupScript = (hostKitPath: string): string =>
   [
@@ -96,8 +108,12 @@ export const buildHostSetupScript = (hostKitPath: string): string =>
     'BIN_DIR=/usr/local/bin',
     'SUDO_BIN_DIR=/usr/bin',
     'mkdir -p "$BIN_DIR" || exit 1',
-    'ln -sfn "$H/gluesync" "$BIN_DIR/gluesync" || exit 1',
-    'echo "linked $BIN_DIR/gluesync"',
+    'if [ -e "$BIN_DIR/gluesync" ] && [ ! -L "$BIN_DIR/gluesync" ]; then',
+    '  echo "kept $BIN_DIR/gluesync (not a link): run $H/gluesync instead"',
+    'else',
+    '  ln -sfn "$H/gluesync" "$BIN_DIR/gluesync" || exit 1',
+    '  echo "linked $BIN_DIR/gluesync"',
+    'fi',
     `sp=$(sudo -V 2>/dev/null | sed -n 's/^Value to override user.s [$]PATH with: //p' | head -n 1) || sp=`,
     'if [ -n "$sp" ]; then',
     '  case ":$sp:" in',
@@ -164,6 +180,7 @@ export const runCommand: CommandRunner = (cmd, args, opts) =>
         [...args],
         {
           timeout: opts?.timeoutMs ?? VERSION_TIMEOUT_MS,
+          killSignal: opts?.killSignal,
           maxBuffer: 4 * 1024 * 1024,
         },
         (error, stdout, stderr) => {
@@ -225,6 +242,8 @@ const detectVersion = async (
 ): Promise<string | null> => {
   const result = await run(binaryPath, ['--version'], {
     timeoutMs: VERSION_TIMEOUT_MS,
+    // A damaged binary may not answer SIGTERM, and would be waited for without end
+    killSignal: 'SIGKILL',
   });
 
   return result.code === 0
@@ -306,6 +325,24 @@ type Context = Readonly<{
   ownArch: KitControlArch;
 }>;
 
+/**
+ * Marks an old kit (one without binaries) before its first binary is written: a Conductor stopped half-way, or a disk
+ * that fills up between two files, then still finds at its next start that the host setup is due.
+ */
+const recordMigration = ({ options, bundle }: Context): Promise<boolean> =>
+  attempt(
+    options.logger,
+    'recording the migration (no binary is written)',
+    async () => {
+      await writeFile(
+        join(options.rootFolder, MIGRATED_MARKER),
+        `${options.now().toISOString()}\n${bundle.version}\n`,
+      );
+      return true;
+    },
+    false,
+  );
+
 /** Step 1: write the binaries that are missing, and replace them all when the bundle is strictly newer. */
 const syncBinaries = async ({
   options,
@@ -318,6 +355,12 @@ const syncBinaries = async ({
   const existing = await Promise.all(
     ARCHS.map(arch => pathExists(join(rootFolder, binaryName(arch)))),
   );
+  const hadNoBinaries = existing.every(found => !found);
+
+  if (hadNoBinaries && !(await recordMigration({ options, bundle, ownArch }))) {
+    return { written: [], failed: true, hadNoBinaries, ownVersion: null };
+  }
+
   const ownExists = await pathExists(ownPath);
   const installed = ownExists ? await detectVersion(run, ownPath) : null;
 
@@ -375,7 +418,7 @@ const syncBinaries = async ({
       .filter(outcome => outcome.written)
       .map(({ name }) => name),
     failed: outcomes.some(outcome => outcome.failed),
-    hadNoBinaries: existing.every(found => !found),
+    hadNoBinaries,
     ownVersion,
   };
 };
@@ -674,19 +717,8 @@ const sync = async (
   const ownWritten = binaries.written.includes(binaryName(context.ownArch));
   const migrated = binaries.hadNoBinaries && ownWritten && !binaries.failed;
 
-  if (migrated && !(await pathExists(join(rootFolder, MIGRATED_MARKER)))) {
-    await attempt(
-      logger,
-      'writing the migration marker',
-      async () => {
-        await writeFile(
-          join(rootFolder, MIGRATED_MARKER),
-          `${now().toISOString()}\n${binaries.ownVersion ?? bundle.version}\n`,
-        );
-        logger.info(`${LOG_PREFIX} old kit migrated to Gluesync Control`);
-      },
-      undefined,
-    );
+  if (migrated) {
+    logger.info(`${LOG_PREFIX} old kit migrated to Gluesync Control`);
   }
 
   const hostSetup = await attempt<HostSetupOutcome>(

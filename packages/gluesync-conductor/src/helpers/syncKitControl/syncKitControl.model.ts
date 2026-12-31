@@ -10,7 +10,7 @@ export type CommandResult = Readonly<{
 export type CommandRunner = (
   cmd: string,
   args: ReadonlyArray<string>,
-  opts?: Readonly<{ timeoutMs?: number }>,
+  opts?: Readonly<{ timeoutMs?: number; killSignal?: NodeJS.Signals }>,
 ) => Promise<CommandResult>;
 
 export type KitControlLogger = Readonly<{

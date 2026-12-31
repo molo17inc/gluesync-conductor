@@ -1,6 +1,7 @@
 /* eslint-disable functional/immutable-data, no-bitwise */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import {
   chmod,
   lstat,
@@ -77,8 +78,15 @@ describe('compareVersions', () => {
 
   it('treats missing parts as zero', () => {
     assert.equal(compareVersions('1.4', '1.4.0.0'), 0);
-    assert.ok(compareVersions('1.4.0.1', '1.4') > 0);
     assert.ok(compareVersions('1.4', '1.4.1') < 0);
+  });
+
+  it('puts an alpha or a beta (a 4th number) before the release of its version', () => {
+    assert.ok(compareVersions('1.4.30.650', '1.4.30') < 0);
+    assert.ok(compareVersions('1.4.30', '1.4.30.650') > 0);
+    assert.ok(compareVersions('1.4.30.0', '1.4.30.650') > 0);
+    assert.ok(compareVersions('1.4.30.650', '1.4.29') > 0);
+    assert.ok(compareVersions('1.4.0.1', '1.4') < 0);
   });
 });
 
@@ -105,6 +113,16 @@ describe('runCommand', () => {
 
     assert.equal(result.code, 3);
     assert.equal(result.stdout, 'out\n');
+  });
+
+  it('ends a program that ignores SIGTERM when asked to kill it', async () => {
+    const result = await runCommand(
+      'sh',
+      ['-c', 'trap "" TERM; while :; do sleep 0.1; done'],
+      { timeoutMs: 200, killSignal: 'SIGKILL' },
+    );
+
+    assert.notEqual(result.code, 0);
   });
 });
 
@@ -146,6 +164,59 @@ describe('buildHostSetupArgs / buildHostSetupScript', () => {
     assert.ok(script.includes('ln -sfn "$H/gluesync" "$BIN_DIR/gluesync"'));
     assert.ok(script.includes('"$H/gluesync" self-update --enable-auto'));
     execFileSync('sh', ['-n', '-c', script]);
+  });
+
+  // The script itself, on a folder that stands for /usr/local/bin
+  const runScript = (dir: string): string =>
+    execFileSync('sh', [
+      '-c',
+      buildHostSetupScript(join(dir, 'kit'))
+        .replace('BIN_DIR=/usr/local/bin', `BIN_DIR=${dir}/bin`)
+        .replace('SUDO_BIN_DIR=/usr/bin', `SUDO_BIN_DIR=${dir}/sudo-bin`)
+        .replace('/run/systemd/system', join(dir, 'no-systemd')),
+    ]).toString();
+
+  const withHost = async (
+    check: (dir: string, gluesync: string) => Promise<void>,
+  ): Promise<void> => {
+    const dir = await mkdtemp(join(tmpdir(), 'kit-control-host-'));
+
+    try {
+      await mkdir(join(dir, 'bin'));
+      await mkdir(join(dir, 'sudo-bin'));
+      await check(dir, join(dir, 'bin', 'gluesync'));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('links gluesync on the PATH, over the link of another install too', async () => {
+    await withHost(async (dir, gluesync) => {
+      await symlink('/srv/other/gluesync', gluesync);
+
+      const output = runScript(dir);
+
+      assert.ok(output.includes(`linked ${gluesync}`));
+      assert.equal(await readlink(gluesync), join(dir, 'kit', 'gluesync'));
+    });
+  });
+
+  it('keeps a file or a folder called gluesync that is not a link', async () => {
+    await withHost(async (dir, gluesync) => {
+      await writeFile(gluesync, 'a tool of the customer\n');
+
+      assert.ok(runScript(dir).includes(`kept ${gluesync}`));
+      assert.equal(
+        await readFile(gluesync, 'utf8'),
+        'a tool of the customer\n',
+      );
+    });
+    await withHost(async (dir, gluesync) => {
+      await mkdir(gluesync);
+
+      assert.ok(runScript(dir).includes(`kept ${gluesync}`));
+      assert.deepEqual(await readdir(gluesync), []);
+    });
   });
 });
 
@@ -374,6 +445,21 @@ describe('syncKitControl', () => {
     assert.equal(result.migrated, false);
   });
 
+  it('replaces a beta with the release of its version, and never the release with its beta', async () => {
+    await writeBundle('1.4.30');
+    await installBinaries('1.4.30.650');
+
+    assert.equal((await sync()).binariesWritten.length, 2);
+
+    await writeBundle('1.4.30.700');
+
+    assert.deepEqual((await sync()).binariesWritten, []);
+    assert.equal(
+      await readFile(join(state.root, 'gluesync-linux-amd64'), 'utf8'),
+      fakeBinary('amd64', '1.4.30'),
+    );
+  });
+
   it('replaces both binaries when the bundle is newer, without leaving temp files', async () => {
     await writeBundle('1.4.2.425');
     await installBinaries('1.4.2.99');
@@ -439,6 +525,72 @@ describe('syncKitControl', () => {
       OLD_RUN_SH,
     );
     assert.equal(await exists(join(state.root, '.legacy')), false);
+  });
+
+  it('finishes the host at the next start when only one binary could be written', async () => {
+    await writeBundle('1.4.2.425');
+    await writeOldKit();
+    // Stands for a disk that is full after the first file: a folder in the way of the second
+    const blocked = join(
+      state.root,
+      `.gluesync-linux-arm64.tmp-${process.pid}`,
+    );
+    await mkdir(blocked);
+
+    const first = await sync();
+
+    assert.equal(first.success, false);
+    assert.deepEqual(first.binariesWritten, ['gluesync-linux-amd64']);
+    assert.equal(first.hostSetup, 'skipped');
+    assert.equal(
+      await readFile(join(state.root, 'run.sh'), 'utf8'),
+      OLD_RUN_SH,
+    );
+    await rm(blocked, { recursive: true });
+
+    const second = await sync();
+
+    assert.equal(second.success, true);
+    assert.equal(second.runShWritten, true);
+    assert.equal(second.hostSetup, 'done');
+  });
+
+  it('remembers an old kit before it writes the first binary', async () => {
+    await writeBundle('1.4.2.425');
+    await writeOldKit();
+    const marker = join(state.root, '.gluesync-control-migrated');
+    const wroteBefore: boolean[] = [];
+
+    await sync({
+      logger: {
+        ...noopLogger,
+        info: (_, message) => {
+          if (message?.includes('wrote gluesync-linux')) {
+            wroteBefore.push(existsSync(marker));
+          }
+        },
+      },
+    });
+
+    assert.deepEqual(wroteBefore, [true, true]);
+  });
+
+  it('writes no binary when the migration cannot be recorded', async () => {
+    await writeBundle('1.4.2.425');
+    await writeOldKit();
+    await symlink(
+      join(state.dir, 'missing', 'marker'),
+      join(state.root, '.gluesync-control-migrated'),
+    );
+
+    const result = await sync();
+
+    assert.equal(result.success, false);
+    assert.deepEqual(result.binariesWritten, []);
+    assert.equal(
+      await readFile(join(state.root, 'run.sh'), 'utf8'),
+      OLD_RUN_SH,
+    );
   });
 
   it('writes the shim at a later start, once the binary runs', async () => {
