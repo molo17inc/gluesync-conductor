@@ -909,7 +909,8 @@ const startDockerProxy = () => {
   } catch {
     /* not there */
   }
-  const server = net.createServer(client => {
+  // Half-open, as the daemon: `docker run` closes its side at once and reads the output afterwards
+  const server = net.createServer({ allowHalfOpen: true }, client => {
     const mode = current();
     if (mode === 'refuse') {
       client.destroy();
@@ -921,7 +922,7 @@ const startDockerProxy = () => {
       return;
     }
     const connect = () => {
-      const upstream = net.connect(upstreamPath);
+      const upstream = net.connect({ path: upstreamPath, allowHalfOpen: true });
       upstream.on('error', () => client.destroy());
       client.on('error', () => upstream.destroy());
       upstream.pipe(client);

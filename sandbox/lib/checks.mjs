@@ -11,6 +11,7 @@ import { pipelineChecks } from './pipelineMaintenance.mjs';
 import { courierChecks } from './courierInbound.mjs';
 import { controlOperationChecks } from './controlOperation.mjs';
 import { imagePruneChecks } from './imagePrune.mjs';
+import { kitControlChecks } from './kitControl.mjs';
 import { cpuChecks } from './cpuWithoutAvx2.mjs';
 
 // severity is what a failure means; it defaults to 'fail'.
@@ -846,6 +847,7 @@ const featureChecks = ({ it, plan, conductorLogs }) => [
   ...(plan.courierInbound ? courierChecks(it).map(s => result('courier', s.id, s.ok, s.detail, s.severity)) : []),
   ...(plan.controlOperation ? controlOperationChecks(it).map(s => result('control', s.id, s.ok, s.detail, s.severity)) : []),
   ...(plan.imagePrune ? imagePruneChecks(it).map(s => result('images', s.id, s.ok, s.detail, s.severity)) : []),
+  ...(plan.kitControl ? kitControlChecks(it).map(s => result('kit-control', s.id, s.ok, s.detail, s.severity)) : []),
   ...(plan.cpuWithoutAvx2 ? cpuChecks(it, conductorLogs).map(s => result('cpu', s.id, s.ok, s.detail, s.severity)) : []),
 ];
 

@@ -31,6 +31,7 @@
 //   courierInbound  the courier-inbound profile: steps recorded in it.courier (see courierInbound.mjs)
 //   controlOperation  the control-operation-hold profile: steps recorded in it.control (see controlOperation.mjs)
 //   imagePrune    the image-prune-scope profile: evidence recorded in it.imagePrune (see imagePrune.mjs)
+//   kitControl    the kit-control-migration profile: evidence recorded in it.kitControl (see kitControl.mjs)
 //   cpuWithoutAvx2  the cpu-without-avx2 profile: evidence recorded in it.cpu (see cpuWithoutAvx2.mjs)
 //   faultActive   (on the profile, not the plan) (ctx, it) => boolean | Promise<boolean>: true while the
 //                 profile's Docker fault is in effect. The driver waits for it to end before it judges
@@ -53,6 +54,7 @@ import { DR_REFUSED_TEXT, enableDrByHand, guardOnSingleServices, guidedSetup } f
 import { courierInbound } from './courierInbound.mjs';
 import { controlOperationHold } from './controlOperation.mjs';
 import { recordPrune, seedBystanders } from './imagePrune.mjs';
+import { makeOldKit, recordMigration } from './kitControl.mjs';
 import { fakeCpuWithoutAvx2, restoreCpu } from './cpuWithoutAvx2.mjs';
 import { logUploadWithVoucher } from './logUpload.mjs';
 import {
@@ -1023,6 +1025,15 @@ export const PROFILES = [
     plan: () => ({ expect: 'updated', cpuWithoutAvx2: true, expectedDrift: [{ service: 'gluesync-conductor', key: 'volumes' }] }),
     before: fakeCpuWithoutAvx2,
     after: restoreCpu,
+  },
+  {
+    name: 'kit-control-migration',
+    description:
+      "Before the update the kit is made an old one: its old scripts, no Gluesync Control, no gluesync command on the host. The conductor that the update starts must deliver the binaries, the link and the run.sh shim, move the old scripts to .legacy byte for byte, link gluesync on the host's PATH through its helper, and log that without systemd the timers are not enabled. A restart must then change nothing.",
+    // The runner restarts the conductor once after the update
+    plan: () => ({ expect: 'updated', kitControl: true, expectConductorRestarts: 1 }),
+    before: makeOldKit,
+    after: recordMigration,
   },
   {
     name: 'conductor-bad-release',
