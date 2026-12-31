@@ -99,8 +99,8 @@ const shellQuote = (value: string): string =>
 
 /**
  * POSIX sh that runs on the Docker host (in its namespaces). Mirrors gs_install_control of the Linux installer:
- * gluesync on the PATH (over a link, never over a file or a folder), sudo's secure_path case, and the daily self-update
- * when systemd is there.
+ * gluesync on the PATH (over a link, never over a file or a folder), sudo's secure_path case, and with systemd the daily
+ * self-update and the hourly disk check (which only warns: without it the setup is still done).
  */
 export const buildHostSetupScript = (hostKitPath: string): string =>
   [
@@ -135,13 +135,17 @@ export const buildHostSetupScript = (hostKitPath: string): string =>
     'if [ -d /run/systemd/system ]; then',
     '  "$H/gluesync" self-update --enable-auto || exit 1',
     '  echo "daily automatic update enabled"',
+    '  if "$H/gluesync" disk-check --enable-auto; then echo "hourly disk check enabled"; else echo "could not enable the hourly disk check"; fi',
     'else',
-    '  echo "no systemd: daily automatic update not enabled"',
+    '  echo "no systemd: daily automatic update and hourly disk check not enabled"',
     'fi',
     'exit 0',
   ].join('\n');
 
-/** The docker run of the privileged helper that enters the host namespaces to run the script. */
+/**
+ * The docker run of the privileged helper that enters the host namespaces to run the script. No socket is mounted: the
+ * script uses the host's own, and the path of a mount must exist (/var/run/docker.sock does not on a host with only Podman).
+ */
 export const buildHostSetupArgs = (
   image: string,
   hostKitPath: string,
@@ -151,8 +155,6 @@ export const buildHostSetupArgs = (
   '--privileged',
   '--pid=host',
   '--net=host',
-  '-v',
-  '/var/run/docker.sock:/var/run/docker.sock',
   image,
   'nsenter',
   '-t',
@@ -563,7 +565,7 @@ const resolveHelperImage = async (
   return options.fallbackHelperImage;
 };
 
-/** Step 6: the host side (PATH link, daily self-update) of an old kit that was just migrated. */
+/** Step 6: the host side (PATH link, daily self-update, hourly disk check) of an old kit that was just migrated. */
 const runHostSetup = async (
   options: SyncKitControlOptions,
   ownRuns: boolean,
@@ -614,7 +616,7 @@ const runHostSetup = async (
       stderr: result.stderr.trim(),
       stdout: result.stdout.trim(),
     },
-    `${LOG_PREFIX} host setup failed, it is retried at the next start. To do it by hand on the host: sudo ln -sfn ${hostKitPath}/gluesync /usr/local/bin/gluesync && sudo ${hostKitPath}/gluesync self-update --enable-auto`,
+    `${LOG_PREFIX} host setup failed, it is retried at every start until ${HOST_SETUP_MARKER} is in the kit folder. To do it by hand on the host: sudo ln -sfn ${hostKitPath}/gluesync /usr/local/bin/gluesync && sudo ${hostKitPath}/gluesync self-update --enable-auto && sudo ${hostKitPath}/gluesync disk-check --enable-auto && sudo touch ${hostKitPath}/${HOST_SETUP_MARKER}`,
   );
   return 'failed';
 };

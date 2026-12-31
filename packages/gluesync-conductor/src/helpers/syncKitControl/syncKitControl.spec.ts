@@ -130,19 +130,18 @@ describe('buildHostSetupArgs / buildHostSetupScript', () => {
   it('builds the privileged nsenter helper run', () => {
     const args = buildHostSetupArgs('sha256:abc', HOST_PATH);
 
-    assert.deepEqual(args.slice(0, 10), [
+    // No mount: a host with only Podman has no /var/run/docker.sock, and the run would fail
+    assert.deepEqual(args.slice(0, 8), [
       'run',
       '--rm',
       '--privileged',
       '--pid=host',
       '--net=host',
-      '-v',
-      '/var/run/docker.sock:/var/run/docker.sock',
       'sha256:abc',
       'nsenter',
       '-t',
     ]);
-    assert.deepEqual(args.slice(10, 19), [
+    assert.deepEqual(args.slice(8, 17), [
       '1',
       '-m',
       '-u',
@@ -153,8 +152,8 @@ describe('buildHostSetupArgs / buildHostSetupScript', () => {
       'sh',
       '-c',
     ]);
-    assert.equal(args[19], buildHostSetupScript(HOST_PATH));
-    assert.equal(args.length, 20);
+    assert.equal(args[17], buildHostSetupScript(HOST_PATH));
+    assert.equal(args.length, 18);
   });
 
   it('quotes the host path and is valid sh', () => {
@@ -173,7 +172,7 @@ describe('buildHostSetupArgs / buildHostSetupScript', () => {
       buildHostSetupScript(join(dir, 'kit'))
         .replace('BIN_DIR=/usr/local/bin', `BIN_DIR=${dir}/bin`)
         .replace('SUDO_BIN_DIR=/usr/bin', `SUDO_BIN_DIR=${dir}/sudo-bin`)
-        .replace('/run/systemd/system', join(dir, 'no-systemd')),
+        .replace('/run/systemd/system', join(dir, 'systemd')),
     ]).toString();
 
   const withHost = async (
@@ -189,6 +188,59 @@ describe('buildHostSetupArgs / buildHostSetupScript', () => {
       await rm(dir, { recursive: true, force: true });
     }
   };
+
+  // A host with systemd, and a Gluesync Control that records its calls and fails the given command
+  const fakeControl = async (dir: string, failing: string): Promise<string> => {
+    const calls = join(dir, 'calls');
+    await mkdir(join(dir, 'systemd'));
+    await mkdir(join(dir, 'kit'));
+    await writeFile(
+      join(dir, 'kit', 'gluesync'),
+      `#!/bin/sh\necho "$*" >> '${calls}'\n[ "$1" != '${failing}' ]\n`,
+      { mode: 0o755 },
+    );
+    return calls;
+  };
+
+  it('turns on the daily update and the hourly disk check with systemd', async () => {
+    await withHost(async dir => {
+      const calls = await fakeControl(dir, 'none');
+
+      const output = runScript(dir);
+
+      assert.equal(
+        await readFile(calls, 'utf8'),
+        'self-update --enable-auto\ndisk-check --enable-auto\n',
+      );
+      assert.ok(output.includes('daily automatic update enabled'));
+      assert.ok(output.includes('hourly disk check enabled'));
+    });
+  });
+
+  it('is done without the hourly disk check, not without the daily update', async () => {
+    await withHost(async dir => {
+      await fakeControl(dir, 'disk-check');
+
+      assert.ok(
+        runScript(dir).includes('could not enable the hourly disk check'),
+      );
+    });
+    await withHost(async dir => {
+      const calls = await fakeControl(dir, 'self-update');
+
+      assert.throws(() => runScript(dir));
+      assert.equal(
+        await readFile(calls, 'utf8'),
+        'self-update --enable-auto\n',
+      );
+    });
+  });
+
+  it('enables neither without systemd', async () => {
+    await withHost(async dir => {
+      assert.ok(runScript(dir).includes('no systemd'));
+    });
+  });
 
   it('links gluesync on the PATH, over the link of another install too', async () => {
     await withHost(async (dir, gluesync) => {
@@ -737,11 +789,26 @@ describe('syncKitControl', () => {
     await writeBundle('1.4.2.425');
     await writeOldKit();
 
+    const warnings: string[] = [];
     const failing = await sync({
       run: runner({ code: 1, stdout: '', stderr: 'boom' }),
+      logger: {
+        ...noopLogger,
+        warn: (...args: ReadonlyArray<unknown>) => {
+          warnings.push(String(args.at(-1)));
+        },
+      },
     });
 
     assert.equal(failing.hostSetup, 'failed');
+    // Rootless Podman never lets the helper in: the commands do all of it, the marker that ends the retries too
+    assert.ok(
+      warnings.some(line =>
+        line.endsWith(
+          `sudo ln -sfn ${HOST_PATH}/gluesync /usr/local/bin/gluesync && sudo ${HOST_PATH}/gluesync self-update --enable-auto && sudo ${HOST_PATH}/gluesync disk-check --enable-auto && sudo touch ${HOST_PATH}/.gluesync-control-host-setup`,
+        ),
+      ),
+    );
     assert.equal(
       await exists(join(state.root, '.gluesync-control-host-setup')),
       false,
