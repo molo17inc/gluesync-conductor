@@ -160,6 +160,8 @@ const HELD_ROUTES = [
       'POST /disaster-recovery/setup/pairing-code',
       'POST /disaster-recovery/setup/join',
       'POST /disaster-recovery/disable',
+      'GET /disaster-recovery/proxy-certificate',
+      'POST /disaster-recovery/proxy-certificate',
     ],
   },
 ] as const;

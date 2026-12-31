@@ -4627,11 +4627,11 @@
             }
           },
           "503": {
-            "description": "Docker is not answering, so compose cannot be told from swarm yet.",
+            "description": "Docker is not answering, so compose cannot be told from swarm yet. Or Gluesync Control is updating, restoring or rolling back the stack, so the compose file is left to it (`diagnosis.code` CONTROL_OPERATION_RUNNING): try again when it has finished.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Docker is not answering, so compose cannot be told from swarm yet.",
+                  "description": "Docker is not answering, so compose cannot be told from swarm yet. Or Gluesync Control is updating, restoring or rolling back the stack, so the compose file is left to it (`diagnosis.code` CONTROL_OPERATION_RUNNING): try again when it has finished.",
                   "type": "object",
                   "required": [
                     "success",
@@ -4930,11 +4930,11 @@
             }
           },
           "503": {
-            "description": "Docker is not answering, so compose cannot be told from swarm yet.",
+            "description": "Docker is not answering, so compose cannot be told from swarm yet. Or Gluesync Control is updating, restoring or rolling back the stack, so the compose file is left to it (`diagnosis.code` CONTROL_OPERATION_RUNNING): try again when it has finished.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Docker is not answering, so compose cannot be told from swarm yet.",
+                  "description": "Docker is not answering, so compose cannot be told from swarm yet. Or Gluesync Control is updating, restoring or rolling back the stack, so the compose file is left to it (`diagnosis.code` CONTROL_OPERATION_RUNNING): try again when it has finished.",
                   "type": "object",
                   "required": [
                     "success",
