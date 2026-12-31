@@ -187,7 +187,7 @@ const certsFileOf = (traefikYaml: string | null): string => {
     : DEFAULT_CERTS_FILE;
 };
 
-const readIfExists = async (path: string): Promise<string | null> =>
+const readIfExists = (path: string): Promise<string | null> =>
   readFile(path, 'utf8').catch(() => null);
 
 /**
