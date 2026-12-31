@@ -267,9 +267,9 @@ the kit, where Core Hub, Chronos, Conductor and the agents write, and in
 `.conductor/helper-logs`, where the Windows helpers of Conductor write. It
 deletes nothing in the rest of the kit folder. `COLLECT_LOGS_DELETE_OLD=false`
 (default `true`) turns this cleanup off. The legacy script, run when a
-collection without a voucher fails, does not read this variable: it cleans the
-`logs` folder too, when the kit has a compose file, and on Linux its own
-`collect-logs-debug-*.log` files at the root of the kit.
+collection without a voucher fails, reads this variable too. It cleans the same
+folders, only when the kit has a compose file, and on Linux also its own
+`collect-logs-debug-*.log` files.
 
 **Request body** (all fields optional):
 
