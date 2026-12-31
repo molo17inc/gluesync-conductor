@@ -263,11 +263,12 @@ into an archive and sends it to MOLO17 support.
 
 Before it collects, it deletes the Gluesync logs older than 30 days: the `.log`,
 `.err` and `.log.gz` files and the rotated `.log.N` files in the `logs` folder of
-the kit, where Core Hub, Chronos, Conductor and the agents write. It deletes
-nothing in the rest of the kit folder. `COLLECT_LOGS_DELETE_OLD=false` (default
-`true`) turns this cleanup off. The legacy script, run when a collection without
-a voucher fails, cleans the same files and its own `collect-logs-debug-*.log`
-files next to it, and does not read this variable.
+the kit, where Core Hub, Chronos, Conductor and the agents write, and in
+`.conductor/helper-logs`, where the Windows helpers of Conductor write. It
+deletes nothing in the rest of the kit folder. `COLLECT_LOGS_DELETE_OLD=false`
+(default `true`) turns this cleanup off. The legacy script, run when a
+collection without a voucher fails, does not read this variable: it cleans the
+`logs` folder too, when the kit has a compose file.
 
 **Request body** (all fields optional):
 

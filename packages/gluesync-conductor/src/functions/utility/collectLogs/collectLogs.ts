@@ -47,6 +47,7 @@ import {
 } from './supportPortalUpload';
 import { normalizeTicketKey, normalizeVoucher } from './supportVoucher';
 import getRootPath from '../../../helpers/getRootPath/getRootPath';
+import { HELPER_LOG_DIR } from '../../../helpers/autoReboot/windowsHelper';
 import axiosWithRetry from '../../../utils/axiosWithRetry';
 import collectLogsByScript from '../../../helpers/collectLogsByScript/collectLogsByScript';
 import buildLocalErrorReply from '../../../diagnosis/buildLocalErrorReply';
@@ -628,11 +629,11 @@ const tryReadFile = async (filePath: string): Promise<string> => {
 };
 
 /**
- * Deletes the Gluesync logs older than 30 days. Core Hub, Chronos,
- * Conductor and the agents write in the logs folder of the kit; nothing is
- * deleted outside it, since the kit folder can also hold other data (a database's
- * redo logs are often named *.log too). COLLECT_LOGS_DELETE_OLD=false turns
- * the cleanup off.
+ * Deletes the Gluesync logs older than 30 days. Core Hub, Chronos, Conductor
+ * and the agents write in the logs folder of the kit, and the Windows helpers
+ * of Conductor in HELPER_LOG_DIR. Nothing is deleted elsewhere: the kit folder
+ * can also hold other data (a database's redo logs are often named *.log too).
+ * COLLECT_LOGS_DELETE_OLD=false turns the cleanup off.
  */
 const deleteOldLogs = async (
   searchDir: string,
@@ -644,12 +645,18 @@ const deleteOldLogs = async (
   }
 
   try {
-    const logFiles = await collectFilesRecursively(
-      join(searchDir, 'logs'),
-      // .log.gz: archives of Core Hub. .log.1, .log.2...: rotated by Chronos.
-      filePath => /\.(?:log|err|log\.gz|log\.\d+)$/i.test(filePath),
-      { isWindows },
-    );
+    const logFiles = (
+      await Promise.all(
+        ['logs', HELPER_LOG_DIR].map(dir =>
+          collectFilesRecursively(
+            join(searchDir, dir),
+            // .log.gz: archives of Core Hub. .log.1, .log.2...: rotated by Chronos.
+            filePath => /\.(?:log|err|log\.gz|log\.\d+)$/i.test(filePath),
+            { isWindows },
+          ),
+        ),
+      )
+    ).flat();
 
     const now = Date.now();
 

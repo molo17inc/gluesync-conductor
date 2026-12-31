@@ -1128,7 +1128,7 @@ describe('collectLogsInternally', () => {
     return { root, searchDir, capture };
   };
 
-  it('deletes the logs older than 30 days only in the logs folder of the kit', async () => {
+  it('deletes the logs older than 30 days only in the log folders of the kit', async () => {
     const env = setup();
     const write = (name: string, ageDays: number): string => {
       const file = path.join(env.searchDir, name);
@@ -1148,11 +1148,13 @@ describe('collectLogsInternally', () => {
       'logs/chronos/chronos.log.1',
       'logs/chronos/job_42.log.10',
       'logs/mssql-source/agent.log',
+      '.conductor/helper-logs/restart-all-1577836800000.log',
     ].map(name => write(name, 40));
     const kept = [
       write('oracle/data/redo01.log', 40),
       write('data/core-hub/state.log', 40),
       write('mine.err', 40),
+      write('.conductor/other.log', 40),
       write('backup/app.log.gz', 40),
       write('logs/chronos/notes.txt', 40),
       write('logs/chronos/recent.log.1', 20),
