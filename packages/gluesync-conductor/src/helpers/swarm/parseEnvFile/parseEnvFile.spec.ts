@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import assertLinear from '../../../testing/assertLinear';
 import parseEnvFile from './parseEnvFile';
 
 describe('parseEnvFile', () => {
@@ -69,18 +70,19 @@ describe('parseEnvFile', () => {
 
   it('reads long lines of spaces and quotes in linear time', () => {
     const spaces = ' '.repeat(200_000);
-    const started = Date.now();
 
     assert.deepEqual(
-      parseEnvFile(
-        [
-          `A=x${spaces}y`,
-          `B${spaces}`,
-          `export${spaces}`,
-          `C=${spaces}#`,
-          `D=${'"'.repeat(200_000)}`,
-          `E=${"'".repeat(200_000)} x`,
-        ].join('\n'),
+      assertLinear(() =>
+        parseEnvFile(
+          [
+            `A=x${spaces}y`,
+            `B${spaces}`,
+            `export${spaces}`,
+            `C=${spaces}#`,
+            `D=${'"'.repeat(200_000)}`,
+            `E=${"'".repeat(200_000)} x`,
+          ].join('\n'),
+        ),
       ),
       {
         A: `x${spaces}y`,
@@ -89,7 +91,6 @@ describe('parseEnvFile', () => {
         E: "'".repeat(199_998),
       },
     );
-    assert.ok(Date.now() - started < 2000);
   });
 
   it('lets a later line win', () => {

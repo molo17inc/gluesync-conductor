@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import assertLinear from '../../testing/assertLinear';
 import {
   DR_ENV_FILE_NAME,
   STOP_GRACE_PERIOD,
@@ -19,18 +20,6 @@ const targets: DisasterRecoveryTargets = {
   chronos: 'gluesync-chronos',
   windows: false,
   controlScheme: 'http',
-};
-
-// CPU time of a call, in ms. The "no backtracking" checks below measure CPU, not the wall clock: a busy CI
-// runner stretched a linear 200k-character pass past 1 s of wall time. A backtracking pattern on these inputs
-// needs minutes of CPU (quadratic or worse), so 5 s of CPU still tells the two apart.
-const NO_BACKTRACKING_CPU_MS = 5000;
-const cpuMs = (run: () => void): number => {
-  const before = process.cpuUsage();
-  run();
-  const { user, system } = process.cpuUsage(before);
-
-  return (user + system) / 1000;
 };
 
 const ENV_FILES = [
@@ -481,16 +470,14 @@ describe('applyDisasterRecoveryCompose', () => {
       '1'.repeat(200_000),
     ].forEach(value => {
       hub.stop_grace_period = value;
-      let after: any;
-      const spent = cpuMs(() => {
-        after = applyDisasterRecoveryCompose(compose, targets);
-      });
+      const after: any = assertLinear(() =>
+        applyDisasterRecoveryCompose(compose, targets),
+      );
 
       assert.equal(
         after.services['gluesync-core-hub'].stop_grace_period,
         value,
       );
-      assert.ok(spent < NO_BACKTRACKING_CPU_MS, 'it must not backtrack');
     });
 
     // and a long one that is a duration is summed
@@ -537,16 +524,14 @@ describe('applyDisasterRecoveryCompose', () => {
       {
         type: 'volume',
         source: 'chronos-data',
-        target: `/app/data${'/'.repeat(100_000)}x`,
+        target: `/app/data${'/'.repeat(300_000)}x`,
       },
     ];
-    let blocker: unknown;
-    const spent = cpuMs(() => {
-      blocker = findDisasterRecoveryBlocker(compose, targets);
-    });
 
-    assert.notEqual(blocker, null);
-    assert.ok(spent < NO_BACKTRACKING_CPU_MS, 'it must not backtrack');
+    assert.notEqual(
+      assertLinear(() => findDisasterRecoveryBlocker(compose, targets)),
+      null,
+    );
   });
 
   it('takes the Windows layout: Windows paths and the Windows root folder', () => {
