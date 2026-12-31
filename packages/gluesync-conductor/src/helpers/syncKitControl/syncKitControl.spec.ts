@@ -29,6 +29,7 @@ import syncKitControl, {
   buildHostSetupScript,
   compareVersions,
   parseVersion,
+  runCommand,
 } from './syncKitControl';
 
 type Call = Readonly<{ cmd: string; args: ReadonlyArray<string> }>;
@@ -78,6 +79,32 @@ describe('compareVersions', () => {
     assert.equal(compareVersions('1.4', '1.4.0.0'), 0);
     assert.ok(compareVersions('1.4.0.1', '1.4') > 0);
     assert.ok(compareVersions('1.4', '1.4.1') < 0);
+  });
+});
+
+describe('runCommand', () => {
+  it('resolves with a failure for a file the system cannot execute', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kit-control-run-'));
+
+    try {
+      const garbage = join(dir, 'gluesync-linux-amd64');
+      await writeFile(garbage, '\x7fELFgarbage');
+      await chmod(garbage, 0o755);
+
+      const result = await runCommand(garbage, ['--version']);
+
+      assert.notEqual(result.code, 0);
+      assert.notEqual(result.stderr, '');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('returns the exit code and the output', async () => {
+    const result = await runCommand('sh', ['-c', 'echo out; exit 3']);
+
+    assert.equal(result.code, 3);
+    assert.equal(result.stdout, 'out\n');
   });
 });
 
@@ -403,11 +430,66 @@ describe('syncKitControl', () => {
     );
     assert.deepEqual(result.legacyMoved, []);
     assert.equal(await exists(join(state.root, 'stop.sh')), true);
-    assert.equal(
-      await exists(join(state.root, '.legacy', TIMESTAMP, 'stop.sh')),
-      false,
-    );
     assert.equal(result.migrated, false);
+
+    // The old run.sh is what still starts this kit
+    assert.equal(result.runShWritten, false);
+    assert.equal(
+      await readFile(join(state.root, 'run.sh'), 'utf8'),
+      OLD_RUN_SH,
+    );
+    assert.equal(await exists(join(state.root, '.legacy')), false);
+  });
+
+  it('writes the shim at a later start, once the binary runs', async () => {
+    await writeBundle('1.4.2.425');
+    await installBinaries('0', 'BROKEN binary\n');
+    await writeOldKit();
+    await sync();
+    await installBinaries('1.4.2.425');
+
+    const result = await sync();
+
+    assert.equal(result.runShWritten, true);
+    assert.equal(await readFile(join(state.root, 'run.sh'), 'utf8'), SHIM);
+    assert.equal(
+      await readFile(join(state.root, '.legacy', TIMESTAMP, 'run.sh'), 'utf8'),
+      OLD_RUN_SH,
+    );
+  });
+
+  it('keeps run.sh and the host as they are when the binary it wrote does not run', async () => {
+    await writeBundle('1.4.2.425');
+    await writeFile(
+      join(state.bundle, 'gluesync-linux-amd64'),
+      'BROKEN binary\n',
+    );
+    await writeOldKit();
+
+    const result = await sync();
+
+    assert.equal(result.runShWritten, false);
+    assert.equal(
+      await readFile(join(state.root, 'run.sh'), 'utf8'),
+      OLD_RUN_SH,
+    );
+    assert.equal(result.hostSetup, 'skipped');
+    assert.deepEqual(dockerRuns(), []);
+  });
+
+  it('keeps the old run.sh when the shim cannot be written', async () => {
+    await writeBundle('1.4.2.425');
+    await writeOldKit();
+    // The temporary file of the shim cannot be created over a folder
+    await mkdir(join(state.root, `.run.sh.tmp-${process.pid}`));
+
+    const result = await sync();
+
+    assert.equal(result.runShWritten, false);
+    assert.equal(
+      await readFile(join(state.root, 'run.sh'), 'utf8'),
+      OLD_RUN_SH,
+    );
   });
 
   it('never replaces a gluesync that is not a symlink', async () => {

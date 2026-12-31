@@ -39,6 +39,7 @@ import {
 } from './helpers/composeFile/guardComposeAtStartup/guardComposeAtStartup';
 import healConductorConf from './helpers/healConductorConf/healConductorConf';
 import syncCollectLogsScripts from './helpers/syncCollectLogsScripts/syncCollectLogsScripts';
+import chooseKitScriptsSync from './helpers/syncKitControl/chooseKitScriptsSync';
 import syncKitControl from './helpers/syncKitControl/syncKitControl';
 import upAdoptedServices from './helpers/upAdoptedServices/upAdoptedServices';
 import healProxyErrorPages from './helpers/healProxyErrorPages/healProxyErrorPages';
@@ -294,25 +295,25 @@ const syncCollectLogsAtStartup = async (
   }
 };
 
-/**
- * Windows and Swarm: refresh the collect-logs script in the kit folder. Linux on
- * Compose: Gluesync Control (binaries, link, run.sh shim) replaces the old kit
- * scripts. Its host setup binds the kit folder from BASE_PATH, so it waits for
- * the next start when that is not final.
- */
+/** Refreshes the scripts of the kit folder, or delivers Gluesync Control in their place (see chooseKitScriptsSync). */
 const syncKitScriptsAtStartup = async (
   orchestrator: DecidedOrchestrator,
   basePathFinal: boolean,
   logger: Readonly<ReturnType<typeof getLogger>>,
 ): Promise<void> => {
-  const isWindows = process.env.IS_WINDOWS?.toLowerCase() === 'true';
+  const choice = chooseKitScriptsSync({
+    isWindows: process.env.IS_WINDOWS?.toLowerCase() === 'true',
+    mode: orchestrator?.mode,
+    basePathFinal,
+    env: process.env,
+  });
 
-  if (isWindows || orchestrator?.mode === 'swarm') {
+  if (choice === 'collect-logs') {
     await syncCollectLogsAtStartup(logger);
     return;
   }
 
-  if (!orchestrator || !basePathFinal) {
+  if (choice === 'undecided') {
     logger.warn(
       '[kit-control-sync] skipped: Docker did not answer, so compose or swarm, or the host project directory, is unknown',
     );

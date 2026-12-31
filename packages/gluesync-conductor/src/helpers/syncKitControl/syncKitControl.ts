@@ -152,33 +152,41 @@ export const buildHostSetupArgs = (
   buildHostSetupScript(hostKitPath),
 ];
 
-const defaultRun: CommandRunner = (cmd, args, opts) =>
-  new Promise<CommandResult>(resolve => {
-    execFile(
-      cmd,
-      [...args],
-      {
-        timeout: opts?.timeoutMs ?? VERSION_TIMEOUT_MS,
-        maxBuffer: 4 * 1024 * 1024,
-      },
-      (error, stdout, stderr) => {
-        const code = (() => {
-          if (!error) {
-            return 0;
-          }
-          const errorCode = (error as NodeJS.ErrnoException).code;
-          return typeof errorCode === 'number' && errorCode !== 0
-            ? errorCode
-            : -1;
-        })();
+const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
 
-        resolve({
-          code,
-          stdout: String(stdout),
-          stderr: error && !stderr ? error.message : String(stderr),
-        });
-      },
-    );
+/** Runs a program; a file the system cannot execute is a failed run too (execFile throws for it, not the callback). */
+export const runCommand: CommandRunner = (cmd, args, opts) =>
+  new Promise<CommandResult>(resolve => {
+    try {
+      execFile(
+        cmd,
+        [...args],
+        {
+          timeout: opts?.timeoutMs ?? VERSION_TIMEOUT_MS,
+          maxBuffer: 4 * 1024 * 1024,
+        },
+        (error, stdout, stderr) => {
+          const code = (() => {
+            if (!error) {
+              return 0;
+            }
+            const errorCode = (error as NodeJS.ErrnoException).code;
+            return typeof errorCode === 'number' && errorCode !== 0
+              ? errorCode
+              : -1;
+          })();
+
+          resolve({
+            code,
+            stdout: String(stdout),
+            stderr: error && !stderr ? error.message : String(stderr),
+          });
+        },
+      );
+    } catch (error) {
+      resolve({ code: -1, stdout: '', stderr: errorMessage(error) });
+    }
   });
 
 const pathExists = (path: string): Promise<boolean> =>
@@ -229,9 +237,6 @@ const formatTimestamp = (isoDate: string): string =>
     .replace(/\.\d+Z$/, '')
     .replace(/[-:]/g, '')
     .replace('T', '-');
-
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
 
 /** Runs one step; a failure is logged and the step falls back, so the following steps still run. */
 const attempt = async <T>(
@@ -437,35 +442,36 @@ const createLegacyMover = (
   };
 };
 
-/** Step 3: run.sh is the shim. An old run.sh goes to .legacy first. Returns true when the shim was written. */
+/**
+ * Step 3: run.sh is the shim, only once the binary of this CPU has proven it runs here: the shim starts the kit through
+ * it. An old run.sh is copied to .legacy, then replaced in one rename, so the kit always has a run.sh. Returns true when
+ * the shim was written.
+ */
 const ensureRunSh = async (
-  { options, bundle, ownArch }: Context,
-  moveToLegacy: LegacyMover,
+  { options, bundle }: Context,
+  timestamp: string,
 ): Promise<boolean> => {
   const { rootFolder, logger } = options;
-
-  if (!(await pathExists(join(rootFolder, binaryName(ownArch))))) {
-    logger.warn(
-      `${LOG_PREFIX} no Gluesync Control binary for this CPU in the kit, run.sh left as it is`,
-    );
-    return false;
-  }
-
-  const current = await readTextOrNull(join(rootFolder, 'run.sh'));
+  const runSh = join(rootFolder, 'run.sh');
+  const current = await readTextOrNull(runSh);
 
   if (current?.includes(RUN_SH_SHIM_MARKER)) {
     return false;
   }
 
-  if (await pathExists(join(rootFolder, 'run.sh'))) {
-    await moveToLegacy('run.sh');
+  if (await pathExists(runSh)) {
+    const legacyDir = join(rootFolder, LEGACY_DIR_NAME, timestamp);
+    await mkdir(legacyDir, { recursive: true });
+    await cp(runSh, join(legacyDir, 'run.sh'), {
+      preserveTimestamps: true,
+      verbatimSymlinks: true,
+    });
+    logger.info(
+      `${LOG_PREFIX} copied the old run.sh to ${LEGACY_DIR_NAME}/${timestamp}`,
+    );
   }
 
-  await installFile(
-    join(bundle.dir, 'run.sh'),
-    join(rootFolder, 'run.sh'),
-    0o755,
-  );
+  await installFile(join(bundle.dir, 'run.sh'), runSh, 0o755);
   logger.info(`${LOG_PREFIX} wrote the run.sh shim`);
   return true;
 };
@@ -517,6 +523,7 @@ const resolveHelperImage = async (
 /** Step 6: the host side (PATH link, daily self-update) of an old kit that was just migrated. */
 const runHostSetup = async (
   options: SyncKitControlOptions,
+  ownRuns: boolean,
 ): Promise<HostSetupOutcome> => {
   const { rootFolder, hostKitPath, logger, run, now } = options;
 
@@ -527,6 +534,13 @@ const runHostSetup = async (
 
   if (!migrated || done) {
     return 'not-needed';
+  }
+
+  if (!ownRuns) {
+    logger.warn(
+      `${LOG_PREFIX} host setup skipped until the Gluesync Control binary of this CPU runs`,
+    );
+    return 'skipped';
   }
 
   if (!hostKitPath || !isAbsolute(hostKitPath)) {
@@ -637,21 +651,23 @@ const sync = async (
     () => ensureLink(context),
     false,
   );
-  const runShWritten = await attempt(
-    logger,
-    'writing the run.sh shim',
-    () => ensureRunSh(context, moveToLegacy),
-    false,
-  );
 
   const ownRuns = !binaries.failed && binaries.ownVersion !== null;
+  const runShWritten =
+    ownRuns &&
+    (await attempt(
+      logger,
+      'writing the run.sh shim',
+      () => ensureRunSh(context, timestamp),
+      false,
+    ));
   const legacyMoved = ownRuns
     ? await moveLegacyFiles(options, moveToLegacy)
     : [];
 
   if (!ownRuns) {
     logger.warn(
-      `${LOG_PREFIX} the Gluesync Control binary of this CPU did not run here, old scripts are left in place`,
+      `${LOG_PREFIX} the Gluesync Control binary of this CPU did not run here, run.sh and the old scripts are left in place`,
     );
   }
 
@@ -676,7 +692,7 @@ const sync = async (
   const hostSetup = await attempt<HostSetupOutcome>(
     logger,
     'host setup',
-    () => runHostSetup(options),
+    () => runHostSetup(options, ownRuns),
     'failed',
   );
 
@@ -712,7 +728,7 @@ const syncKitControl = async (
       fallbackHelperImage:
         process.env.HELPER_IMAGE_LINUX || DEFAULT_HELPER_IMAGE,
       now: () => new Date(),
-      run: defaultRun,
+      run: runCommand,
       ...overrides,
       logger,
     });
