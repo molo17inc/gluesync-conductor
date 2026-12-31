@@ -8,6 +8,7 @@ const MAX_CPU_MS = 5000;
 /**
  * Runs `work` on an input long enough for quadratic code to stand out, and
  * fails when it used more CPU than linear code can.
+ * It measures after the work has returned: it cannot stop work that never ends.
  */
 const assertLinear = <T>(work: () => T): T => {
   const before = process.cpuUsage();
