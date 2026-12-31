@@ -628,16 +628,21 @@ const tryReadFile = async (filePath: string): Promise<string> => {
 };
 
 /**
- * Deletes the Gluesync logs older than 30 days. Core Hub, Chronos and
- * Conductor all write in the logs folder of the kit; nothing is deleted
- * outside it, since the kit folder can also hold other data (a database's
- * redo logs are often named *.log too).
+ * Deletes the Gluesync logs older than 30 days. Core Hub, Chronos,
+ * Conductor and the agents write in the logs folder of the kit; nothing is
+ * deleted outside it, since the kit folder can also hold other data (a database's
+ * redo logs are often named *.log too). COLLECT_LOGS_DELETE_OLD=false turns
+ * the cleanup off.
  */
 const deleteOldLogs = async (
   searchDir: string,
   isWindows: boolean,
   logger?: Logger,
 ): Promise<void> => {
+  if (process.env.COLLECT_LOGS_DELETE_OLD?.toLowerCase() === 'false') {
+    return;
+  }
+
   try {
     const logFiles = await collectFilesRecursively(
       join(searchDir, 'logs'),

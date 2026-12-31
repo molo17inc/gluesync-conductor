@@ -210,6 +210,7 @@ const ENV_KEYS = [
   'PROJECT_CWD',
   'IS_WINDOWS',
   'COLLECT_LOGS_FROM_FILES',
+  'COLLECT_LOGS_DELETE_OLD',
   'COLLECT_LOG_LOOKBACK_DAYS',
   'COLLECT_DOCKER_LOG_SINCE_HOURS',
   'COLLECT_DOCKER_LOG_TAIL_LINES',
@@ -1146,6 +1147,7 @@ describe('collectLogsInternally', () => {
       'logs/chronos/chronos.log',
       'logs/chronos/chronos.log.1',
       'logs/chronos/job_42.log.10',
+      'logs/mssql-source/agent.log',
     ].map(name => write(name, 40));
     const kept = [
       write('oracle/data/redo01.log', 40),
@@ -1166,6 +1168,18 @@ describe('collectLogsInternally', () => {
       kept.filter(file => !existsSync(file)),
       [],
     );
+  });
+
+  it('deletes no old log with COLLECT_LOGS_DELETE_OLD=false', async () => {
+    const env = setup();
+    const file = path.join(env.searchDir, 'logs', 'app.log');
+    const longAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+    utimesSync(file, longAgo, longAgo);
+    process.env.COLLECT_LOGS_DELETE_OLD = 'false';
+
+    await internals.collectLogsInternally({ localOnly: true });
+
+    assert.equal(existsSync(file), true);
   });
 
   it('archives the recent logs and the diagnostics in local-only mode', async () => {
