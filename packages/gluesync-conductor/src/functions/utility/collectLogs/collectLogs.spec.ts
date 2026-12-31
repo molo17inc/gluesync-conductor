@@ -1122,66 +1122,77 @@ describe('collectLogsInternally', () => {
         writeFileSync(args[1], gzipLike());
         return { code: 0 };
       }
+      // Compress-Archive of the Windows collection
+      const zip = /\$dest = "(.*)";/.exec(valueAfter(args, '-Command') ?? '');
+      if (command === 'pwsh' && zip) {
+        writeFileSync(zip[1], zipLike());
+        return { code: 0 };
+      }
       return { code: 1 };
     };
 
     return { root, searchDir, capture };
   };
 
-  it('deletes the logs older than 30 days only in the log folders of the kit', async () => {
-    const env = setup();
-    const write = (name: string, ageDays: number): string => {
-      const file = path.join(env.searchDir, name);
-      mkdirSync(path.dirname(file), { recursive: true });
-      writeFileSync(file, 'x');
-      const date = new Date(Date.now() - ageDays * 24 * 60 * 60 * 1000);
-      utimesSync(file, date, date);
-      return file;
-    };
-    const deleted = [
-      'logs/gluesync-conductor.log',
-      'logs/20200101-0000-01-gluesync-conductor.log',
-      'logs/core-hub/gluesync-core-hub.log',
-      'logs/core-hub/gluesync.err',
-      'logs/core-hub/archived/gluesync-core-hub.2020-01-01.0.log.gz',
-      'logs/chronos/chronos.log',
-      'logs/chronos/chronos.log.1',
-      'logs/chronos/job_42.log.10',
-      'logs/mssql-source/agent.log',
-      '.conductor/helper-logs/restart-all-1577836800000.log',
-    ].map(name => write(name, 40));
-    const kept = [
-      write('oracle/data/redo01.log', 40),
-      write('data/core-hub/state.log', 40),
-      write('mine.err', 40),
-      write('.conductor/other.log', 40),
-      write('backup/app.log.gz', 40),
-      write('logs/chronos/notes.txt', 40),
-      write('logs/chronos/recent.log.1', 20),
-    ];
+  ['Linux', 'Windows'].forEach(platform => {
+    it(`deletes the logs older than 30 days only in the log folders of the kit (${platform})`, async () => {
+      const env = setup();
+      process.env.IS_WINDOWS = String(platform === 'Windows');
+      const write = (name: string, ageDays: number): string => {
+        const file = path.join(env.searchDir, name);
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, 'x');
+        const date = new Date(Date.now() - ageDays * 24 * 60 * 60 * 1000);
+        utimesSync(file, date, date);
+        return file;
+      };
+      const deleted = [
+        'logs/gluesync-conductor.log',
+        'logs/20200101-0000-01-gluesync-conductor.log',
+        'logs/core-hub/gluesync-core-hub.log',
+        'logs/core-hub/gluesync.err',
+        'logs/core-hub/archived/gluesync-core-hub.2020-01-01.0.log.gz',
+        'logs/chronos/chronos.log',
+        'logs/chronos/chronos.log.1',
+        'logs/chronos/job_42.log.10',
+        'logs/mssql-source/agent.log',
+        '.conductor/helper-logs/restart-all-1577836800000.log',
+      ].map(name => write(name, 40));
+      const kept = [
+        write('oracle/data/redo01.log', 40),
+        write('data/core-hub/state.log', 40),
+        write('mine.err', 40),
+        write('.conductor/other.log', 40),
+        write('backup/app.log.gz', 40),
+        write('logs/chronos/notes.txt', 40),
+        write('logs/chronos/recent.log.1', 20),
+      ];
 
-    await internals.collectLogsInternally({ localOnly: true });
+      await internals.collectLogsInternally({ localOnly: true });
 
-    assert.deepEqual(
-      deleted.filter(file => existsSync(file)),
-      [],
-    );
-    assert.deepEqual(
-      kept.filter(file => !existsSync(file)),
-      [],
-    );
+      assert.deepEqual(
+        deleted.filter(file => existsSync(file)),
+        [],
+      );
+      assert.deepEqual(
+        kept.filter(file => !existsSync(file)),
+        [],
+      );
+    });
   });
 
-  it('deletes no old log with COLLECT_LOGS_DELETE_OLD=false', async () => {
-    const env = setup();
-    const file = path.join(env.searchDir, 'logs', 'app.log');
-    const longAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
-    utimesSync(file, longAgo, longAgo);
-    process.env.COLLECT_LOGS_DELETE_OLD = 'false';
+  ['false', 'FALSE'].forEach(value => {
+    it(`deletes no old log with COLLECT_LOGS_DELETE_OLD=${value}`, async () => {
+      const env = setup();
+      const file = path.join(env.searchDir, 'logs', 'app.log');
+      const longAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+      utimesSync(file, longAgo, longAgo);
+      process.env.COLLECT_LOGS_DELETE_OLD = value;
 
-    await internals.collectLogsInternally({ localOnly: true });
+      await internals.collectLogsInternally({ localOnly: true });
 
-    assert.equal(existsSync(file), true);
+      assert.equal(existsSync(file), true);
+    });
   });
 
   it('archives the recent logs and the diagnostics in local-only mode', async () => {

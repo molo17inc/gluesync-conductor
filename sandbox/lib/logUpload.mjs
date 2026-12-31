@@ -1,7 +1,8 @@
 // log-upload-voucher: "collect logs" with a support voucher, against the fake support portal the fake
 // backoffice serves (fakes/fake.mjs, createSupportPortal) and reached through the conductor's own
 // PROXY_HTTPS, like api.backoffice.molo17.com. The archive goes up in parts while the portal's S3 drops one
-// part and answers another with an expired link; every refusal the contract names is tried too.
+// part and answers another with an expired link; every refusal the contract names is tried too. Old files
+// are put in the kit first, to see what the collection's cleanup deletes and what it keeps.
 //
 // The hook records `it.logUpload.steps` ({ id, ok, detail, severity? }), turned into checks by logUploadChecks.
 
@@ -77,6 +78,43 @@ const ops = requests =>
     })
     .join(' ');
 
+// Files last written 40 days ago, in the kit folder: the collection deletes the Gluesync logs and keeps
+// everything else, such as the redo logs of a database that has its data in the kit
+const OLD_AGE_MS = 40 * 24 * 60 * 60 * 1000;
+const OLD_LOGS = [
+  'logs/core-hub/sbx-old.log',
+  'logs/core-hub/archived/sbx-old.log.gz',
+  'logs/chronos/sbx-old.log.3',
+  'logs/sbx-old-conductor.log',
+  '.conductor/helper-logs/sbx-old-restart-all.log',
+];
+const OLD_OTHER_FILES = ['sbx-oracle/data/redo01.log', 'sbx-oracle/diag/trace.err', 'sbx-old.log', 'logs/chronos/sbx-old-notes.txt'];
+const RECENT_LOG = 'logs/chronos/sbx-recent.log.1';
+
+const inKit = file => path.join(env.kitDir, file);
+
+const seedOldFiles = () => {
+  const longAgo = new Date(Date.now() - OLD_AGE_MS);
+  [...OLD_LOGS, ...OLD_OTHER_FILES, RECENT_LOG].forEach(file => {
+    fs.mkdirSync(path.dirname(inKit(file)), { recursive: true });
+    fs.writeFileSync(inKit(file), 'sandbox');
+    if (file !== RECENT_LOG) fs.utimesSync(inKit(file), longAgo, longAgo);
+  });
+};
+
+const removeSeededFiles = () => {
+  [...OLD_LOGS, ...OLD_OTHER_FILES, RECENT_LOG].forEach(file => fs.rmSync(inKit(file), { force: true }));
+  fs.rmSync(inKit('sbx-oracle'), { recursive: true, force: true });
+};
+
+const checkCleanup = it => {
+  const left = OLD_LOGS.filter(file => fs.existsSync(inKit(file)));
+  step(it, 'logs.old-logs-deleted', left.length === 0, left.length ? `still there: ${left.join(', ')}` : `${OLD_LOGS.length} Gluesync logs older than 30 days deleted`);
+  const kept = [...OLD_OTHER_FILES, RECENT_LOG];
+  const lost = kept.filter(file => !fs.existsSync(inKit(file)));
+  step(it, 'logs.other-files-kept', lost.length === 0, lost.length ? `deleted: ${lost.join(', ')}` : `${OLD_OTHER_FILES.length} old files that are not Gluesync logs and a recent log kept`);
+};
+
 // The happy path, with a dropped part and an expired link on the way
 const uploadWithVoucher = async (ctx, it) => {
   await configure({
@@ -87,8 +125,10 @@ const uploadWithVoucher = async (ctx, it) => {
       { op: 'put', part: 3, action: 'status', status: 403, body: '<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>', times: 1 },
     ],
   });
+  seedOldFiles();
   // As a person pastes it: lower case, spaces around
   const res = await collect(ctx, it, 'logs: collect with a voucher', { voucher: `  ${VALID.toLowerCase()} ` });
+  checkCleanup(it);
   const state = await portalState();
   const body = res.json ?? {};
   const upload = state.uploads.find(u => u.ticketKey === TICKET && u.completed) ?? state.uploads.at(-1);
@@ -192,6 +232,7 @@ export const logUploadWithVoucher = async (ctx, it) => {
     await uploadWithVoucher(ctx, it);
     await refusals(ctx, it);
   } finally {
+    removeSeededFiles();
     await configure({ reset: true });
   }
 };

@@ -821,7 +821,7 @@ export const PROFILES = [
   {
     name: 'log-upload-voucher',
     description:
-      'After the update, "collect logs" with a support voucher: the archive goes to the fake support portal in parts through the proxy, a dropped part and an expired link are recovered, the portal verifies every byte and the archive holds the logs; a malformed, revoked or expired voucher, a voucher with an e-mail and an archive above the portal limit are refused with their codes. The voucher never leaves its header or reaches the log.',
+      'After the update, "collect logs" with a support voucher: the archive goes to the fake support portal in parts through the proxy, a dropped part and an expired link are recovered, the portal verifies every byte and the archive holds the logs; a malformed, revoked or expired voucher, a voucher with an e-mail and an archive above the portal limit are refused with their codes. The collection deletes the old Gluesync logs and no other old file of the kit. The voucher never leaves its header or reaches the log.',
     plan: () => ({ expect: 'updated', logUpload: true }),
     after: logUploadWithVoucher,
   },
