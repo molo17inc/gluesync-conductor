@@ -1127,6 +1127,47 @@ describe('collectLogsInternally', () => {
     return { root, searchDir, capture };
   };
 
+  it('deletes the logs older than 30 days only in the logs folder of the kit', async () => {
+    const env = setup();
+    const write = (name: string, ageDays: number): string => {
+      const file = path.join(env.searchDir, name);
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, 'x');
+      const date = new Date(Date.now() - ageDays * 24 * 60 * 60 * 1000);
+      utimesSync(file, date, date);
+      return file;
+    };
+    const deleted = [
+      'logs/gluesync-conductor.log',
+      'logs/20200101-0000-01-gluesync-conductor.log',
+      'logs/core-hub/gluesync-core-hub.log',
+      'logs/core-hub/gluesync.err',
+      'logs/core-hub/archived/gluesync-core-hub.2020-01-01.0.log.gz',
+      'logs/chronos/chronos.log',
+      'logs/chronos/chronos.log.1',
+      'logs/chronos/job_42.log.10',
+    ].map(name => write(name, 40));
+    const kept = [
+      write('oracle/data/redo01.log', 40),
+      write('data/core-hub/state.log', 40),
+      write('mine.err', 40),
+      write('backup/app.log.gz', 40),
+      write('logs/chronos/notes.txt', 40),
+      write('logs/chronos/recent.log.1', 20),
+    ];
+
+    await internals.collectLogsInternally({ localOnly: true });
+
+    assert.deepEqual(
+      deleted.filter(file => existsSync(file)),
+      [],
+    );
+    assert.deepEqual(
+      kept.filter(file => !existsSync(file)),
+      [],
+    );
+  });
+
   it('archives the recent logs and the diagnostics in local-only mode', async () => {
     const env = setup();
     const { logger } = recordingLogger();
@@ -1141,9 +1182,10 @@ describe('collectLogsInternally', () => {
     assert.match(result.output, /Local-only mode enabled/);
     assert.match(result.output, /Collecting logs from last 5 day\(s\)/);
     assert.match(result.output, /Upload skipped \(local-only mode\)/);
+    // Old, and outside the logs folder: neither deleted nor collected
     assert.equal(
       existsSync(path.join(env.searchDir, 'nested', 'old.log')),
-      false,
+      true,
     );
 
     const entries = env.capture.list.split('\n');
@@ -1151,6 +1193,7 @@ describe('collectLogsInternally', () => {
     assert.ok(entries.includes(path.join('logs', 'core-hub', 'hub.err')));
     assert.ok(entries.includes('collection-report.txt'));
     assert.equal(entries.includes('stale.log'), false);
+    assert.equal(entries.includes(path.join('nested', 'old.log')), false);
     assert.match(env.capture.report, /Platform: Linux/);
     assert.match(env.capture.report, /File-based log collection: enabled/);
     assert.match(env.capture.report, /OK {2}\[cp\] {2}.*app\.log/);

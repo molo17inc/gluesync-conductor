@@ -627,6 +627,12 @@ const tryReadFile = async (filePath: string): Promise<string> => {
   }
 };
 
+/**
+ * Deletes the Gluesync logs older than 30 days. Core Hub, Chronos and
+ * Conductor all write in the logs folder of the kit; nothing is deleted
+ * outside it, since the kit folder can also hold other data (a database's
+ * redo logs are often named *.log too).
+ */
 const deleteOldLogs = async (
   searchDir: string,
   isWindows: boolean,
@@ -634,16 +640,9 @@ const deleteOldLogs = async (
 ): Promise<void> => {
   try {
     const logFiles = await collectFilesRecursively(
-      searchDir,
-      filePath => {
-        const extension = extname(filePath).toLowerCase();
-        const name = basename(filePath).toLowerCase();
-        return (
-          extension === '.log' ||
-          extension === '.err' ||
-          name.endsWith('.log.gz')
-        );
-      },
+      join(searchDir, 'logs'),
+      // .log.gz: archives of Core Hub. .log.1, .log.2...: rotated by Chronos.
+      filePath => /\.(?:log|err|log\.gz|log\.\d+)$/i.test(filePath),
       { isWindows },
     );
 
