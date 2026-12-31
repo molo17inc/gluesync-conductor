@@ -107,6 +107,7 @@ export const kitControlChecks = it => {
       ok: !!k.hostSetup && k.hostSetup.includes(`linked ${HOST_LINK}`) && k.hostSetup.includes('no systemd'),
       detail: `${HOST_SETUP}: ${(k.hostSetup ?? 'missing').replaceAll('\n', ' | ')}`,
     },
-    { id: 'kit-control.second-start-changes-nothing', ok: k.restarted && k.stable, detail: k.restarted ? `after a restart the delivered files are ${k.stable ? 'the same' : 'different'}` : 'the conductor could not be restarted' },
+    { id: 'kit-control.restarted', ok: k.restarted, detail: `the conductor was restarted after the update: ${k.restarted}` },
+    { id: 'kit-control.second-start-changes-nothing', ok: k.stable, detail: `after a restart the delivered files are ${k.stable ? 'the same' : 'different'}` },
   ];
 };
