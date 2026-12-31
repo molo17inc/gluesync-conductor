@@ -79,7 +79,7 @@ export const recordMigration = async (ctx, it) => {
   await waitConductorStartup();
   const before = fingerprint();
   const conductor = (await docker(['ps', '-q', '--filter', 'label=com.docker.compose.service=gluesync-conductor'])).out;
-  await docker(['restart', '-t', '20', conductor], { timeoutMs: 60000 });
+  k.restarted = conductor !== '' && (await docker(['restart', '-t', '20', conductor], { timeoutMs: 60000 })).code === 0;
   await waitConductorStartup();
   k.stable = before === fingerprint();
 };
@@ -107,6 +107,6 @@ export const kitControlChecks = it => {
       ok: !!k.hostSetup && k.hostSetup.includes(`linked ${HOST_LINK}`) && k.hostSetup.includes('no systemd'),
       detail: `${HOST_SETUP}: ${(k.hostSetup ?? 'missing').replaceAll('\n', ' | ')}`,
     },
-    { id: 'kit-control.second-start-changes-nothing', ok: k.stable, detail: `after a restart the delivered files are ${k.stable ? 'the same' : 'different'}` },
+    { id: 'kit-control.second-start-changes-nothing', ok: k.restarted && k.stable, detail: k.restarted ? `after a restart the delivered files are ${k.stable ? 'the same' : 'different'}` : 'the conductor could not be restarted' },
   ];
 };

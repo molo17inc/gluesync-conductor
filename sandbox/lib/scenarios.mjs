@@ -1030,8 +1030,7 @@ export const PROFILES = [
     name: 'kit-control-migration',
     description:
       "Before the update the kit is made an old one: its old scripts, no Gluesync Control, no gluesync command on the host. The conductor that the update starts must deliver the binaries, the link and the run.sh shim, move the old scripts to .legacy byte for byte, link gluesync on the host's PATH through its helper, and log that without systemd the timers are not enabled. A restart must then change nothing.",
-    // The runner restarts the conductor once after the update
-    plan: () => ({ expect: 'updated', kitControl: true, expectConductorRestarts: 1 }),
+    plan: () => ({ expect: 'updated', kitControl: true }),
     before: makeOldKit,
     after: recordMigration,
   },
