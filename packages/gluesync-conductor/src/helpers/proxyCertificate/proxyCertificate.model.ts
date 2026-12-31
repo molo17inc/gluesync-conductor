@@ -35,6 +35,8 @@ export type GeneratedRecord = Readonly<{
   previousSha256?: string | null;
   hosts: ReadonlyArray<string>;
   generatedAt: string;
+  /** Set until the proxy has restarted with it: a Conductor that finds it at its start finishes the replacement. */
+  pending?: true;
 }>;
 
 /** A certificate written, and the restart of the proxy that serves it, run once the caller is answered. */

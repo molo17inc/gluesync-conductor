@@ -48,6 +48,7 @@ import healCourierInbound from './helpers/healCourierInbound/healCourierInbound'
 import healMonitoringGate from './helpers/healMonitoringGate/healMonitoringGate';
 import { takeConductorRestart } from './helpers/conductorRestartAfterUpdate/conductorRestartAfterUpdate';
 import { findProxyServiceName } from './helpers/healTraefikConf/healTraefikConf';
+import { finishInterruptedReplacement } from './helpers/proxyCertificate/proxyCertificate';
 import { readComposeFile } from './helpers/composeFile/readComposeFile/readComposeFile';
 import {
   enterContainerAction,
@@ -218,6 +219,14 @@ const healComposeAtStartup = async (
       },
       () => adoptServicesAtStartup(docker, logger),
       () => healProxyErrorPagesAtStartup(docker),
+      async () => {
+        await runStartupStep(
+          'proxy certificate',
+          () =>
+            finishInterruptedReplacement(() => readComposeFile({ raw: true })),
+          false,
+        );
+      },
     ],
     {
       enter: enterContainerAction,

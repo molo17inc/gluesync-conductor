@@ -423,7 +423,7 @@ never trusts it. Conductor gives the proxy a certificate of the site's own:
   address with a zone index, `0.0.0.0` or `::`) is never used. A failure is logged and leaves the setup as it is.
 - **On request.** `GET /disaster-recovery/proxy-certificate` shows the certificate the proxy serves (subject, names,
   validity, SHA-256 fingerprint, `sharedKitKey`, `generated`; never a key), whether Conductor may replace it, and in
-  `warnings` when it has expired or ends within 30 days.
+  `warnings` when it has expired or ends within 30 days, or when the key file is not the one of the certificate.
   `POST /disaster-recovery/proxy-certificate` with `{"hosts": ["dr-a.example.com"]}` (1 to 10 DNS names or IP addresses
   the peer reaches this site at; no wildcard, zone index or unspecified address) generates one, answers 202, then
   restarts the proxy. Both need the role that may modify the configuration.
@@ -453,7 +453,9 @@ proxy container. Conductor does not check what the restarted proxy serves: a pro
 files (for example a proxy run as a user that cannot read a 0600 key) keeps the new files, and the backup is the way back.
 Conductor records the fingerprint it generated, and the one of the generated certificate it replaced, in
 `.conductor/proxy-certificate.json`, before it writes the files: a Conductor stopped between the two still takes the
-files left on disk as its own. Disabling DR leaves the certificate
+files left on disk as its own. The record stays `pending` until the proxy has restarted: a Conductor that finds it so at
+its start finishes the replacement (it restarts the proxy, or generates the certificate again for the same hosts when
+only one of the two files was written, which would leave the site without HTTPS). Disabling DR leaves the certificate
 in place: it is the site's identity, and the peer may still trust it.
 
 | Variable | Default | Meaning |

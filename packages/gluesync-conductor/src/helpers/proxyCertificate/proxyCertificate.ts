@@ -1,3 +1,4 @@
+import { createPrivateKey } from 'node:crypto';
 import { chmod, copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { basename, join } from 'node:path';
@@ -261,7 +262,7 @@ export const locateProxyCertificate = async (
     : {
         kind: 'unavailable',
         reason:
-          'The certificate of the reverse proxy is outside the folder the Conductor can write.',
+          'The certificate of the reverse proxy, or its key, is missing, or outside the folder the Conductor can write.',
       };
 };
 
@@ -326,6 +327,37 @@ const describeFile = async (
     return null;
   }
 };
+
+/** A pair that does not match is served by no proxy: Traefik then answers HTTPS with no certificate at all. */
+const hasItsKey = async (
+  files: ProxyCertificateFiles,
+  certificate: Readonly<ProxyCertificate>,
+): Promise<boolean> => {
+  const key = await readIfExists(files.keyPath);
+
+  try {
+    return (
+      key !== null &&
+      parseCertificate(certificate.pem).checkPrivateKey(createPrivateKey(key))
+    );
+  } catch {
+    return false;
+  }
+};
+
+const keyWarnings = (
+  hasKey: boolean,
+  replaceable: boolean,
+): ReadonlyArray<string> =>
+  hasKey
+    ? []
+    : [
+        `The key file of the reverse proxy is not the one of its certificate: once restarted, the proxy cannot answer HTTPS. ${
+          replaceable
+            ? 'Generate a new one, and trust it on the peer site.'
+            : 'Put the right key back.'
+        }`,
+      ];
 
 // A generated certificate this close to its end is generated again by DR setup.
 const RENEW_BEFORE_MILLIS = 30 * 24 * 60 * 60 * 1000;
@@ -401,7 +433,13 @@ export const inspectProxyCertificate = async (
     warnings:
       certificate === null
         ? []
-        : expiryWarnings(certificate, now, refusal === null),
+        : [
+            ...keyWarnings(
+              await hasItsKey(located.files, certificate),
+              refusal === null,
+            ),
+            ...expiryWarnings(certificate, now, refusal === null),
+          ],
   };
 };
 
@@ -490,6 +528,19 @@ const writeCertificateFiles = async (
   });
 };
 
+const recordText = (record: GeneratedRecord): string =>
+  `${JSON.stringify(record, null, 2)}\n`;
+
+const recordDone = (record: GeneratedRecord): Promise<void> =>
+  writeRecord(recordText({ ...record, pending: undefined })).catch(
+    (error: unknown) => {
+      getLogger().warn(
+        { error },
+        `${LOG} ${RECORD_FILE} still says the replacement is not finished: the proxy restarts once more at the next start`,
+      );
+    },
+  );
+
 // A new certificate is recorded before its files are written, and the previous files are put
 // back before their record: a Conductor stopped half-way still takes the files on disk as its own.
 const restoreFiles = async (
@@ -548,19 +599,18 @@ export const replaceProxyCertificate = async (
     hosts,
     generatedAt: now.toISOString(),
     previousSha256: current?.generated ? current.sha256 : null,
+    pending: true,
   };
 
-  const recordText = `${JSON.stringify(record, null, 2)}\n`;
-
   // Written whole or not at all: when it fails, nothing on disk has changed
-  await writeRecord(recordText);
+  await writeRecord(recordText(record));
 
   try {
     await writeCertificateFiles(files, {
       certificate: generated.certificatePem,
       key: generated.keyPem,
       keyMode: KEY_MODE,
-      record: recordText,
+      record: recordText(record),
     });
   } catch (error) {
     await restoreFiles(files, before).catch((restoreError: unknown) => {
@@ -610,6 +660,7 @@ export const replaceProxyCertificate = async (
       );
       throw error;
     }
+    await recordDone(record);
   };
 
   return {
@@ -617,6 +668,62 @@ export const replaceProxyCertificate = async (
     proxyService: files.proxyService,
     restart,
   };
+};
+
+/**
+ * Finishes, at startup, a replacement the previous Conductor was stopped in (its record is still `pending`): the proxy
+ * restarts when both files are in place, else a certificate is generated again for the same hosts, since a key without its
+ * certificate leaves the site without HTTPS from the next start of the proxy. Resolves true when it did something;
+ * rejects when the proxy does not restart, and the next start tries again. Callers hold the lock of the container actions.
+ */
+export const finishInterruptedReplacement = async (
+  readCompose: () => Promise<Readonly<Partial<RawComposeFile>>>,
+  dependencies: ReplaceDependencies = defaultDependencies,
+): Promise<boolean> => {
+  const record = await readGeneratedRecord();
+
+  if (!record?.pending) {
+    return false;
+  }
+
+  const logger = getLogger();
+  const compose = await readCompose();
+  const located = await locateProxyCertificate(compose);
+  const current =
+    located.kind === 'found' ? await describeFile(located.files, record) : null;
+
+  if (
+    located.kind === 'found' &&
+    current?.sha256 === record.sha256 &&
+    (await hasItsKey(located.files, current))
+  ) {
+    logger.warn(
+      `${LOG} the Conductor stopped before the restart of ${located.files.proxyService}: restarting it to serve ${record.sha256}`,
+    );
+    await dependencies.restartProxy(located.files.proxyService);
+    await recordDone(record);
+    return true;
+  }
+
+  const refusal =
+    located.kind === 'found' ? refusalOf(current) : located.reason;
+  const check = validateHosts(record.hosts);
+
+  if (refusal !== null || !check.valid) {
+    logger.warn(
+      `${LOG} the Conductor stopped while it replaced the certificate, which is left as it is: ${refusal ?? 'the hosts recorded are not valid'}`,
+    );
+    await recordDone(record);
+    return false;
+  }
+
+  logger.warn(
+    `${LOG} the Conductor stopped while it replaced the certificate: generating it again`,
+  );
+  await (
+    await replaceProxyCertificate(compose, check.hosts, dependencies)
+  ).restart();
+  return true;
 };
 
 const namesHost = (
@@ -689,7 +796,8 @@ const decideSiteProxyCertificate = async (
   if (
     certificate.generated &&
     namesHost(certificate, host) &&
-    !expiresSoon(certificate, now)
+    !expiresSoon(certificate, now) &&
+    (await hasItsKey(located.files, certificate))
   ) {
     return {
       generate: false,

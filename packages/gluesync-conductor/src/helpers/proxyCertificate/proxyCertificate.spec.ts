@@ -19,6 +19,7 @@ import {
   bindMounts,
   certificateFilesOf,
   conductorPathOf,
+  finishInterruptedReplacement,
   planSiteProxyCertificate,
   hostPathOf,
   inspectProxyCertificate,
@@ -295,6 +296,7 @@ describe('inspectProxyCertificate', () => {
       new Date('2026-12-17T10:00:00Z'),
     );
     await writeFile(certificatePath(), generated.certificatePem);
+    await writeFile(keyPath(), generated.keyPem);
     const state = await inspectProxyCertificate(compose(), 'compose');
     const end = new Date(state.certificate?.notAfter ?? 0).getTime();
     const at = (days: number) =>
@@ -329,6 +331,40 @@ describe('inspectProxyCertificate', () => {
       state.warnings.join(),
       /expired on .*Renew it where it comes from/,
     );
+  });
+
+  it('warns when the key is not the one of the certificate, whoever made them', async () => {
+    const own = generateProxyCertificate(['own.example.com']);
+    await writeFile(certificatePath(), own.certificatePem);
+    await writeFile(keyPath(), own.keyPem);
+    assert.deepEqual(
+      (await inspectProxyCertificate(compose(), 'compose')).warnings,
+      [],
+    );
+
+    await writeFile(
+      keyPath(),
+      generateProxyCertificate(['own.example.com']).keyPem,
+    );
+    assert.match(
+      (await inspectProxyCertificate(compose(), 'compose')).warnings.join(),
+      /not the one of its certificate.*Put the right key back/,
+    );
+
+    await writeFile(certificatePath(), KIT_CERTIFICATE_PEM);
+    assert.match(
+      (await inspectProxyCertificate(compose(), 'compose')).warnings.join(),
+      /not the one of its certificate.*Generate a new one/,
+    );
+  });
+
+  it('says that a file is missing, not only that it cannot be written', async () => {
+    await rm(keyPath());
+
+    const state = await inspectProxyCertificate(compose(), 'compose');
+
+    assert.equal(state.canGenerate, false);
+    assert.match(state.reason ?? '', /is missing, or outside the folder/);
   });
 
   it('says that Swarm keeps its certificate in secrets', async () => {
@@ -515,6 +551,25 @@ describe('ensureSiteProxyCertificate', () => {
     assert.notEqual(renewed.certificate?.sha256, first.certificate?.sha256);
   });
 
+  it('generates again a certificate whose key is not on disk any more', async () => {
+    const { calls, dependencies } = restarts();
+    const site = 'https://site-a.example.com:1717';
+    await ensureSiteProxyCertificate(compose(), site, dependencies);
+    await writeFile(
+      keyPath(),
+      generateProxyCertificate(['site-a.example.com']).keyPem,
+    );
+
+    await ensureSiteProxyCertificate(compose(), site, dependencies);
+
+    assert.equal(calls.length, 2);
+    assert.deepEqual(
+      (await inspectProxyCertificate(compose(), 'compose', dependencies.now()))
+        .warnings,
+      [],
+    );
+  });
+
   it('names the proxy among the services that restart only when it will generate', async () => {
     const site = 'https://site-a.example.com:1717';
     const now = new Date('2026-12-17T10:00:00Z');
@@ -657,6 +712,120 @@ describe('ensureSiteProxyCertificate', () => {
     assert.equal(
       await readFile(certificatePath(), 'utf8'),
       KIT_CERTIFICATE_PEM,
+    );
+  });
+});
+
+describe('finishInterruptedReplacement', () => {
+  const recordFile = (): string =>
+    join(kit(), '.conductor', 'proxy-certificate.json');
+  const readCompose = () => Promise.resolve(compose());
+
+  it('does nothing when no replacement was interrupted', async () => {
+    const { calls, dependencies } = restarts();
+
+    assert.equal(
+      await finishInterruptedReplacement(readCompose, dependencies),
+      false,
+    );
+    const replaced = await replaceProxyCertificate(
+      compose(),
+      ['a.example.com'],
+      dependencies,
+    );
+    await replaced.restart();
+
+    assert.equal(
+      await finishInterruptedReplacement(readCompose, dependencies),
+      false,
+    );
+    assert.deepEqual(calls, ['reverse-proxy']);
+  });
+
+  it('restarts the proxy when only its restart was missing', async () => {
+    const { calls, dependencies } = restarts();
+    const { certificate } = await replaceProxyCertificate(
+      compose(),
+      ['a.example.com'],
+      dependencies,
+    );
+
+    assert.equal(
+      await finishInterruptedReplacement(readCompose, dependencies),
+      true,
+    );
+
+    assert.deepEqual(calls, ['reverse-proxy']);
+    const state = await inspectProxyCertificate(compose(), 'compose');
+    assert.equal(state.certificate?.sha256, certificate.sha256);
+    assert.equal(
+      await finishInterruptedReplacement(readCompose, dependencies),
+      false,
+    );
+  });
+
+  it('generates again for the same hosts when the key was written without its certificate', async () => {
+    const { calls, dependencies } = restarts();
+    await replaceProxyCertificate(
+      compose(),
+      ['a.example.com', '10.0.0.5'],
+      dependencies,
+    );
+    await writeFile(certificatePath(), KIT_CERTIFICATE_PEM);
+
+    assert.equal(
+      await finishInterruptedReplacement(readCompose, dependencies),
+      true,
+    );
+
+    assert.deepEqual(calls, ['reverse-proxy']);
+    const state = await inspectProxyCertificate(
+      compose(),
+      'compose',
+      dependencies.now(),
+    );
+    assert.deepEqual(state.certificate?.names, ['a.example.com', '10.0.0.5']);
+    assert.deepEqual(state.warnings, []);
+  });
+
+  it('tries again at the next start when the proxy does not restart', async () => {
+    const failing = restarts(1);
+    await replaceProxyCertificate(
+      compose(),
+      ['a.example.com'],
+      failing.dependencies,
+    );
+
+    await assert.rejects(
+      finishInterruptedReplacement(readCompose, failing.dependencies),
+      /did not start/,
+    );
+
+    const { calls, dependencies } = restarts();
+    assert.equal(
+      await finishInterruptedReplacement(readCompose, dependencies),
+      true,
+    );
+    assert.deepEqual(calls, ['reverse-proxy']);
+  });
+
+  it('leaves a certificate the customer put there meanwhile, and asks no more', async () => {
+    const { calls, dependencies } = restarts();
+    await replaceProxyCertificate(compose(), ['a.example.com'], dependencies);
+    const own = generateProxyCertificate(['own.example.com']);
+    await writeFile(certificatePath(), own.certificatePem);
+    await writeFile(keyPath(), own.keyPem);
+
+    assert.equal(
+      await finishInterruptedReplacement(readCompose, dependencies),
+      false,
+    );
+
+    assert.equal(await readFile(certificatePath(), 'utf8'), own.certificatePem);
+    assert.deepEqual(calls, []);
+    assert.equal(
+      JSON.parse(await readFile(recordFile(), 'utf8')).pending,
+      undefined,
     );
   });
 });
